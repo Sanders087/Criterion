@@ -36,6 +36,7 @@ fetchMock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',m
 }).persist();
 const mf=await createTestApp({bindings:{PII_ANALYZER_URL:'https://pii.test/analyze',PII_ANALYZER_TOKEN:piiToken,OPENAI_API_KEY:'fixture-only',TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD_BASE64:Buffer.from(password,'utf8').toString('base64'),TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'},fetchMock});
 async function request(path,method='GET',body,status=200,headers={}){
+  if(path==='/api/payments/checkout')body={packageId:'contract',...body};
   const response=await mf.dispatchFetch('https://criterion.test'+path,{method,headers:{cookie,Origin:'https://criterion.test',...(body?{'content-type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});
   const data=await response.json();assert.equal(response.status,status,JSON.stringify(data));checks++;return data;
 }
@@ -57,8 +58,10 @@ try{
   await request('/api/payments/checkout','POST',{documentId:doc.id,amount:1},400);
   await request('/api/payments/checkout','POST',{documentId:doc.id},403,{Origin:'https://evil.test'});
   await request('/api/payments/checkout','POST',{documentId:doc.id,receiptEmail:'invalid'},400);
+  const selectContract = documentId => request('/api/payments/package','POST',{documentId,packageId:'contract',acknowledge:true});
+  await selectContract(doc.id);
   const before=initCount;
-  const attempts=await Promise.all([0,1].map(()=>mf.dispatchFetch('https://criterion.test/api/payments/checkout',{method:'POST',headers:{cookie,Origin:'https://criterion.test','content-type':'application/json'},body:JSON.stringify({documentId:doc.id,receiptEmail:"receipt@example.test"})})));
+  const attempts=await Promise.all([0,1].map(()=>mf.dispatchFetch('https://criterion.test/api/payments/checkout',{method:'POST',headers:{cookie,Origin:'https://criterion.test','content-type':'application/json'},body:JSON.stringify({documentId:doc.id,packageId:"contract",receiptEmail:"receipt@example.test"})})));
   assert.ok(attempts.every(r=>[200,409].includes(r.status)));assert.ok(attempts.some(r=>r.status===200));assert.equal(initCount,before+1);assert.equal(receiptEmails.at(-1),"receipt@example.test");const initialized=await attempts.find(r=>r.status===200).json();assert.match(initialized.paymentUrl,/securepay/);checks++;
   const payment=[...bankPayments.values()].find(p=>p.OrderId===initialized.paymentUrl.split('/').at(-1));assert.ok(payment);
   const readEvents=()=>mf.logs().split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
@@ -117,6 +120,7 @@ try{
   // Bank may accept Init and return a malformed denial. Never reserve a second order in that case.
   let ambiguous = await request('/api/documents','POST',{kind:'services',mode:'ai'},201);
   ambiguous = await request('/api/documents/'+ambiguous.id,'PATCH',{action:'generate',revision:0});
+  await selectContract(ambiguous.id);
   const beforeAmbiguous = initCount;
   malformedDenial = true;
   const ambiguousResult = await request('/api/payments/checkout','POST',{documentId:ambiguous.id},502);
@@ -130,7 +134,8 @@ try{
   assert.equal(reservations.results[0].status,'INIT_OUTCOME_UNKNOWN');
   assert.equal(initCount,beforeAmbiguous+1);checks++;
   // A lost Init response is reconciled by its immutable OrderId, without another Init.
-  let second=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);second=await request('/api/documents/'+second.id,'PATCH',{action:'generate',revision:0});lostInit='timeout';const beforeLost=initCount;
+  let second=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);second=await request('/api/documents/'+second.id,'PATCH',{action:'generate',revision:0});
+  await selectContract(second.id);lostInit='timeout';const beforeLost=initCount;
   const timeoutResult=await request('/api/payments/checkout','POST',{documentId:second.id},502);lostInit=false;
   assert.equal(timeoutResult.code,'PAYMENT_CHECK_REQUIRED');
   assert.ok(readEvents().some(e=>e.event==='payment.init_outcome_unknown' && e.errorCode==='BANK_TIMEOUT' && e.requestId===timeoutResult.requestId));
@@ -150,7 +155,8 @@ try{
   assert.equal(db.prepare('SELECT status FROM payment_orders WHERE id=?').bind(orphanId).first().status,'AUTHORIZED');
   assert.equal(db.prepare('SELECT count(*) AS n FROM payment_events WHERE order_id=?').bind(orphanId).first().n,0);
   // An unshown NEW link is safely cancelled before retry; charged payments are never auto-refunded.
-  let third=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);third=await request('/api/documents/'+third.id,'PATCH',{action:'generate',revision:0});lostInit=true;
+  let third=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);third=await request('/api/documents/'+third.id,'PATCH',{action:'generate',revision:0});
+  await selectContract(third.id);lostInit=true;
   await request('/api/payments/checkout','POST',{documentId:third.id},502);lostInit=false;
   const orphan=[...bankPayments.values()].at(-1);await db.prepare('UPDATE payment_orders SET created_at=?,checked_at=0 WHERE id=?').bind(Date.now()-60000,orphan.OrderId).run();
   const cancelsBefore=cancelCount;lostCancel=true;
@@ -161,7 +167,8 @@ try{
   const retry=await request('/api/payments/checkout','POST',{documentId:third.id});assert.ok(retry.paymentUrl);assert.notEqual(retry.paymentUrl,orphan.PaymentURL);
   // A request that never reached the bank may recover only after an explicit 335,
   // beyond the grace period. A generic failure must not create a second payment.
-  let fourth=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);fourth=await request('/api/documents/'+fourth.id,'PATCH',{action:'generate',revision:0});unreceivedInit=true;
+  let fourth=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);fourth=await request('/api/documents/'+fourth.id,'PATCH',{action:'generate',revision:0});
+  await selectContract(fourth.id);unreceivedInit=true;
   await request('/api/payments/checkout','POST',{documentId:fourth.id},502);unreceivedInit=false;
   const missing=await db.prepare('SELECT id FROM payment_orders WHERE document_id=?').bind(fourth.id).first();
   await db.prepare('UPDATE payment_orders SET created_at=?,checked_at=0 WHERE id=?').bind(Date.now()-60000,missing.id).run();
@@ -188,6 +195,7 @@ try{
   // Documented request-validation refusals release the reservation; internal/duplicate replies keep it.
   let rejected=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);
   rejected=await request('/api/documents/'+rejected.id,'PATCH',{action:'generate',revision:0});
+  await selectContract(rejected.id);
   failInit='64';const knownRejection=await request('/api/payments/checkout','POST',{documentId:rejected.id},502);
   assert.equal(knownRejection.code,'BANK_REQUEST_REJECTED');
   assert.equal((await db.prepare('SELECT active_document FROM payment_orders WHERE document_id=?').bind(rejected.id).first()).active_document,null);

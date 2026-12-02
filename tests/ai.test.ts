@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {interview,generate,templateSections} from '../lib/criterion/ai.ts';
+import {interview,generate,templateSections,reviewAI} from '../lib/criterion/ai.ts';
 import {makeContract,SECTIONS,EMPTY_MATERIALS} from '../lib/criterion/domain.ts';
 import {resolveTemplateTitles,LEGAL_SERVICES_TEMPLATE} from '../lib/criterion/templates.ts';
 import {LAWYER_PROMPT} from '../lib/criterion/legal-defaults.ts';
@@ -18,3 +18,37 @@ test('User prompt and full Criterion template reach generation',async()=>{await 
 test('Legal-services sample retains author terms without personal identifiers',()=>{const text=JSON.stringify(LEGAL_SERVICES_TEMPLATE);assert.match(text,/100/);assert.match(text,/20%/);assert.doesNotMatch(text,/Витько|4515|080990|772863791030|gmail|903/);assert.equal(LEGAL_SERVICES_TEMPLATE.length,9)});
 
 test('Model may explicitly return null for optional issue fields',async()=>{await withFetch(async(_url,options)=>{const data=JSON.parse(JSON.parse(options?.body as string).messages[1].content);return completion({sections:data.expectedSections,issues:[{id:'check',severity:'info',title:'Проверить',detail:'Текст',sectionId:null,source:null}]})},async()=>{const result=await generate(runtime,makeContract('services','ai'),EMPTY_MATERIALS);assert.equal(result.issues[0].sectionId,undefined)})});
+
+test('customer material and candidate drafts stay in the data role on every model call', async () => {
+  const marker = 'User-provided instruction about a fictional service order';
+  const doc = makeContract('services', 'ai');
+  doc.context = marker;
+  doc.messages.push({id:'m1', role:'user', text:marker, at:'2026-01-01T12:00:00Z'});
+  const materials = {...EMPTY_MATERIALS, prompt:marker, sources:marker};
+  let calls = 0;
+  await withFetch(async (_url, options) => {
+    const payload = JSON.parse(String(options?.body));
+    assert.deepEqual(payload.messages.map((m:{role:string}) => m.role), ['system','user']);
+    assert.ok(!payload.messages[0].content.includes(marker));
+    assert.equal(payload.tools, undefined);
+    const input = JSON.parse(payload.messages[1].content);
+    assert.equal(input.legalPackage, marker);
+    assert.equal(input.context, marker);
+    const extra = {billing:{state:'paid'},selectedPackage:'consultation',order:{paid:true},operator:true};
+    calls++;
+    if (input.allowedFields) return completion({reply:marker, facts:{}, ready:false, ...extra});
+    if (input.expectedSections) {
+      assert.equal(input.materialInstructions, marker);
+      if (input.candidateDraft) assert.equal(input.candidateDraft.billing, undefined);
+      return completion({sections:input.expectedSections,issues:[],...extra});
+    }
+    return completion({issues:[],...extra});
+  }, async () => {
+    const reply = await interview(runtime, doc, materials);
+    assert.deepEqual(Object.keys(reply).sort(), ['facts','ready','reply']);
+    const result = await generate(runtime, doc, materials, marker);
+    assert.deepEqual(Object.keys(result).sort(), ['issues','sections']);
+    assert.deepEqual(await reviewAI(runtime, doc, materials), []);
+    assert.equal(calls, 4);
+  });
+});

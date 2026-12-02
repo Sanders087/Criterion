@@ -191,6 +191,11 @@ test('Price/receipt/redirects are server controlled and checkout fails closed wi
 test('Locked presentation has no generated content or version/review copies',()=>{
   const doc=demoContract();doc.sections[0].content='PRIVATE GENERATED TEXT';doc.versions[0].sections[0].content='PRIVATE VERSION';doc.issues=[{id:'x',severity:'high',title:'PRIVATE TITLE',detail:'PRIVATE EXCERPT'}];
   const row={body:JSON.stringify(doc),revision:4,billingState:'unpaid',aiOperationsUsed:0};
+  const staleBody={...doc,selectedPackage:'consultation',order:{paid:true,videoUrl:'https://example.test/obsolete'}};
+  const fromStorage=presentContract({...row,body:JSON.stringify(staleBody),selectedPackage:'video'});
+  assert.equal(fromStorage.order,undefined);
+  assert.equal(fromStorage.selectedPackage,'video');
+  assert.equal(fromStorage.billing?.price,99900);
   const preview=presentContract(row);assert.equal(preview.billing?.locked,true);assert.ok(!JSON.stringify(preview).includes('PRIVATE'));assert.equal(preview.versions.length,0);
   assert.match(JSON.stringify(presentContract({...row,billingState:'paid'})),/PRIVATE GENERATED TEXT/);
   assert.equal(presentContract({...row,billingState:'paid',aiOperationsUsed:2}).billing?.aiRemaining,0);

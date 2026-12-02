@@ -1,0 +1,151 @@
+import { env } from '../runtime';
+import type { Contract } from './domain';
+import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder } from './packages';
+import { HttpError } from './server';
+
+function orderOperators() {
+  return (env.CRITERION_ORDER_OPERATORS || '').split(',').map(id => id.trim()).filter(Boolean);
+}
+export function isOrderOperator(accountId: string) { return orderOperators().includes(accountId); }
+
+export function packageAvailability(): PackageAvailability {
+  const signature = env.CRITERION_SIGNATURE_TERMS?.trim();
+  const video = env.CRITERION_VIDEO_TERMS?.trim();
+  const consultation = env.CRITERION_CONSULTATION_TERMS?.trim();
+  const enabled = env.CRITERION_SERVICES_ENABLED === 'true' && orderOperators().length > 0;
+  const base = 'Договор доступен в личном кабинете после подтверждения оплаты банком.';
+  return {
+    contract: { available: true, terms: [base] },
+    video: { available: Boolean(enabled && signature && video), terms: [base, ...(signature ? [signature] : []), ...(video ? [video] : [])] },
+    consultation: { available: Boolean(enabled && signature && consultation), terms: [base, ...(signature ? [signature] : []), ...(consultation ? [consultation] : [])] },
+  };
+}
+
+export function snapshotPackage(id: PackageId): OrderSnapshot {
+  const p = packageById(id);
+  if (!p) throw new HttpError(400, 'Выберите пакет.');
+  const availability = packageAvailability()[id];
+  if (!availability.available) throw new HttpError(409, 'Пакет пока недоступен. Выберите «Договор».');
+  return { id: p.id, name: p.name, amount: p.amount, signature: p.signature, video: p.video, consultationMinutes: p.consultationMinutes,
+    contents: packageContents(p), terms: availability.terms };
+}
+
+type Fulfillment = {
+  status: string; amount: number; package_snapshot: string; has_signature: number;
+  has_video: number; consultation_status: string;
+};
+type OrderRow = Fulfillment & {
+  id: string; document_id: string; owner: string; video_url: string | null;
+  consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
+};
+const fulfillmentColumns = `p.status,p.amount,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
+  (p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
+const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.consultation_at,
+  p.consultation_timezone,p.meeting_url,p.fulfillment_revision`;
+const paidSql = "('CONFIRMED','PARTIAL_REFUNDED')";
+const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
+
+function fulfillment(row: Fulfillment) {
+  const snapshot = JSON.parse(row.package_snapshot) as OrderSnapshot;
+  const paid = row.status === 'CONFIRMED' || row.status === 'PARTIAL_REFUNDED';
+  const complete = paid && (!snapshot.signature || Boolean(row.has_signature)) && (!snapshot.video || Boolean(row.has_video))
+    && (!snapshot.consultationMinutes || row.consultation_status === 'completed');
+  return { paid, complete, snapshot: { ...snapshot, amount: row.amount } };
+}
+
+export function presentOrder(row: OrderRow): ServiceOrder {
+  const result = fulfillment(row);
+  return { ...result, id: row.id, documentId: row.document_id, paymentStatus: row.status,
+    signatureReady: result.paid && Boolean(row.has_signature), videoUrl: result.paid ? row.video_url : null,
+    consultationAt: result.paid ? row.consultation_at : null, timezone: result.paid ? row.consultation_timezone : null,
+    meetingUrl: result.paid && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
+    consultationStatus: result.paid ? row.consultation_status : 'unpaid', version: row.fulfillment_revision };
+}
+
+export async function attachOrder(doc: Contract, owner: string): Promise<Contract> {
+  const order = await latestServiceOrder(doc.id, owner);
+  const selected = packageById(doc.selectedPackage);
+  if (!order || (selected && selected.id !== order.snapshot.id && !order.paid)) {
+    return { ...doc, order: undefined, billing: doc.billing && { ...doc.billing, price: selected?.amount ?? doc.billing.price } };
+  }
+  return { ...doc, order, billing: doc.billing && { ...doc.billing, price: order.snapshot.amount } };
+}
+
+export async function latestServiceOrder(documentId: string, owner: string) {
+  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p WHERE p.document_id=? AND p.owner=?
+    ORDER BY p.created_at DESC,p.rowid DESC LIMIT 1`).bind(documentId, owner).first<OrderRow>();
+  return row ? presentOrder(row) : undefined;
+}
+
+export async function latestServiceOrderSummaries(documentIds: string[], owner: string) {
+  const orders = new Map<string, Pick<ServiceOrder, 'paid' | 'complete'> & { snapshot: Pick<OrderSnapshot, 'name' | 'amount'> }>();
+  if (!documentIds.length) return orders;
+  const rows = env.DB.prepare(`SELECT p.document_id,${fulfillmentColumns} FROM json_each(?) ids JOIN payment_orders p
+    ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
+                ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1)`).bind(JSON.stringify(documentIds), owner).all();
+  for (const row of rows.results as (Fulfillment & { document_id: string })[]) {
+    const { paid, complete, snapshot } = fulfillment(row);
+    orders.set(row.document_id, { paid, complete, snapshot: { name: snapshot.name, amount: snapshot.amount } });
+  }
+  return orders;
+}
+
+export function getServiceOrder(id: string, userId: string, operator = false) {
+  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p WHERE p.id=? AND
+    (p.owner=? OR (?=1 AND ${operatorOrders}))`).bind(id, userId, Number(operator)).first<OrderRow>();
+  if (!row) throw new HttpError(404, 'Заказ не найден.');
+  return row;
+}
+
+export function listOperatorOrders() {
+  const rows = env.DB.prepare(`SELECT ${orderColumns},d.title,a.email FROM payment_orders p
+    LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner LEFT JOIN accounts a ON a.id=p.owner
+    WHERE ${operatorOrders} ORDER BY p.created_at DESC,p.rowid DESC`).all();
+  return (rows.results as (OrderRow & { email: string | null; title: string | null })[])
+    .map(row => ({ ...presentOrder(row), email: row.email || '', title: row.title || 'Удалённый договор' }));
+}
+
+export function signedDocument(id: string, owner: string, operator: boolean) {
+  const row = env.DB.prepare(`SELECT p.signature_file FROM payment_orders p
+    WHERE p.id=? AND (p.owner=? OR ?=1) AND p.status IN ${paidSql}
+    AND json_extract(p.package_snapshot,'$.signature')=1 AND p.signature_file IS NOT NULL`)
+    .bind(id, owner, Number(operator)).first<{signature_file: Uint8Array}>();
+  if (!row) throw new HttpError(404, 'Подписанный документ пока недоступен.');
+  return row.signature_file;
+}
+
+export function operatorDocument(id: string) {
+  const row = env.DB.prepare(`SELECT d.body FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
+    WHERE p.id=? AND p.status IN ${paidSql} AND json_extract(p.package_snapshot,'$.signature')=1`).bind(id).first<{body:string}>();
+  if (!row) throw new HttpError(404, 'Документ не найден.');
+  return JSON.parse(row.body) as Contract;
+}
+
+type ServiceChange =
+  | { action: 'video'; url: string }
+  | { action: 'offer'; at: string; timezone: string; url: string }
+  | { action: 'accept' | 'complete' }
+  | { action: 'signature'; bytes: Uint8Array };
+
+export function updateServiceOrder(id: string, version: number, actor: string, change: ServiceChange) {
+  let assignment: string;
+  let args: unknown[] = [];
+  switch (change.action) {
+    case 'video': assignment = 'video_url=?'; args = [change.url]; break;
+    case 'offer': assignment = "consultation_at=?,consultation_timezone=?,meeting_url=?,consultation_status='offered'";
+      args = [change.at, change.timezone, change.url]; break;
+    case 'accept': assignment = "consultation_status='scheduled'"; break;
+    case 'complete': assignment = "consultation_status='completed'"; break;
+    case 'signature': assignment = 'signature_file=?'; args = [change.bytes]; break;
+  }
+  const db = env.DB;
+  const changed = db.writeTransaction(() => {
+    const now = Date.now();
+    const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
+      WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql}`).bind(...args, now, id, version).run();
+    if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
+      .bind(crypto.randomUUID(), id, actor, change.action, now).run();
+    return update.meta.changes;
+  });
+  if (!changed) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');
+}

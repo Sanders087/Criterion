@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { createTestApp } from './node-app.mjs';
 
 const moduleName = process.env.PLAYWRIGHT_MODULE || 'playwright';
@@ -109,6 +109,30 @@ try {
   await page.getByRole('button',{name:'Перейти к документам',exact:true}).click();
   await page.waitForURL(app.origin+'/');
 
+  // Both screen sizes expose the same purchase options. Additional services require
+  // configured terms and an operator before customers can place those orders.
+  const catalog=page.getByRole('region',{name:'Договор и нужная вам поддержка'});
+  const card=catalog.locator('article');
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:900});
+    await card.nth(2).waitFor();
+    assert.equal(await card.count(),3);
+    await card.nth(1).getByText(/Скоро · продажа ещё не открыта/).waitFor();
+    const bounds=await card.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
+    assert.ok(bounds.every(({left,right})=>left>=0 && right<=width+1),'package grid fits viewport '+width);
+  }
+  await page.setViewportSize({width:1440,height:900});
+  async function chooseBasePackage() {
+    const checkoutPanel=page.getByRole('region',{name:'Выбор пакета и оплата'});
+    const choose=checkoutPanel.locator('article').first().getByRole('button',{name:'Выбрать пакет'});
+    assert.equal(await choose.isDisabled(),true);
+    await checkoutPanel.getByRole('checkbox').check();
+    assert.equal(await checkoutPanel.locator('article').nth(1).getByRole('button').isDisabled(),true);
+    const saved=page.waitForResponse(r=>r.url()===app.origin+'/api/payments/package' && r.request().method()==='POST');
+    await choose.click();
+    assert.equal((await saved).status(),200);
+  }
+
   // Build a genuine, locked form draft on the temporary standalone server.
   async function change(path, method, data) {
     const result=await page.evaluate(async ({path,method,data})=>{
@@ -136,6 +160,7 @@ try {
   // Retry from the ordinary document list; the one-off failure is gone.
   await page.getByRole('button',{name:new RegExp(secret)}).click();
   await workspaceAlert.waitFor({state:'hidden'});
+  await chooseBasePackage();
   const pay=page.getByRole('button',{name:/199\s*₽/});
   const checkoutReply=page.waitForResponse(r=>r.url()===app.origin+'/api/payments/checkout'&&r.request().method()==='POST');
   await pay.click();
@@ -174,6 +199,7 @@ try {
   // uncertainty until the server has had time to finish a possible in-flight checkout.
   const disconnected=await lockedDraft();
   await page.goto(app.origin+'/?document='+disconnected.id);
+  await chooseBasePackage();
   await page.route('**/api/payments/checkout', route=>route.abort('failed'));
   await pay.click();await check.waitFor();
   await plainError(workspaceAlert,networkError,{dismissible:true});
@@ -182,6 +208,24 @@ try {
   assert.deepEqual(bankMethods,['Init']);
   assert.equal(app.database().prepare('SELECT count(*) AS n FROM payment_orders WHERE document_id=?').bind(disconnected.id).first().n,0);
   await page.unroute('**/api/payments/checkout');
+
+  // Complete the original order with a signed, synthetic notification and
+  // read the purchased result from the real API, including after reload on mobile.
+  const original=app.database().prepare('SELECT id FROM payment_orders WHERE document_id=?').bind(doc.id).first();
+  const notification={OrderId:original.id,TerminalKey:'fixtureDEMO',Amount:19900,Status:'CONFIRMED',Success:true,ErrorCode:'0',PaymentId:'9001'};
+  const signedFields={...notification, Password:'synthetic-password'};
+  notification.Token=createHash('sha256').update(Object.keys(signedFields).sort().map(key=>String(signedFields[key])).join('')).digest('hex');
+  const delivered=await app.dispatchFetch(app.origin+'/api/payments/tbank/notification',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(notification),
+  });
+  assert.equal(delivered.status,200);assert.equal(await delivered.text(),'OK');
+  await page.goto(app.origin+docPath);
+  const order=page.getByRole('region',{name:'Ваш заказ'});
+  await order.getByText('Оплачено · Все результаты получены').waitFor();
+  assert.equal(await order.getByRole('link',{name:'Скачать подписанный PDF'}).count(),0);
+  await page.setViewportSize({width:390,height:850});await page.reload();
+  await order.getByText('Оплачено · Все результаты получены').waitFor();
+  await page.setViewportSize({width:1440,height:900});
 
   // The error boundary is reached by an unexpected render shape in the test browser only.
   await page.route('**/api/workspace', route=>route.fulfill({json:{user:{name:'Test',email},ai:false,

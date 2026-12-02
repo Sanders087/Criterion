@@ -1,6 +1,7 @@
-import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, index, uniqueIndex, blob } from 'drizzle-orm/sqlite-core';
 export const documents = sqliteTable('documents', {
   id: text('id').primaryKey(), owner: text('owner').notNull(), title: text('title').notNull(), kind: text('kind').notNull(), stage: text('stage').notNull(), body: text('body').notNull(), revision: integer('revision').notNull().default(0), lockToken: text('lock_token'), lockUntil: integer('lock_until'), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
+  selectedPackage: text('selected_package'),
   billingState: text('billing_state').notNull().default('legacy'), aiOperationsUsed: integer('ai_operations_used').notNull().default(0),
 }, t => [index('documents_owner_updated').on(t.owner,t.updatedAt)]);
 export const materials = sqliteTable('materials', {owner: text('owner').primaryKey(), body: text('body').notNull(), updatedAt: text('updated_at').notNull()});
@@ -16,6 +17,7 @@ export const paymentOrders = sqliteTable('payment_orders', {
   paymentId: text('payment_id'), paymentUrl: text('payment_url'), status: text('status').notNull(),
   statusRank: integer('status_rank').notNull().default(0), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
   checkedAt: integer('checked_at').notNull().default(0),
+  packageSnapshot:text('package_snapshot').notNull().default('{"id":"contract","name":"Договор","amount":19900,"signature":false,"video":false,"consultationMinutes":0,"contents":["Договор под вашу ситуацию"],"terms":["Договор доступен после подтверждения оплаты банком."]}'), signatureFile:blob('signature_file',{mode:'buffer'}), videoUrl:text('video_url'), consultationAt:text('consultation_at'), consultationTimezone:text('consultation_timezone'), meetingUrl:text('meeting_url'), consultationStatus:text('consultation_status').notNull().default('pending'), fulfillmentRevision:integer('fulfillment_revision').notNull().default(0),
   firstMissingAt: integer('first_missing_at').notNull().default(0), cancelRequestedAt: integer('cancel_requested_at').notNull().default(0),
   reconcileAttempts: integer('reconcile_attempts').notNull().default(0), reconcileNextAt: integer('reconcile_next_at').notNull().default(0),
   reconcileLeaseUntil: integer('reconcile_lease_until').notNull().default(0), notificationFailedAt: integer('notification_failed_at').notNull().default(0),
@@ -38,3 +40,4 @@ export const mailAttempts = sqliteTable('mail_attempts', {
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, table => [index('mail_attempts_created_at').on(table.createdAt)]);
+export const orderServiceEvents = sqliteTable('order_service_events', {id:text('id').primaryKey(),orderId:text('order_id').notNull(),actor:text('actor').notNull(),action:text('action').notNull(),createdAt:integer('created_at').notNull()},t=>[index('order_service_events_order').on(t.orderId)]);

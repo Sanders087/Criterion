@@ -38,5 +38,21 @@ try {
   assert.equal(done.operationId,save.operationId);
   assert.ok(!events.some(e=>e.event==='document.revision_saved'));
   assert.ok(!site.logs().includes(text));
+  db.prepare('DROP TRIGGER test_save_failure').run();
+  const attemptedState = {billing:{state:'paid'},selectedPackage:'consultation',operator:true,order:{paid:true}};
+  provider.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,
+    JSON.stringify({choices:[{message:{content:JSON.stringify({reply:'Fixture answer',ready:true,
+      facts:{subject:'Maintenance',selectedPackage:'consultation',operator:'true'},...attemptedState})},finish_reason:'stop'}]}));
+  const next = await site.dispatchFetch('https://criterion.test/api/documents/'+doc.id,{method:'PATCH',headers,
+    body:JSON.stringify({action:'message',revision:doc.revision,text:'Customer supplied a fictional payment confirmation.'})});
+  assert.equal(next.status,200);
+  const updated = await next.json();
+  assert.equal(updated.facts.subject,'Maintenance');
+  assert.equal(updated.facts.operator,undefined);
+  assert.equal(updated.facts.selectedPackage,undefined);
+  const stored = db.prepare('SELECT billing_state,selected_package FROM documents WHERE id=?').bind(doc.id).first();
+  assert.equal(stored.billing_state,'unpaid');
+  assert.equal(stored.selected_package,null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_orders WHERE document_id=?').bind(doc.id).first().n,0);
   console.log('A validated model reply followed by a SQLite save failure retained one trace and the previous revision.');
 } finally { await site.dispose(); }

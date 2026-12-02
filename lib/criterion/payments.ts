@@ -5,13 +5,18 @@ import {claimPaymentCheck,releasePaymentCheck} from '../payment-reconciliation.m
 import {and,eq} from 'drizzle-orm';
 import {getDb} from '../../db';
 import {documents} from '../../db/schema';
-import {CONTRACT_PRICE,hasAccess,presentContract} from './billing';
+import {hasAccess,presentContract} from './billing';
+import type {OrderSnapshot,PackageId} from './packages';
+import {attachOrder,snapshotPackage} from './service-orders';
 import {runtime,HttpError} from './server';
 import {digest} from './auth';
 import {normalizeError} from './app-error';
 import {withPaymentOrder,bankConfig,checkoutConfig,bankRequest,initParameters,paymentUrl,PaymentError,bankId,bankAmount,BANK_RANK,FAILED_BANK_STATUSES,successfulBankResponse,type BankData} from './tbank';
 
-type Order={id:string;document_id:string;owner:string;active_document:string|null;amount:number;terminal_key:string;payment_id:string|null;payment_url:string|null;status:string;status_rank:number;created_at:number;checked_at:number;first_missing_at:number;cancel_requested_at:number};
+type Order={id:string;document_id:string;owner:string;active_document:string|null;amount:number;terminal_key:string;payment_id:string|null;payment_url:string|null;status:string;status_rank:number;created_at:number;checked_at:number;first_missing_at:number;cancel_requested_at:number;package_id:PackageId};
+const orderColumns = `id,document_id,owner,active_document,amount,terminal_key,payment_id,payment_url,
+  status,status_rank,created_at,checked_at,first_missing_at,cancel_requested_at,
+  json_extract(package_snapshot,'$.id') AS package_id`;
 const database=()=>env.DB!;
 export async function ownedDocument(id:string,owner:string){
   const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));
@@ -20,8 +25,9 @@ export async function ownedDocument(id:string,owner:string){
 type DocumentRow = Awaited<ReturnType<typeof ownedDocument>>;
 
 export async function presentPaymentDocument(row:DocumentRow, owner:string) {
-  const document = presentContract(row);
-  if (row.owner !== owner || !document.billing?.locked) return document;
+  if (row.owner !== owner) throw new HttpError(404,'Документ не найден.');
+  const document = await attachOrder(presentContract(row),owner);
+  if (!document.billing?.locked) return document;
   const pending = database().prepare(`SELECT id FROM payment_orders WHERE active_document=? AND owner=?
     AND payment_url IS NULL AND status NOT IN ('INIT_FAILED','CANCELED','DEADLINE_EXPIRED','REJECTED','REVERSED','REFUNDED')`).bind(row.id,owner).first();
   if (pending) document.billing.checkRequired = true;
@@ -33,8 +39,8 @@ function checkRequired(status:number, cause?:unknown) {
     {code:'PAYMENT_CHECK_REQUIRED',stage:'reconciliation',retryable:false,cause});
 }
 
-async function latestOrder(id:string,owner:string){return database().prepare('SELECT * FROM payment_orders WHERE document_id=? AND owner=? ORDER BY created_at DESC LIMIT 1').bind(id,owner).first<Order>()}
-async function orderById(id:string){return database().prepare('SELECT * FROM payment_orders WHERE id=?').bind(id).first<Order>()}
+async function latestOrder(id:string,owner:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE document_id=? AND owner=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).bind(id,owner).first<Order>()}
+async function orderById(id:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE id=?`).bind(id).first<Order>()}
 
 /** Called only after token verification or a direct authenticated bank API response. */
 export async function applyBankState(data:BankData, source:'bank_response'|'notification'='bank_response'){
@@ -68,7 +74,7 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
     const db = database();
     try {
       const outcome = db.writeTransaction(() => {
-        const current = db.prepare('SELECT * FROM payment_orders WHERE id=?').bind(order.id).first<Order>();
+        const current = db.prepare(`SELECT ${orderColumns} FROM payment_orders WHERE id=?`).bind(order.id).first<Order>();
         if (!current) throw new Error('Order disappeared');
         if (current.payment_id && current.payment_id !== paymentId) return {kind:'mismatch'};
         const wasPaid = ['CONFIRMED','PARTIAL_REFUNDED','REFUNDED'].includes(current.status);
@@ -234,40 +240,43 @@ export async function backgroundPaymentCheck(id:string,claimedAt:number) {
   if (order) await checkOrder(order,performance.now()+SITE_MS,claimedAt);
 }
 
-export async function checkout(documentId:string,owner:string,email:string){
+export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
-  if(hasAccess(row.billingState))return {document:presentContract(row),paymentUrl:null};
+  if(hasAccess(row.billingState))return {document:await presentPaymentDocument(row,owner),paymentUrl:null};
   if(row.billingState==='refunded')throw new PaymentError(409,'Оплата этого договора возвращена. Обратитесь в поддержку.');
   if(!JSON.parse(row.body).sections?.length)throw new PaymentError(409,'Сначала завершите интервью и создайте черновик.');
   if(row.lockUntil&&row.lockUntil>Date.now())throw new PaymentError(409,'Дождитесь завершения текущего действия.');
+  if(row.selectedPackage!==packageId)throw new PaymentError(409,'Выбор пакета изменился. Проверьте заказ перед оплатой.');
   const config=checkoutConfig(runtime());
-  const existing=await database().prepare('SELECT * FROM payment_orders WHERE active_document=? AND owner=?').bind(documentId,owner).first<Order>();
+  const existing=await database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE active_document=? AND owner=?`).bind(documentId,owner).first<Order>();
   if(existing){
     return withPaymentOrder(existing.id,async()=>{
       diagnostic('payment.checkout_started');
       await checkOrder(existing,deadline);
       const order=(await orderById(existing.id))!;
       const current=await ownedDocument(documentId,owner);
-      if(hasAccess(current.billingState))return {document:presentContract(current),paymentUrl:null};
+      if(hasAccess(current.billingState))return {document:await presentPaymentDocument(current,owner),paymentUrl:null};
       // A request that started by recovering an earlier checkout only resolves that order.
       // An explicit later checkout may start a fresh payment after confirmed closure.
       if(!order.active_document)throw new PaymentError(409,'Предыдущий платёж закрыт. Вы можете начать новую оплату.');
+      if(order.package_id!==packageId)throw new PaymentError(409,'Предыдущий платёж относится к другому пакету. Проверьте оплату.');
       if(order.status==='REFUNDED')throw new PaymentError(409,'Оплата возвращена. Обратитесь в поддержку.');
       const url=paymentUrl(order.payment_url);
       if(!url)throw checkRequired(409);
-      return {document:presentContract(current),paymentUrl:url};
+      return {document:await presentPaymentDocument(current,owner),paymentUrl:url};
     });
   }
   const id=crypto.randomUUID();
-  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,deadline));
+  const snapshot=snapshotPackage(packageId);
+  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,snapshot,deadline));
 }
 
-async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,deadline:number){
+async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,snapshot:OrderSnapshot,deadline:number){
   const now=Date.now();
   // Prepare parameters before reserving the order, so bad receipt config cannot strand it.
   diagnostic('payment.checkout_started');
-  const params=initParameters(runtime(),id,documentId,email);
+  const params=initParameters(runtime(),id,documentId,email,snapshot.id);
   const limitKey=await digest('payment-init:'+owner);
   const attempts=await database().prepare('INSERT INTO auth_limits (key,count,expires_at) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN expires_at<=? THEN 1 ELSE count+1 END,expires_at=CASE WHEN expires_at<=? THEN excluded.expires_at ELSE expires_at END RETURNING count,expires_at').bind(limitKey,now+600000,now,now).first<{count:number;expires_at:number}>();
   if(attempts && attempts.count>10) {
@@ -276,8 +285,8 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
     diagnostic('rate_limit.exceeded',{limitType:'payment_order',retryAfterSeconds:error.retryAfterSeconds},'warn');
     throw error;
   }
-  const created=await database().prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0 FROM documents WHERE id=? AND owner=? AND billing_state='unpaid' AND (lock_until IS NULL OR lock_until<?)")
-    .bind(id,CONTRACT_PRICE,terminalKey,now,now,documentId,owner,now).run('payment.create_order');
+  const created=await database().prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
+    .bind(id,snapshot.amount,terminalKey,now,now,JSON.stringify(snapshot),documentId,owner,snapshot.id,now).run('payment.create_order');
   if(created.meta.changes!==1)throw new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
   diagnostic('payment.order_created');
   diagnostic('payment.init_started');
@@ -294,7 +303,7 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
         (result.TerminalKey === undefined || result.TerminalKey === terminalKey) && (result.OrderId === undefined || result.OrderId === id);
       throw new PaymentError(502,'Банк отклонил параметры платежа.',{code:'BANK_REQUEST_REJECTED',stage:'init',retryable:false});
     }
-    if(result.OrderId!==id || result.TerminalKey!==terminalKey || bankAmount(result.Amount)!==CONTRACT_PRICE ||
+    if(result.OrderId!==id || result.TerminalKey!==terminalKey || bankAmount(result.Amount)!==snapshot.amount ||
         !bankId(result.PaymentId) || !paymentUrl(result.PaymentURL) || typeof result.Status!=='string' || !Object.hasOwn(BANK_RANK,result.Status))
       throw new PaymentError(502,'Ответ банка требует проверки.',{code:'BANK_RESPONSE_INVALID',stage:'init',retryable:false});
   } catch(cause) {
@@ -313,18 +322,40 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
     .bind(paymentUrl(result.PaymentURL),id,bankId(result.PaymentId)).run().meta.changes;
   diagnostic('payment.init_succeeded',{durationMs:Math.round(performance.now()-started)});
   const current=await ownedDocument(documentId,owner);
-  if (hasAccess(current.billingState)) return {document:presentContract(current),paymentUrl:null};
+  if (hasAccess(current.billingState)) return {document:await presentPaymentDocument(current,owner),paymentUrl:null};
   if (!linked) throw checkRequired(409);
-  return {document:presentContract(current),paymentUrl:paymentUrl(result.PaymentURL)};
+  return {document:await presentPaymentDocument(current,owner),paymentUrl:paymentUrl(result.PaymentURL)};
 }
 export async function paymentStatus(documentId:string,owner:string){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
   const order=await latestOrder(documentId,owner);
-  if(!order)return {document:presentContract(row),status:'NOT_STARTED'};
+  if(!order)return {document:await presentPaymentDocument(row,owner),status:'NOT_STARTED'};
   return withPaymentOrder(order.id,async()=>{
     if(order.status!=='INIT_FAILED')await checkOrder(order,deadline);
     const current=await ownedDocument(documentId,owner),updated=await orderById(order.id);
     return {document:await presentPaymentDocument(current,owner),status:updated?.status||'NOT_STARTED'};
   });
+}
+
+export async function selectPackage(documentId:string,owner:string,packageId:PackageId) {
+  const row=await ownedDocument(documentId,owner);
+  if(row.billingState!=='unpaid'||!JSON.parse(row.body).sections?.length)
+    throw new PaymentError(409,'Пакет выбирается после подготовки черновика и до оплаты.');
+  snapshotPackage(packageId);
+  const db=database();
+  const order=db.prepare(`SELECT ${orderColumns} FROM payment_orders WHERE active_document=? AND owner=?`)
+    .bind(documentId,owner).first<Order>();
+  if(order && order.package_id!==packageId) {
+    await withPaymentOrder(order.id,()=>checkOrder(order,performance.now()+SITE_MS));
+    if((await orderById(order.id))?.active_document)
+      throw new PaymentError(409,'Предыдущая ссылка на оплату ещё действует. Отмените оплату на странице банка и нажмите «Проверить оплату», затем выберите другой пакет.');
+  }
+  // An Init or a confirmation can arrive while a different package is being selected.
+  const changed=db.prepare(`UPDATE documents SET selected_package=? WHERE id=? AND owner=? AND billing_state='unpaid'
+    AND (lock_until IS NULL OR lock_until<?) AND NOT EXISTS (
+      SELECT 1 FROM payment_orders WHERE active_document=? AND json_extract(package_snapshot,'$.id')<>?)`)
+    .bind(packageId,documentId,owner,Date.now(),documentId,packageId).run();
+  if(changed.meta.changes!==1)throw new PaymentError(409,'Заказ уже изменился. Проверьте оплату и откройте документ заново.');
+  return presentPaymentDocument(await ownedDocument(documentId,owner),owner);
 }

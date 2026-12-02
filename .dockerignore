@@ -34,6 +34,8 @@
 !services/pii/requirements.lock.txt
 !services/tbank-gateway/
 !services/tbank-gateway/*.mjs
+!services/tbank-gateway/certs/
+!services/tbank-gateway/certs/*.crt
 !tests/
 !tests/**
 !deploy/

@@ -43,6 +43,13 @@
       "when": 1795706776004,
       "tag": "0005_payment_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795796511273,
+      "tag": "0006_service_packages",
+      "breakpoints": true
     }
   ]
 }

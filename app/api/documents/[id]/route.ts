@@ -10,7 +10,7 @@ import { identity,json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpac
 import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../lib/criterion/domain';
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
 import { presentPaymentDocument } from '../../../../lib/criterion/payments';
-import { presentContract,hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
+import { hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
 const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().min(1).max(200),content:z.string().max(18000)})).min(3).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional()});
 type Context={params:Promise<{id:string}>};
 export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await presentPaymentDocument(row,user.userId))});
@@ -22,7 +22,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  const claimed=await db.update(documents).set({lockToken,lockUntil:now+180000}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.revision,data.revision),or(isNull(documents.lockUntil),lt(documents.lockUntil,now)))).returning({id:documents.id});
  if(!claimed.length)throw new HttpError(409,'Предыдущее действие ещё выполняется. Подождите и повторите.');
  if(data.action==='delete'){
-  const deleted=await db.delete(documents).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE active_document=${id} AND status NOT IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED'))`)).returning({id:documents.id});
+  const deleted=await db.delete(documents).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE active_document=${id} AND (status NOT IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') OR (status IN ('CONFIRMED','PARTIAL_REFUNDED') AND json_extract(package_snapshot,'$.signature')=1)))`)).returning({id:documents.id});
   if(!deleted.length)throw new HttpError(409,'Сначала завершите оплату или дождитесь её отмены. Договор сохранён.');return json({deleted:true});
  }
  const doc:Contract=unpack(row);
@@ -83,7 +83,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
   throw new AppError({code:'DOCUMENT_SAVE_FAILED',status:500,publicMessage:'Не удалось сохранить новую версию договора. Проверьте состояние документа.',
    service:'database',stage:'document_save',cause,retryable:false});
  }
- return json(presentContract(saved[0]));
+ return json(await presentPaymentDocument(saved[0],owner));
 }finally{if(lockToken&&id&&owner)try{await getDb().update(documents).set({lockToken:null,lockUntil:null}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken)))}catch(cause){reportSuppressed(new AppError({code:'CLEANUP_FAILED', status:500, publicMessage:'Не удалось освободить блокировку документа.', service:'database', stage:'cleanup', cause}));}}}));
 
 export const { POST, PUT, DELETE, OPTIONS } = apiDefaults('/api/documents/[id]', ['GET', 'PATCH']);
