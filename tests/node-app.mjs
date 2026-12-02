@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { openDatabase } from '../db/sqlite.mjs';
 
 // Only the explicit mock surface needed by these tests. Unmatched calls always fail.
@@ -46,6 +47,18 @@ export async function createTestApp({ bindings = {}, fetchMock = createFetchMock
   let output = '', exited = false;
   child.stdout.on('data', data => { output = (output + data).slice(-8000); });
   child.stderr.on('data', data => { output = (output + data).slice(-8000); });
+  // Keep the startup evidence independently of the rolling tail used for recent requests.
+  const startupEvents = [];
+  const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  function collectStartupEvent(line) {
+    if (!line.startsWith('{')) return;
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (['integrations.configuration', 'database.ready', 'storage.snapshot'].includes(event?.event)) {
+      startupEvents.push(event);
+    }
+  }
+  stdoutLines.on('line', collectStartupEvent);
   const exit = once(child, 'exit').then(() => { exited = true; });
   child.on('message', async message => {
     if (message?.type !== 'fetch') return;
@@ -71,7 +84,8 @@ export async function createTestApp({ bindings = {}, fetchMock = createFetchMock
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (!ready) throw new Error('Next server did not become ready: ' + output);
-    return { database: () => database, origin, dispatchFetch(url, init) {
+    stdoutLines.off('line', collectStartupEvent);
+    return { database: () => database, startupEvents, origin, dispatchFetch(url, init) {
       const target = new URL(url); target.protocol = 'http:'; target.host = '127.0.0.1:' + port;
       return fetch(target, { ...init, signal: AbortSignal.timeout(20000) });
     }, dispose, logs: () => output };

@@ -12,14 +12,18 @@ async function request(path,method='GET',body,owner='qa-owner',expected=200,extr
 try{
  const health=await (await mf.dispatchFetch('https://criterion.test/api/health')).json();
  assert.deepEqual(health,{status:'ready'});checks++;
- const events=mf.logs().split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
+ const events=mf.startupEvents;
  const ready=events.find(event=>event.event==='database.ready');
+ assert.ok(ready,'Missing database.ready in the startup log');
  assert.equal(ready.queryOk,true);assert.equal(ready.existedBeforeOpen,true);assert.equal(ready.migrationsOk,true);
  assert.ok(ready.databasePath.endsWith('test.sqlite'));
  const opened=events.find(event=>event.event==='storage.snapshot'&&event.phase==='after_open');
+ assert.ok(opened,'Missing storage.snapshot after opening the database');
  assert.equal(opened.databasePath,ready.databasePath);assert.equal(opened.database.exists,true);
  assert.equal(opened.database.processCanRead,true);assert.equal(opened.mount.persistenceVerified,false);checks++;
- assert.equal(events.find(event=>event.event==='integrations.configuration').providerAvailability,'not_checked');
+ const configuration=events.find(event=>event.event==='integrations.configuration');
+ assert.ok(configuration,'Missing integrations.configuration in the startup log');
+ assert.equal(configuration.providerAvailability,'not_checked');
  const db=mf.database();
  for(const [id,token] of Object.entries(testTokens)){await db.prepare('INSERT INTO accounts (id,email,password_hash,salt,recovery_hash,created_at) VALUES (?,?,?,?,?,?)').bind(id,id+'@example.test','test','test','test',Date.now()).run();await db.prepare('INSERT INTO sessions (token_hash,account_id,expires_at) VALUES (?,?,?)').bind(createHash('sha256').update(token).digest('hex'),id,Date.now()+86400000).run();}
  const guest=await request('/api/workspace','GET',undefined,null);assert.equal(guest.user,null);
