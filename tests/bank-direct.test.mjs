@@ -43,5 +43,7 @@ test('redirects are not followed and oversized responses fail',async()=>{
 
 test('documented bank checkout host is accepted without allowing lookalikes',()=>{
   assert.equal(paymentUrl('https://securepayments.tinkoff.ru/test-order'),'https://securepayments.tinkoff.ru/test-order');
+  assert.equal(paymentUrl('https://pay.linksecurepayment.com/test-order'),'https://pay.linksecurepayment.com/test-order');
+  assert.equal(paymentUrl('https://pay.linksecurepayment.com.evil.example/test-order'),null);
   for(const url of ['http://securepayments.tinkoff.ru/test-order','https://securepayments.tinkoff.ru.evil.example/test-order','https://securepayments.tinkoff.ru@evil.example/test-order','https://evil.example@securepayments.tinkoff.ru/test-order']) assert.equal(paymentUrl(url),null);
 });

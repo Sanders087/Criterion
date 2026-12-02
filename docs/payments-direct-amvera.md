@@ -7,3 +7,5 @@ The transport only accepts HTTPS and the four supported methods on the existing 
 Rollback: unset TBANK_TRANSPORT and restart, or redeploy parent 37c5705f13bc2764980d65eac54d5325815e3f90. Stored gateway settings are unchanged. Existing orders keep their original bank callback URL; reconcile their statuses through the application.
 
 Validation on 2026-12-02: 125 unit tests, production build, 89 payment integration checks with simulated bank. Live connectivity and a real payment must be verified separately after deployment.
+
+Live diagnosis: direct Init, CheckOrder, GetState and Cancel returned successfully from Amvera; real cancellation notifications were accepted. Init returned pay.linksecurepayment.com as PaymentURL host through the authenticated bank API, with matching order, terminal and amount. The exact host is now allowlisted alongside the documented securepayments.tinkoff.ru host; lookalikes remain rejected. Final local validation: 126 unit tests, production build and 89 payment integration checks. Temporary NODE_OPTIONS diagnostics were removed from configured environment before deployment. A completed customer payment is still a separate acceptance step.
