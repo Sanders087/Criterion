@@ -273,6 +273,26 @@ button, a, input, textarea { touch-action: manipulation; }
   .status { font-size: 9px; }
   .payment-layout { min-width: 0; }
 }
+@media screen {
+  .shell > main.workspace-has-id {
+    padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+  .workspace-account-id {
+    position: fixed;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: max(6px, env(safe-area-inset-bottom, 0px));
+    z-index: 1;
+    max-width: calc(100% - 24px);
+    padding: 2px 5px;
+    border-radius: 3px;
+    background: var(--bg);
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .workspace-account-id span { user-select: all; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
   .button:not(:disabled):active { transform: none; }
@@ -280,6 +300,7 @@ button, a, input, textarea { touch-action: manipulation; }
 }
 @media print {
   :root { color-scheme: light; }
+  .workspace-account-id { display: none; }
   body, .shell > main { background: #fff !important; color: #000; }
   .contract-paper { box-shadow: none; border: 0; color: #000; }
   .contract-paper textarea { background: #fff; color: #000; border: 0; }

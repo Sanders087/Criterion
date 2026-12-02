@@ -14,7 +14,7 @@ import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/
 import {AuthDialog} from '../components/criterion-auth';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
-type State={user:{name:string;email:string}|null;ai:boolean;documents:DocumentSummary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
+type State={user:{id:string;name:string;email:string}|null;ai:boolean;documents:DocumentSummary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
 const stages={interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия'};
 const kindIcon:Record<string,typeof FileText>={services:BriefcaseBusiness,sale:Package,lease:KeyRound,work:Hammer,nda:Shield,other:FileText};
 function Mark({small=false}:{small?:boolean}){return <svg className={small?'mark small':'mark'} viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M28 10a14 14 0 1 0 0 20M11 16h20M11 24h20" stroke="currentColor" strokeWidth="2.3"/></svg>}
@@ -203,12 +203,13 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   });
  }
  async function exportDoc(format:'docx'|'txt'){if(!doc||locked)return;if(demo){download(doc,format);return}await run('Готовим файл',async()=>{const response=await requestResponse(`/api/documents/${doc.id}/export?format=${format}`,{cache:'no-store'},'export');let blob:Blob;try{blob=await response.blob()}catch{throw new ApiError(response.status,'Не удалось получить файл целиком. Повторите выгрузку.','CLIENT_RESPONSE_INVALID','export',response.headers.get('X-Request-ID'))}downloadBlob(blob,`${doc.title}.${format}`)})}
+ const accountId=view!=='home'?state?.user?.id:undefined;
  return <div className="shell">
  <aside className={`sidebar ${mobile?'show':''}`}>
   <button className="brand" onClick={()=>navigate('home')}><Mark/><span>criterion<span className="brand-dot">.</span></span></button>
   <div className="workspace-label"><span>ЛИЧНОЕ ПРОСТРАНСТВО</span><span className="tiny-pill">v1.15</span></div>
   <button className="button primary newdoc" onClick={()=>{setNewKind('services');setNewMode(state?.ai?'ai':'form')}}><Plus size={18}/>Новый договор</button>
-  <nav>{state?.staffPanel&&<a href="/admin" className="button secondary" target="_blank" rel="noopener noreferrer"><ShieldCheck size={18}/>Панель управления</a>}{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы Андрею</button>}
+  <nav>{state?.staffPanel&&<a href="/admin" className="button secondary" target="_blank" rel="noopener noreferrer"><ShieldCheck size={18}/>Панель управления</a>}{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы</button>}
    <Link prefetch={false} className={'workspace-nav-link'+(view==='documents'?' selected':'')} aria-current={view==='documents'?'page':undefined} href="/documents" onClick={event=>navigateLink(event,'documents')}><FolderOpen size={18}/>Мои документы{state?.user&&<span className="nav-count">{state.documents.length}</span>}</Link>
    <Link prefetch={false} className={'workspace-nav-link'+(view==='home'?' selected':'')} aria-current={view==='home'?'page':undefined} href="/" onClick={event=>navigateLink(event,'home')}><House size={18}/>Главная</Link>
    <button className={view==='settings'?'selected':''} onClick={()=>navigate('settings')}><Settings2 size={18}/>Аккаунт</button>
@@ -218,8 +219,8 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   <div className="sidebar-bottom"><div className="private-note"><LockKeyhole size={16}/><span>Ваше приватное<br/>рабочее пространство</span></div><div className="profile">{state?.user?<button className="account-entry" onClick={()=>navigate('settings')} aria-label="Открыть настройки аккаунта"><div className="avatar">{state.user.name.slice(0,1).toUpperCase()}</div><span><strong>Личный кабинет</strong><small>{state.user.email}</small></span><ChevronRight size={17}/></button>:<button className="button secondary account-signin" onClick={openAuth}><KeyRound size={17}/>Вход / Регистрация<ArrowRight size={16}/></button>}</div></div>
  </aside>
  {mobile&&<button className="backdrop" aria-label="Закрыть меню" onClick={()=>setMobile(false)}/>}
- <main>
-  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><div className="breadcrumbs">Рабочее пространство<ChevronRight size={14}/><span>{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы Андрею':view==='documents'?'Мои документы':'Главная'}</span></div><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><span className="top-date">{new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</span></div></header>
+ <main className={accountId?'workspace-has-id':undefined}>
+  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><div className="breadcrumbs">Рабочее пространство<ChevronRight size={14}/><span>{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы':view==='documents'?'Мои документы':'Главная'}</span></div><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><span className="top-date">{new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</span></div></header>
   <CriterionError error={error} onDismiss={()=>setError(null)}/>
   {authRequired&&<div className="session-notice" role="status"><p>Войдите в новой вкладке, затем вернитесь сюда и повторите действие. Несохранённые правки остаются в этой вкладке.</p><a className="button secondary" href={signInPath(doc&&!demo?`/?document=${doc.id}`:'/documents')} target="_blank" rel="noopener noreferrer">Войти в аккаунт<ExternalLink size={16}/></a></div>}
   {!state&&!error&&<div className="loading"><LoaderCircle className="spin"/>Открываем пространство…</div>}
@@ -256,6 +257,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    </aside></div>}
   </div>}
   {view==='settings'&&<div className="page settings-page"><div className="eyebrow">ВАШЕ ПРОСТРАНСТВО</div><h1>Аккаунт</h1><p className="lead">Вход, восстановление доступа и условия работы с договором.</p><div className="setting-card"><div className="setting-icon"><ShieldCheck/></div><div><h3>Аккаунт и сохранение</h3><p>{state?.user?state.user.email:'Для сохранения документов войдите по email и паролю.'}</p><p className="muted">Документы и история принадлежат вашему аккаунту.</p>{state?.user&&<a className="text-button" href="/auth">Подтверждение email и восстановление доступа</a>}</div>{state?.user?<a className="button secondary" href="/auth?logout=1" target="_top"><LogOut size={16}/>Выйти</a>:<button className="button primary" onClick={openAuth}>Вход / Регистрация<ArrowRight size={16}/></button>}</div><div className="setting-card"><div className="setting-icon"><FileText/></div><div><h3>Что входит в подготовку договора</h3><p>Уточнение условий → подготовка черновика → проверка и правки → скачивание в Word.</p><p className="muted">Интервью бесплатно. Договор — 199 ₽; с подписью и видеоразбором — 999 ₽; с подписью и консультацией 60 минут — 3 999 ₽. Во всех пакетах две ИИ-операции после оплаты, ручные правки и скачивание. Разовая оплата.</p></div></div></div>}
+  {accountId&&<footer className="workspace-account-id">ID пользователя <span>{accountId}</span></footer>}
  </main>
  {toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{toast}</div>}
  {busy&&<div className="busy-indicator" role="status"><LoaderCircle className="spin" size={18}/>{busy}…</div>}

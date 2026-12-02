@@ -22,7 +22,8 @@ try{
  assert.equal(events.find(event=>event.event==='integrations.configuration').providerAvailability,'not_checked');
  const db=mf.database();
  for(const [id,token] of Object.entries(testTokens)){await db.prepare('INSERT INTO accounts (id,email,password_hash,salt,recovery_hash,created_at) VALUES (?,?,?,?,?,?)').bind(id,id+'@example.test','test','test','test',Date.now()).run();await db.prepare('INSERT INTO sessions (token_hash,account_id,expires_at) VALUES (?,?,?)').bind(createHash('sha256').update(token).digest('hex'),id,Date.now()+86400000).run();}
- const defaults=await request('/api/workspace');assert.match(defaults.materials.prompt,/универсальные правила/);assert.equal(JSON.parse(defaults.materials.template).length,9);checks++;
+ const guest=await request('/api/workspace','GET',undefined,null);assert.equal(guest.user,null);
+ const defaults=await request('/api/workspace');assert.equal(defaults.user.id,'qa-owner');assert.match(defaults.materials.prompt,/универсальные правила/);assert.equal(JSON.parse(defaults.materials.template).length,9);checks++;
  await request('/api/materials','PUT',{prompt:'',template:'',sources:''});
  await request('/api/documents','POST',{kind:'lease',mode:'form'},null,401);
  await request('/api/documents','POST',{kind:'lease',mode:'form'},'qa-owner',403,{Origin:'https://evil.test'});
@@ -50,7 +51,7 @@ try{
  const workspace=await request('/api/workspace');assert.ok(workspace.documents.some(v=>v.id===created));checks++;
  await request('/api/materials','PUT',{prompt:'правила',template:'bad json',sources:''},'qa-owner',400);
  await request('/api/materials','PUT',{prompt:'Правила теста',template:'',sources:'Источник теста, редакция 2026'});
- const other=await request('/api/workspace','GET',undefined,'other-user');assert.equal(other.documents.length,0);assert.equal(other.materials.sources,'');checks++;
+ const other=await request('/api/workspace','GET',undefined,'other-user');assert.equal(other.user.id,'other-user');assert.equal(other.documents.length,0);assert.equal(other.materials.sources,'');checks++;
  await request(path,'PATCH',{action:'delete',revision:current.revision});await request(path,'GET',undefined,'qa-owner',404);
  console.log(`Integration checks passed: ${checks}. Authentication, isolation, persistence, generation, revisions, restore, concurrency and failure rollback verified.`);
 }finally{await mf.dispose()}
