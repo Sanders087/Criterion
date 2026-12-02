@@ -1,3 +1,4 @@
+import { directBankFetch } from '../bank-direct.mjs';
 import { Buffer } from 'node:buffer';
 import { AppError, normalizeError } from './app-error.ts';
 import { diagnostic } from '../diagnostics.mjs';
@@ -10,7 +11,7 @@ export type TBankEnv = {
   TBANK_PUBLIC_URL?:string; TBANK_API_URL?:string; TBANK_RECEIPT_MODE?:string;
   TBANK_TAXATION?:string; TBANK_TAX?:string; TBANK_PAYMENT_METHOD?:string; TBANK_PAYMENT_OBJECT?:string;
   TBANK_GATEWAY_URL?:string; TBANK_GATEWAY_SECRET?:string; TBANK_MODE?:string;
-  TBANK_NOTIFICATION_URL?:string;
+  TBANK_NOTIFICATION_URL?:string; TBANK_TRANSPORT?:string;
 };
 type PaymentDetails = { code?:string; stage?:string; cause?:unknown; retryable?:boolean; upstreamStatus?:number };
 export class PaymentError extends AppError {
@@ -48,8 +49,10 @@ export function bankConfig(env:TBankEnv){
   const apiUrl=env.TBANK_API_URL||API_URLS[0];
   if(!terminalKey||!password||!API_URLS.includes(apiUrl))throw new PaymentError(503,'Оплата пока недоступна. Настройки банка ещё не завершены.');
   if(env.TBANK_MODE==='live'&&!/^\d{5,24}$/.test(terminalKey))throw new PaymentError(503,'Боевой терминал банка ещё не настроен.');
+  if(env.TBANK_TRANSPORT && !['direct','gateway'].includes(env.TBANK_TRANSPORT))throw new PaymentError(503,'Invalid bank transport');
+  const direct=env.TBANK_TRANSPORT==='direct';
   let gatewayUrl:string|undefined;
-  if(env.TBANK_GATEWAY_URL||env.TBANK_GATEWAY_SECRET){
+  if(!direct&&(env.TBANK_GATEWAY_URL||env.TBANK_GATEWAY_SECRET)){
     try{
       const url=new URL(env.TBANK_GATEWAY_URL||'');
       const demo=terminalKey.endsWith('DEMO')&&env.TBANK_MODE!=='live'&&url.pathname==='/criterion-tbank/';
@@ -58,7 +61,7 @@ export function bankConfig(env:TBankEnv){
       gatewayUrl=url.href;
     }catch(cause){throw new PaymentError(503,'Оплата пока недоступна. Соединение с банком ещё не настроено.',{cause})}
   }
-  return {terminalKey,password,apiUrl,gatewayUrl};
+  return {terminalKey,password,apiUrl,gatewayUrl,direct};
 }
 export function checkoutConfig(env:TBankEnv){
   const config=bankConfig(env);
@@ -66,8 +69,8 @@ export function checkoutConfig(env:TBankEnv){
   if(env.TBANK_ENABLED!=='true'||origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new PaymentError(503,'Оплата пока недоступна. Подключение магазина ещё не завершено.');
   if(!['bank','external'].includes(env.TBANK_RECEIPT_MODE||''))throw new PaymentError(503,'Оплата пока недоступна. Формирование чеков ещё не настроено.');
   if(env.TBANK_RECEIPT_MODE==='bank'&&(!taxation.includes(env.TBANK_TAXATION||'')||!taxes.includes(env.TBANK_TAX||'')||!['full_payment','full_prepayment'].includes(env.TBANK_PAYMENT_METHOD||'')||!['service','intellectual_activity','property_rights'].includes(env.TBANK_PAYMENT_OBJECT||'')))throw new PaymentError(503,'Оплата пока недоступна. Параметры чека ещё не настроены.');
-  const notificationUrl=env.TBANK_NOTIFICATION_URL||origin.origin+'/api/payments/tbank/notification';
-  if(env.TBANK_NOTIFICATION_URL&&(config.gatewayUrl!=='https://srv678677.hstgr.cloud/criterion-tbank-live/'||env.TBANK_MODE!=='live'||notificationUrl!==config.gatewayUrl+'notification'))throw new PaymentError(503,'Подтверждение оплаты ещё не настроено.');
+  const notificationUrl=config.direct ? origin.origin+'/api/payments/tbank/notification' : env.TBANK_NOTIFICATION_URL||origin.origin+'/api/payments/tbank/notification';
+  if(!config.direct&&env.TBANK_NOTIFICATION_URL&&(config.gatewayUrl!=='https://srv678677.hstgr.cloud/criterion-tbank-live/'||env.TBANK_MODE!=='live'||notificationUrl!==config.gatewayUrl+'notification'))throw new PaymentError(503,'Подтверждение оплаты ещё не настроено.');
   return {...config,origin:origin.origin,notificationUrl};
 }
 export function checkoutReady(env:TBankEnv){try{checkoutConfig(env);return true}catch{return false}}
@@ -122,7 +125,7 @@ export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOr
   if (remaining <= 0) throw fail(gateway ? 'GATEWAY_TIMEOUT' : 'BANK_TIMEOUT');
   let response:Response;
   try {
-    response = await fetch(url,{method:'POST',headers,body,signal:AbortSignal.timeout(remaining),redirect:'manual'});
+    response = await (config.direct ? directBankFetch : fetch)(url,{method:'POST',headers,body,signal:AbortSignal.timeout(remaining),redirect:'manual'});
   } catch(cause) { throw fail(networkCode(cause,gateway),cause); }
   const status = response.status;
   if (!response.ok) {
