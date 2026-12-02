@@ -29,7 +29,7 @@ export function withPaymentOrder<T>(orderId:string, work:() => Promise<T>):Promi
 
 export type BankData = Record<string,unknown>;
 const API_URLS=['https://securepay.tinkoff.ru/v2/','https://rest-api-test.tinkoff.ru/v2/'];
-const PAYMENT_HOSTS=['securepay.tinkoff.ru','rest-api-test.tinkoff.ru','pay.tbank-online.com'];
+const PAYMENT_HOSTS=['securepayments.tinkoff.ru','securepay.tinkoff.ru','rest-api-test.tinkoff.ru','pay.tbank-online.com'];
 const taxation=['osn','usn_income','usn_income_outcome','esn','patent'];
 const taxes=['none','vat0','vat5','vat7','vat10','vat22','vat105','vat107','vat110','vat122'];
 function bankPassword(env:TBankEnv){
