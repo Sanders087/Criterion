@@ -25,12 +25,12 @@ type Fulfillment = {
   has_video: number; consultation_status: string;
 };
 type OrderRow = Fulfillment & {
-  id: string; document_id: string; owner: string; video_url: string | null;
+  id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
 const fulfillmentColumns = `p.status,p.amount,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
-  (p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
-const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.consultation_at,
+  (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
+const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision`;
 const paidSql = "('CONFIRMED','PARTIAL_REFUNDED')";
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
@@ -46,7 +46,8 @@ function fulfillment(row: Fulfillment) {
 export function presentOrder(row: OrderRow): ServiceOrder {
   const result = fulfillment(row);
   return { ...result, id: row.id, documentId: row.document_id, paymentStatus: row.status,
-    signatureReady: result.paid && Boolean(row.has_signature), videoUrl: result.paid ? row.video_url : null,
+    signatureReady: result.paid && Boolean(row.has_signature), videoFileReady: result.paid && Boolean(row.video_upload_id),
+    videoUrl: result.paid ? row.video_url : null,
     consultationAt: result.paid ? row.consultation_at : null, timezone: result.paid ? row.consultation_timezone : null,
     meetingUrl: result.paid && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
     consultationStatus: result.paid ? row.consultation_status : 'unpaid', version: row.fulfillment_revision };
@@ -121,7 +122,7 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
   let assignment: string;
   let args: unknown[] = [];
   switch (change.action) {
-    case 'video': assignment = 'video_url=?'; args = [change.url]; break;
+    case 'video': assignment = 'video_url=?,video_upload_id=NULL'; args = [change.url]; break;
     case 'offer': assignment = "consultation_at=?,consultation_timezone=?,meeting_url=?,consultation_status='offered'";
       args = [change.at, change.timezone, change.url]; break;
     case 'accept': assignment = "consultation_status='scheduled'"; break;
@@ -135,6 +136,10 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
       WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
+    // Clients on older releases can still replace a file with a legacy link.
+    if (update.meta.changes && change.action === 'video') {
+      db.prepare('DELETE FROM order_video_uploads WHERE order_id=?').bind(id).run();
+    }
     return update.meta.changes;
   });
   if (!changed) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { demoContract } from '../lib/criterion/domain.ts';
 import { createTestApp } from './node-app.mjs';
 
@@ -65,8 +65,8 @@ try {
     .bind(doc.id,'customer',title,doc.kind,doc.stage,JSON.stringify(doc),doc.createdAt,doc.updatedAt,'paid').run();
   const snapshot={id:'video',name:packageName,amount:99900,signature:true,video:true,consultationMinutes:0,
     contents:['Тестовый договор'],terms:['Сохранённые условия тестового заказа']};
-  db.prepare('INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,package_snapshot) VALUES(?,?,?,?,?,?,?,?,?)')
-    .bind(videoOrder,'document-fixture','customer',99900,'fixture','CONFIRMED',now,now,JSON.stringify(snapshot)).run();
+  db.prepare('INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,package_snapshot,video_url) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(videoOrder,'document-fixture','customer',99900,'fixture','CONFIRMED',now,now,JSON.stringify(snapshot),'https://video.example.test/legacy').run();
 
   const guest=await session(null);
   await guest.page.goto(app.origin+'/admin');
@@ -78,6 +78,12 @@ try {
   await customer.page.goto(app.origin+'/admin');
   assert.equal(await nav(customer.page).count(),0);
   assert.equal((await read(customer.page,'/api/admin/orders')).status,403);
+
+  const cabinet=app.origin+'/?document='+doc.id;
+  await customer.page.goto(cabinet);
+  const oldLink=customer.page.getByRole('link',{name:'Открыть персональное видео'});
+  await oldLink.waitFor();
+  assert.equal(await oldLink.getAttribute('href'),'https://video.example.test/legacy');
 
   const operator=await session('operator',390);
   const op=operator.page;
@@ -92,9 +98,41 @@ try {
     name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nSynthetic fixture\n%%EOF'),
   });
   await op.getByRole('link',{name:'Скачать выданный PDF'}).waitFor();
-  await op.getByLabel('Персональная ссылка на видео').fill('https://video.example.test/synthetic');
-  await op.getByRole('button',{name:'Выдать видео',exact:true}).click();
-  await op.getByText('Выдана ссылка на видео',{exact:false}).waitFor();
+  const mediaEndpoint='/api/service-orders/'+videoOrder+'/video';
+  let chunkAttempts=0;
+  await op.route('**'+mediaEndpoint,async route=>{
+    if (route.request().method()==='PUT' && ++chunkAttempts===1) {
+      // The first acknowledgement is lost after the server saves the bytes.
+      const saved=await route.fetch();
+      assert.equal(saved.ok(),true);
+      return route.fulfill({status:503,body:'temporarily unavailable'});
+    }
+    await route.continue();
+  });
+  const fixture=fileURLToPath(new URL('./fixtures/order-video.webm',import.meta.url));
+  await op.getByLabel('Файл видео',{exact:false}).setInputFiles(fixture);
+  await op.getByRole('button',{name:'Заменить видео',exact:true}).click();
+  await op.getByText('Видео загружено и доступно клиенту.',{exact:true}).waitFor();
+  const staffPlayer=op.locator('video[controls]');
+  await staffPlayer.waitFor();
+  await op.waitForFunction(()=>document.querySelector('video')?.videoWidth===64);
+  assert.equal(chunkAttempts,2);
+  await customer.page.reload();
+  const player=customer.page.locator('video[controls]');
+  await player.waitFor();
+  assert.equal(await oldLink.count(),0);
+  assert.equal(new URL(await player.evaluate(node=>node.currentSrc || node.src)).pathname,mediaEndpoint);
+  await player.evaluate(async node=>{node.muted=true;await node.play();});
+  await customer.page.waitForFunction(()=>{
+    const node=document.querySelector('video');
+    return node?.videoHeight===48 && node.currentTime>0 && node.getVideoPlaybackQuality().totalVideoFrames>0;
+  });
+  await player.evaluate(node=>{node.pause();node.currentTime=1.3;});
+  await customer.page.waitForFunction(()=>{
+    const node=document.querySelector('video');return node && !node.seeking && Math.abs(node.currentTime-1.3)<0.1;
+  });
+  assert.equal(customer.page.url(),cabinet);
+  assert.equal(customer.context.pages().length,1);
   await fits(op);
   await op.getByRole('button',{name:'К очереди'}).click();
   await op.getByText('По выбранным условиям задач нет.').waitFor();
@@ -104,6 +142,7 @@ try {
   const delivered=await read(customer.page,'/api/service-orders/'+videoOrder);
   assert.equal(delivered.status,200);
   assert.equal(delivered.body.complete,true);
+  assert.equal(delivered.body.videoFileReady,true);
   await operator.context.close();
 
   const support=await session('support',390);
@@ -167,7 +206,7 @@ try {
   await admin.context.close();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Admin browser checks passed for guests, customers, operators, support and administrators, including mobile layout, fulfillment, purchase settings, live grants and audit.');
+  console.log('Admin browser checks passed for guests, customers, operators, support and administrators, including mobile layout, inline video playback and seeking, fulfillment, purchase settings, live grants and audit.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }

@@ -34,7 +34,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number): Tas
       CASE
         WHEN p.status='REFUNDED' THEN 'refunded'
         WHEN p.signature_file IS NULL THEN 'signature'
-        WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_url IS NULL THEN 'video'
+        WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_upload_id IS NULL AND p.video_url IS NULL THEN 'video'
         WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 THEN CASE p.consultation_status
           WHEN 'completed' THEN 'done'
           WHEN 'offered' THEN CASE WHEN unixepoch(p.consultation_at,'subsec')<=? THEN 'reschedule' ELSE 'waiting' END

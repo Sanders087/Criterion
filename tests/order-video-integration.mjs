@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { createTestApp } from './node-app.mjs';
+
+const origin = 'https://criterion.test';
+const chunkSize = 1024 * 1024;
+const app = await createTestApp({ bindings: {
+  CRITERION_ORDER_OPERATORS: 'operator', CRITERION_ADMIN_IDS: 'admin', CRITERION_SUPPORT_IDS: 'support',
+} });
+const db = app.database(), sessions = new Map();
+const now = Date.now(), videoOrder = 'training-video', legacyLink = 'https://private.example.test/old-video';
+let checks = 0;
+
+function account(role) {
+  const token = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+  sessions.set(role, '__Host-criterion_session=' + token);
+  db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
+    .bind(role, role+'@example.test', 'fixture', 'fixture', 'fixture', now).run();
+  db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)')
+    .bind(createHash('sha256').update(token).digest('hex'), role, now+3600000).run();
+}
+function createOrder(id, { status = 'CONFIRMED', video = true, link = null } = {}) {
+  const doc = randomUUID();
+  const snapshot = { id: video?'video':'contract', name: id, amount: 99900, signature: video,
+    video, consultationMinutes: 0, terms: [], contents: [] };
+  db.prepare('INSERT INTO documents(id,owner,title,kind,stage,body,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,?,?,?)')
+    .bind(doc,'buyer',id,'services','final','{}',new Date(now).toISOString(),new Date(now).toISOString(),'paid').run();
+  db.prepare(`INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,
+    package_snapshot,signature_file,video_url) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id,doc,'buyer',snapshot.amount,'synthetic',status,now,now,JSON.stringify(snapshot),Buffer.from('fixture'),link).run();
+  return doc;
+}
+// A small ISO-BMFF header followed by deterministic media bytes for transport tests.
+// The browser scenario separately decodes an actual recording.
+function mp4(size, fill) {
+  const buffer = Buffer.alloc(size, fill);
+  buffer.writeUInt32BE(24,0); buffer.write('ftypisom',4,'ascii'); buffer.writeUInt32BE(0x200,12);
+  buffer.write('isommp42',16,'ascii');
+  buffer.writeUInt32BE(size-24,24); buffer.write('mdat',28,'ascii');
+  return buffer;
+}
+const file = mp4(chunkSize+117, 0x37), replacement = mp4(137, 0xa2);
+const orderPath = id => '/api/service-orders/' + id;
+async function request(path, { method='GET', role='operator', body, headers={}, expected=200 }={}) {
+  const reqHeaders = { Origin:origin, ...headers };
+  if (role) reqHeaders.cookie = sessions.get(role);
+  if (body && !Buffer.isBuffer(body)) {
+    reqHeaders['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const res = await app.dispatchFetch(origin+path, { method, headers:reqHeaders, body });
+  const allowed = Array.isArray(expected)?expected:[expected];
+  if (!allowed.includes(res.status)) {
+    const message = (res.headers.get('content-type')||'').includes('json') ? await res.text() : '';
+    assert.fail(method+' '+path+' ('+role+'): expected '+allowed.join('/')+', got '+res.status+' '+message);
+  }
+  checks++;
+  return res;
+}
+function start(id, version, size, options={}) {
+  return request(orderPath(id)+'/video', { method:'POST', body:{ size,type:'video/mp4',version }, expected:201, ...options });
+}
+async function uploadId(id, version, size) {
+  const data = await (await start(id,version,size)).json();
+  assert.ok(typeof data.uploadId === 'string' && data.uploadId.length > 0);
+  return data.uploadId;
+}
+function put(id, upload, index, bytes, {headers={},...options}={}) {
+  return request(orderPath(id)+'/video', { method:'PUT', body:bytes, ...options, headers:{
+    'Content-Type':'application/octet-stream','X-Upload-Id':upload,'X-Chunk-Index':String(index), ...headers } });
+}
+function publish(id, upload, options={}) {
+  return request(orderPath(id)+'/video', { method:'PATCH', body:{uploadId:upload}, ...options });
+}
+function media(id, options={}) { return request(orderPath(id)+'/video', {role:'buyer',...options}); }
+async function state(id) { return (await request(orderPath(id),{role:'buyer'})).json(); }
+async function expectBytes(response, data) {
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),data);
+}
+// Next can frame a streamed response with chunked transfer instead of Content-Length.
+function checkDeclaredLength(response, expected) {
+  const size = response.headers.get('content-length');
+  if (size !== null) assert.equal(Number(size),expected);
+}
+async function range(header, from, to) {
+  const result = await media(videoOrder,{headers:{Range:header},expected:206});
+  assert.equal(result.headers.get('content-range'),'bytes '+from+'-'+to+'/'+file.length);
+  checkDeclaredLength(result,to-from+1);
+  await expectBytes(result,file.subarray(from,to+1));
+}
+
+try {
+  for (const role of ['buyer','stranger','operator','admin','support']) account(role);
+  const documentId = createOrder(videoOrder,{link:legacyLink});
+  createOrder('without-video',{video:false}); createOrder('not-paid',{status:'NEW'});
+  createOrder('other-paid-order');
+  assert.equal((await state(videoOrder)).videoUrl,legacyLink);
+  await media(videoOrder,{expected:404});
+  await media(videoOrder,{role:null,expected:401});
+  for (const role of ['buyer','stranger','support']) await start(videoOrder,0,file.length,{role,expected:403});
+  await start(videoOrder,0,file.length,{role:null,expected:401});
+  for (const id of ['without-video','not-paid']) await start(id,0,file.length,{expected:[404,409]});
+  await start(videoOrder,0,file.length,{headers:{Origin:'https://outside.test'},expected:403});
+  await start(videoOrder,0,file.length,{body:{version:0,type:'text/plain',size:64},expected:[400,415]});
+  await start(videoOrder,0,0,{expected:400});
+  await start(videoOrder,0,128*chunkSize+1,{expected:[400,413]});
+  await start(videoOrder,1,file.length,{expected:409});
+
+  const upload = await uploadId(videoOrder,0,file.length);
+  const first = file.subarray(0,chunkSize), tail = file.subarray(chunkSize);
+  await put(videoOrder,upload,0,first,{role:'support',expected:403});
+  await put(videoOrder,upload,0,first,{role:'admin',expected:404});
+  await put('other-paid-order',upload,0,first,{expected:404});
+  await put(videoOrder,upload,0,first,{headers:{Origin:'https://outside.test'},expected:403});
+  await publish(videoOrder,upload,{headers:{Origin:'https://outside.test'},expected:403});
+  await put(videoOrder,upload,0,Buffer.alloc(chunkSize,0),{expected:415});
+  await put(videoOrder,upload,0,Buffer.alloc(chunkSize+1),{expected:[400,413]});
+  await put(videoOrder,upload,1,tail.subarray(1),{expected:[400,413]});
+  await put(videoOrder,upload,2,tail,{expected:[400,409,416]});
+  const firstWrite = await put(videoOrder,upload,0,first);
+  assert.equal((await firstWrite.json()).ok,true);
+  await put(videoOrder,upload,0,first);
+  const changedChunk=Buffer.from(first);changedChunk[chunkSize-1]=0;
+  await put(videoOrder,upload,0,changedChunk,{expected:409});
+  await publish(videoOrder,upload,{expected:409});
+  assert.equal((await state(videoOrder)).videoUrl,legacyLink);
+  await media(videoOrder,{expected:404});
+  await put(videoOrder,upload,1,tail);
+  const completed = await (await publish(videoOrder,upload)).json();
+  assert.equal(completed.videoFileReady,true); assert.equal(completed.videoUrl,null);
+  assert.equal(completed.version,1); assert.equal(completed.complete,true);
+  assert.equal((await (await publish(videoOrder,upload)).json()).version,1);
+  assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND action='video'").bind(videoOrder).first().n,1);
+  assert.equal((await state(videoOrder)).videoFileReady,true);
+  const workspace = await (await request('/api/workspace',{role:'buyer'})).json();
+  assert.equal(workspace.documents.find(doc=>doc.id===documentId).order.complete,true);
+  const task = await (await request('/api/admin/tasks/'+videoOrder)).json();
+  assert.equal(task.order.videoFileReady,true);
+  const sales = await (await request('/api/admin/orders/'+videoOrder,{role:'support'})).json();
+  assert.equal(sales.hasVideo,true);
+  for (const role of ['buyer','operator','admin']) {
+    const result = await media(videoOrder,{role});
+    assert.equal(result.headers.get('content-type'),'video/mp4');
+    assert.match(result.headers.get('cache-control')||'',/no-store/);
+    assert.equal(result.headers.get('accept-ranges'),'bytes');
+    assert.equal(result.headers.get('x-content-type-options'),'nosniff');
+    checkDeclaredLength(result,file.length);
+    await expectBytes(result,file);
+  }
+  const head = await media(videoOrder,{method:'HEAD'});
+  const headWithRange = await media(videoOrder,{method:'HEAD',headers:{Range:'bytes=0-7'}});
+  assert.equal(headWithRange.headers.get('content-range'),null);
+  const etag = head.headers.get('etag');
+  assert.ok(etag);
+  const cachedRange = await media(videoOrder,{headers:{Range:'bytes=0-6','If-Range':etag},expected:206});
+  await expectBytes(cachedRange,file.subarray(0,7));
+  checkDeclaredLength(head,file.length);
+  await expectBytes(headWithRange,Buffer.alloc(0));
+  await expectBytes(head,Buffer.alloc(0));
+  for (const role of ['stranger','support']) {
+    await media(videoOrder,{role,headers:{Range:'bytes=0-63'},expected:404});
+    await media(videoOrder,{role,method:'HEAD',expected:404});
+  }
+  await media(videoOrder,{headers:{Origin:'https://outside.test'},expected:403});
+  await media(videoOrder,{headers:{'Sec-Fetch-Site':'cross-site'},expected:403});
+  await range('bytes=0-0',0,0);
+  await range('bytes='+String(chunkSize-3)+'-'+String(chunkSize+3),chunkSize-3,chunkSize+3);
+  await range('bytes=-11',file.length-11,file.length-1);
+  await range('bytes='+chunkSize+'-',chunkSize,file.length-1);
+  const outside = await media(videoOrder,{headers:{Range:'bytes='+file.length+'-'},expected:416});
+  assert.equal(outside.headers.get('content-range'),'bytes */'+file.length);
+
+  // The pending replacement must not disrupt playback of the last published revision.
+  const second = await uploadId(videoOrder,1,replacement.length);
+  await put(videoOrder,second,0,replacement);
+  await expectBytes(await media(videoOrder),file);
+  db.prepare(`CREATE TRIGGER test_video_audit_failure BEFORE INSERT ON order_service_events
+    WHEN NEW.action='video' BEGIN SELECT RAISE(ABORT,'synthetic test rollback'); END`).run();
+  try { await publish(videoOrder,second,{expected:500}); }
+  finally { db.prepare('DROP TRIGGER test_video_audit_failure').run(); }
+  assert.equal((await state(videoOrder)).version,1);
+  await expectBytes(await media(videoOrder),file);
+  assert.equal((await (await publish(videoOrder,second)).json()).version,2);
+  const resumed = await media(videoOrder,{headers:{Range:'bytes=0-6','If-Range':etag},expected:200});
+  assert.notEqual(resumed.headers.get('etag'),etag);
+  await expectBytes(resumed,replacement);
+  await request(orderPath(videoOrder)+'/video?v=1',{role:'buyer',headers:{Range:'bytes=0-7'},expected:404});
+  const newPart=await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer',headers:{Range:'bytes=0-7'},expected:206});
+  await expectBytes(newPart,replacement.subarray(0,8));
+
+  const stale = await uploadId(videoOrder,2,replacement.length);
+  await put(videoOrder,stale,0,replacement);
+  // A signature upload is an independent fulfillment operation and advances the same revision.
+  await request(orderPath(videoOrder)+'/signature',{method:'PUT',headers:{'Content-Type':'application/pdf','X-Order-Version':'2'},
+    body:Buffer.from('%PDF-1.7 synthetic')});
+  await publish(videoOrder,stale,{expected:[404,409]});
+  await expectBytes(await media(videoOrder),replacement);
+
+  // Updating the signature must not invalidate a player showing the same file.
+  await expectBytes(await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer'}),replacement);
+  const beforeRefund = await uploadId(videoOrder,3,replacement.length);
+  await put(videoOrder,beforeRefund,0,replacement);
+  db.prepare("UPDATE payment_orders SET status='REFUNDED' WHERE id=?").bind(videoOrder).run();
+  await publish(videoOrder,beforeRefund,{expected:[404,409]});
+  for (const role of ['buyer','operator','admin']) await media(videoOrder,{role,expected:404});
+  assert.equal((await state(videoOrder)).videoFileReady,false);
+  db.prepare("UPDATE payment_orders SET status='PARTIAL_REFUNDED' WHERE id=?").bind(videoOrder).run();
+  await expectBytes(await media(videoOrder),replacement);
+  // Two operators can stage different versions simultaneously. Only one publication wins.
+  const competing = 'other-paid-order', otherFile = mp4(67,0x82);
+  const a = await uploadId(competing,0,replacement.length);
+  const b = (await (await start(competing,0,otherFile.length,{role:'admin'})).json()).uploadId;
+  await put(competing,a,0,replacement);
+  await put(competing,b,0,otherFile,{role:'admin'});
+  const winners = await Promise.all([publish(competing,a,{expected:[200,409]}),publish(competing,b,{role:'admin',expected:[200,409]})]);
+  assert.deepEqual(winners.map(r=>r.status).sort(),[200,409]);
+  assert.equal((await state(competing)).version,1);
+  await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
+  console.log('Private order video passed:',checks,'HTTP checks for upload, replacement, playback, ranges, paid access and retries.');
+} finally { await app.dispose(); }

@@ -88,6 +88,37 @@ class BackupRestore(unittest.TestCase):
         self.cli("--restore", self.source, "--to", destination, ok=False)
         self.assertFalse(destination.exists())
 
+    def test_preserves_legacy_video_and_published_chunks(self):
+        migrations = SCRIPT.parents[1] / "drizzle"
+        pieces = [b"a" * (1024 * 1024), b"video-tail"]
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            for path in sorted(migrations.glob("*.sql")):
+                if path.name.startswith("0008_"):
+                    break
+                db.executescript(path.read_text(encoding="utf-8"))
+            insert = ("INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,"
+                      "created_at,updated_at,video_url) VALUES(?,?,'customer',99900,'fixture','CONFIRMED',1,1,?)")
+            db.execute(insert, ("legacy", "document-a", "https://example.test/recording"))
+            db.executescript((migrations / "0008_order_videos.sql").read_text(encoding="utf-8"))
+            db.execute(insert, ("new", "document-b", None))
+            db.execute("INSERT INTO order_video_uploads(id,order_id,actor,version,size,mime,created_at) "
+                       "VALUES('asset','new','operator',0,?,'video/webm',2)", (sum(map(len, pieces)),))
+            db.executemany("INSERT INTO order_video_chunks(upload_id,chunk_index,bytes) VALUES('asset',?,?)",
+                           enumerate(pieces))
+            db.execute("UPDATE payment_orders SET video_upload_id='asset' WHERE id='new'")
+            db.commit()
+            snapshot = Path(self.cli().stdout.strip())
+        restored = self.root / "restored.sqlite"
+        self.cli("--restore", snapshot, "--to", restored)
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("SELECT video_url,video_upload_id FROM payment_orders WHERE id='legacy'")
+                             .fetchone(), ("https://example.test/recording", None))
+            chunks = db.execute("SELECT c.bytes FROM payment_orders p JOIN order_video_chunks c "
+                                "ON p.video_upload_id=c.upload_id WHERE p.id='new' ORDER BY c.chunk_index")
+            self.assertEqual([row[0] for row in chunks], pieces)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_missing_source_never_creates_empty_database(self):
         self.cli(ok=False)
         self.assertFalse(self.source.exists())

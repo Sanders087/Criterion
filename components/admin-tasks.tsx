@@ -4,6 +4,7 @@ import { ApiError, asClientError, requestJson } from '../lib/criterion/client-se
 import type { TaskDetail, TaskFilter, TaskPage, TaskStep } from '../lib/criterion/admin-tasks';
 import type { ServiceOrder } from '../lib/criterion/packages';
 import { CriterionError } from './criterion-error';
+import { OrderVideoUpload } from './order-video-upload';
 
 const labels: Record<TaskStep,string> = {
   signature:'Выдать подписанный PDF', video:'Выдать видео', offer:'Предложить время',
@@ -11,7 +12,7 @@ const labels: Record<TaskStep,string> = {
   finish:'Подтвердить проведение встречи', done:'Исполнено', refunded:'Оплата возвращена',
 };
 const eventNames: Record<string,string> = {
-  signature:'Выдан подписанный PDF', video:'Выдана ссылка на видео', offer:'Предложено время встречи',
+  signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   accept:'Клиент подтвердил время', complete:'Подтверждено проведение консультации',
 };
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short'});
@@ -40,7 +41,7 @@ function Pager({page,hasMore,move,label}:{page:number;hasMore:boolean;move:(page
   </nav>;
 }
 
-function FulfillmentEditor({order,documentAvailable,changed}:{order:ServiceOrder;documentAvailable:boolean;changed:()=>void}) {
+function FulfillmentEditor({order,documentAvailable,changed}:{order:ServiceOrder;documentAvailable:boolean;changed:(notice?:string)=>void}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState<ApiError|null>(null);
   const [now,setNow] = useState(()=>Date.now());
@@ -77,12 +78,7 @@ function FulfillmentEditor({order,documentAvailable,changed}:{order:ServiceOrder
         });
       }}/>
     </label>
-    {order.snapshot.video&&<form onSubmit={e=>{
-      e.preventDefault(); const data=new FormData(e.currentTarget); void update({action:'video',url:data.get('url')});
-    }}>
-      <label>Персональная ссылка на видео<input type="url" name="url" placeholder="https://" defaultValue={order.videoUrl||''} required disabled={busy}/></label>
-      <button className="button primary" disabled={busy}>{order.videoUrl?'Обновить ссылку':'Выдать видео'}</button>
-    </form>}
+    {order.snapshot.video&&<OrderVideoUpload order={order} busy={busy} setBusy={setBusy} refresh={changed}/>}
     {order.snapshot.consultationMinutes>0&&<div>
       <h3>Консультация</h3>
       {order.consultationAt&&order.timezone&&<p>
@@ -107,6 +103,7 @@ function FulfillmentEditor({order,documentAvailable,changed}:{order:ServiceOrder
 type ReadResult<T> = {key:string;data?:T;error?:ApiError};
 
 function TaskCard({id,refresh,close,changed}:{id:string;refresh:number;close:()=>void;changed:()=>void}) {
+  const [notice,setNotice]=useState('');
   const [page,setPage]=useState(1);
   const [result,setResult]=useState<ReadResult<TaskDetail>|null>(null);
   const key=id+':'+page+':'+refresh;
@@ -120,13 +117,14 @@ function TaskCard({id,refresh,close,changed}:{id:string;refresh:number;close:()=
   const current=result?.key===key?result:null;
   return <section className="order-panel" aria-label="Карточка задачи">
     <button className="button secondary" onClick={close}>К очереди</button>
+    {notice&&<p role="status">{notice}</p>}
     {!current&&<p role="status">Загружаем задачу…</p>}
     {current?.error&&<CriterionError error={current.error}/>}
     {current?.data&&<>
       <h2>{current.data.order.snapshot.name}</h2><p>Заказ {id}</p>
       <details><summary>Условия на момент покупки</summary>{current.data.order.snapshot.terms.map((t,i)=><p key={i}>{t}</p>)}</details>
       <FulfillmentEditor key={current.data.order.version} order={current.data.order} documentAvailable={current.data.documentAvailable}
-        changed={()=>{setPage(1);changed();}}/>
+        changed={message=>{setNotice(message??'');setPage(1);changed();}}/>
       <h3>История исполнения</h3>
       {current.data.history.length===0 ? <p>Действий по заказу пока нет.</p> :
         <ol>{current.data.history.map(event=><li key={event.id}>

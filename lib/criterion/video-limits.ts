@@ -1,0 +1,2 @@
+export const VIDEO_CHUNK_BYTES = 1024 * 1024;
+export const VIDEO_MAX_BYTES = 128 * VIDEO_CHUNK_BYTES;
