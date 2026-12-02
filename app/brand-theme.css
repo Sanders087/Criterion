@@ -52,9 +52,18 @@ button, a, input, textarea { touch-action: manipulation; }
 .button.danger:not(:disabled):hover { background: #81374d; }
 .text-button { color: var(--accent); }
 .text-button:hover { color: #d2e8ff; }
-.sidebar nav > button { color: var(--muted); border: 1px solid transparent; }
-.sidebar nav > button.selected { background: #6fb6ff12; color: var(--accent-light); border-color: #6fb6ff30; box-shadow: inset 2px 0 var(--accent); }
-.sidebar nav > button:hover { background: #6fb6ff18; }
+.sidebar nav > .workspace-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.sidebar nav > .workspace-nav-link.selected { font-weight: 600; }
+.sidebar nav > button, .sidebar nav > .workspace-nav-link { color: var(--muted); border: 1px solid transparent; }
+.sidebar nav > button.selected, .sidebar nav > .workspace-nav-link.selected { background: #6fb6ff12; color: var(--accent-light); border-color: #6fb6ff30; box-shadow: inset 2px 0 var(--accent); }
+.sidebar nav > button:hover, .sidebar nav > .workspace-nav-link:hover { background: #6fb6ff18; }
 .nav-count { background: #6fb6ff16; color: var(--accent-light); }
 .sidebar-caption { color: var(--dim); letter-spacing: 1.4px; }
 .workflow-list > div { color: var(--muted); }

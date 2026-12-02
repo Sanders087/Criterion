@@ -107,6 +107,9 @@ try {
   await page.getByRole('heading',{name:'Сохраните резервный код'}).waitFor();
   await page.getByLabel('Я сохранил код в безопасном месте').check();
   await page.getByRole('button',{name:'Перейти к документам',exact:true}).click();
+  await page.waitForURL(app.origin+'/documents');
+  await page.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
+  await page.getByRole('link',{name:'Главная',exact:true}).click();
   await page.waitForURL(app.origin+'/');
 
   // Both screen sizes expose the same purchase options. Additional services require
@@ -158,7 +161,9 @@ try {
   await page.goto(app.origin+docPath);
   await plainError(workspaceAlert,openFailure,{dismissible:true});
   // Retry from the ordinary document list; the one-off failure is gone.
-  await page.getByRole('button',{name:new RegExp(secret)}).click();
+  await page.getByRole('navigation').getByRole('link',{name:/Мои документы/}).click();
+  await page.waitForURL(app.origin+'/documents');
+  await page.getByRole('link',{name:secret,exact:true}).click();
   await workspaceAlert.waitFor({state:'hidden'});
   await chooseBasePackage();
   const pay=page.getByRole('button',{name:/199\s*₽/});
@@ -229,8 +234,8 @@ try {
 
   // The error boundary is reached by an unexpected render shape in the test browser only.
   await page.route('**/api/workspace', route=>route.fulfill({json:{user:{name:'Test',email},ai:false,
-    documents:[{id:'fixture',title:{private:secret},kind:'services',stage:'review'}],materials:{}}}));
-  await page.goto(app.origin+'/');
+    documents:[{id:'fixture',title:{private:secret},kind:'services',stage:'review',updatedAt:'2026-11-26T12:00:00Z'}],materials:{}}}));
+  await page.goto(app.origin+'/documents');
   await page.getByRole('heading',{name:'Не удалось отобразить страницу'}).waitFor();
   const renderError='В интерфейсе произошла ошибка. Обновите страницу.';
   await plainError(page.getByRole('alert').filter({hasText:renderError}),renderError);
@@ -257,7 +262,8 @@ try {
   await page.getByLabel('Email',{exact:true}).fill(email);
   await page.getByPlaceholder('Ваш пароль').fill(password);
   await login.click();
-  await page.waitForURL(app.origin+'/');
+  await page.waitForURL(app.origin+'/documents');
+  await page.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
 
   // Embedded registration must retain the one-time code across an unsuccessful workspace refresh.
   const embedded=await browser.newPage({serviceWorkers:'block',viewport:{width:1440,height:900}});
@@ -284,10 +290,25 @@ try {
     assert.equal(await dialog.locator('code.recovery-code').textContent(),recovery);
     await again.click();
     await dialog.waitFor({state:'hidden'});
-    await embedded.getByRole('button',{name:'Открыть настройки аккаунта',exact:true}).waitFor();
+    await embedded.waitForURL(app.origin+'/documents');
+    await embedded.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
+    await embedded.getByRole('heading',{name:'У вас пока нет договоров'}).waitFor();
+
+    // Signing in through the same dialog should open the returning customer's own library.
+    await embedded.goto(app.origin+'/auth?logout=1');
+    await embedded.getByRole('button',{name:'Выйти',exact:true}).click();
+    await embedded.waitForURL(app.origin+'/');
+    await embedded.getByRole('button',{name:'Вход / Регистрация',exact:true}).first().click();
+    await dialog.getByLabel('Email',{exact:true}).fill(email);
+    await dialog.getByPlaceholder('Ваш пароль').fill(password);
+    await dialog.getByRole('button',{name:'Войти',exact:true}).click();
+    await embedded.waitForURL(app.origin+'/documents');
+    await embedded.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
+    await embedded.getByRole('link',{name:secret,exact:true}).first().waitFor();
+    assert.equal(await embedded.getByRole('link',{name:secret,exact:true}).count(),2);
   } finally { await embedded.close(); }
   assert.deepEqual(unexpectedEgress,[]);
-  console.log('Browser checks passed: plain auth, document and payment errors, server log correlation, malformed JSON, offline and missing response, login/logout/register/reset and embedded recovery, payment status timeout and uncertain checkout after reload, React error boundary and recovery. All data and providers were synthetic.');
+  console.log('Browser checks passed: plain auth, document and payment errors, server log correlation, malformed JSON, offline and missing response, login/logout/register/reset, embedded recovery and sign-in across accounts, payment status timeout and uncertain checkout after reload, React error boundary and recovery. All data and providers were synthetic.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }

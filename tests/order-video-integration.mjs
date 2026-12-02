@@ -133,7 +133,11 @@ try {
   assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND action='video'").bind(videoOrder).first().n,1);
   assert.equal((await state(videoOrder)).videoFileReady,true);
   const workspace = await (await request('/api/workspace',{role:'buyer'})).json();
-  assert.equal(workspace.documents.find(doc=>doc.id===documentId).order.complete,true);
+  const summary=workspace.documents.find(doc=>doc.id===documentId).order;
+  assert.deepEqual(summary,{
+    paid:true,complete:true,videoReady:true,signatureReady:true,consultationStatus:null,
+    snapshot:{name:videoOrder,amount:99900}
+  });
   const task = await (await request('/api/admin/tasks/'+videoOrder)).json();
   assert.equal(task.order.videoFileReady,true);
   const sales = await (await request('/api/admin/orders/'+videoOrder,{role:'support'})).json();
@@ -204,6 +208,11 @@ try {
   await publish(videoOrder,beforeRefund,{expected:[404,409]});
   for (const role of ['buyer','operator','admin']) await media(videoOrder,{role,expected:404});
   assert.equal((await state(videoOrder)).videoFileReady,false);
+  const refunded=(await (await request('/api/workspace',{role:'buyer'})).json())
+    .documents.find(doc=>doc.id===documentId).order;
+  assert.equal(refunded.videoReady,false);
+  assert.equal(refunded.signatureReady,false);
+  assert.equal(refunded.complete,false);
   db.prepare("UPDATE payment_orders SET status='PARTIAL_REFUNDED' WHERE id=?").bind(videoOrder).run();
   await expectBytes(await media(videoOrder),replacement);
   // Two operators can stage different versions simultaneously. Only one publication wins.

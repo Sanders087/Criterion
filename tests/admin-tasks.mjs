@@ -24,7 +24,7 @@ function addOrder(id,packageId,status,options={}) {
     consultationMinutes:packageId==='consultation'?60:0,contents:[],terms:[]};
   const docId=randomUUID(),owner=options.owner||'customer',at=options.at||now;
   db.prepare('INSERT INTO documents(id,owner,title,kind,stage,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-    .bind(docId,owner,'Test document '+id,'services','final','{"private":"Synthetic document body"}',String(at),String(at)).run();
+    .bind(docId,owner,options.title||'Test document '+id,'services','final','{"private":"Synthetic document body"}',String(at),String(at)).run();
   db.prepare(`INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,
     package_snapshot,signature_file,video_url,consultation_status,consultation_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(id,docId,owner,19900,'fixture',status,at,at,JSON.stringify(snapshot),options.signed?Buffer.from('fixture'):null,
@@ -44,7 +44,7 @@ try {
   addOrder('base','contract','CONFIRMED',{owner:'operator'});
   addOrder('unpaid','video','NEW',{owner:'operator'});
   addOrder('refund','video','REFUNDED',{signed:true,videoUrl:'https://private.example.test/marker'});
-  addOrder('needs-video','video','PARTIAL_REFUNDED',{signed:true,at:now-86400000});
+  addOrder('needs-video','video','PARTIAL_REFUNDED',{signed:true,at:now-86400000,title:'Обслуживание компьютеров'});
   addOrder('done','video','CONFIRMED',{signed:true,videoUrl:'https://private.example.test/marker'});
   addOrder('waiting','consultation','CONFIRMED',{signed:true,consultation:'offered',time:new Date(now+7200000).toISOString()});
   addOrder('expired','consultation','CONFIRMED',{signed:true,consultation:'offered',time:new Date(now-7200000).toISOString()});
@@ -75,6 +75,8 @@ try {
   const all=await request(path+'?stage=all','admin');
   assert.ok(all.items.some(r=>r.id==='done') && all.items.some(r=>r.id==='refund'));
   assert.ok(!JSON.stringify(all).includes('private.example.test'));
+  const byTitle=await request(path,'operator',{q:'оБсЛуЖИвание КОМПЬЮТЕРОВ'});
+  assert.deepEqual(byTitle.items.map(r=>r.id),['needs-video']);
   const search=await request(path,'operator',{q:'CUSTOMER@example.test',stage:'video'});
   assert.deepEqual(search.items.map(r=>r.id),['needs-video']);
   assert.equal((await request(path,'operator',{q:'%'})).items.length,0);
@@ -84,6 +86,7 @@ try {
   }
   const detail=await request(path+'/needs-video','operator');
   assert.ok(detail.documentAvailable);
+  assert.deepEqual(detail.context,{title:'Обслуживание компьютеров',email:'customer@example.test',paidAt:now-3600000});
   assert.equal(detail.order.signatureReady,true);
   assert.equal(detail.history[0].actorName,'operator@example.test');
   assert.equal(detail.history[0].action,'signature');

@@ -10,6 +10,9 @@ export function openDatabase(path, { migrate = true, busyTimeoutMs = 5000, migra
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60000) throw new Error('Invalid busy timeout');
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const native = new DatabaseSync(path);
+  // SQLite's built-in lower() only folds ASCII; contract titles are usually in Russian.
+  native.function('criterion_lower', { deterministic: true, directOnly: true },
+    value => typeof value === 'string' ? value.toLowerCase() : null);
   try { native.exec(`PRAGMA busy_timeout=${busyTimeoutMs}; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;`); }
   catch (cause) { native.close(); throw cause; }
   // The native connection is synchronous. Defer named statement successes until commit,

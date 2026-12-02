@@ -1,178 +1,150 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
-import type { TaskDetail, TaskFilter, TaskPage, TaskStep } from '../lib/criterion/admin-tasks';
-import type { ServiceOrder } from '../lib/criterion/packages';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, ChevronRight, Clock3, FileSearch, FileText, ListFilter, RefreshCw, Search } from 'lucide-react';
+import { asClientError, requestJson, type ApiError } from '../lib/criterion/client-session';
+import type { TaskFilter, TaskPage, TaskStep, TaskSummary } from '../lib/criterion/admin-tasks';
 import { CriterionError } from './criterion-error';
-import { OrderVideoUpload } from './order-video-upload';
+import { OperatorTaskDetail } from './operator-task-detail';
+import '../app/operator-queue.css';
 
-const labels: Record<TaskStep,string> = {
-  signature:'Выдать подписанный PDF', video:'Выдать видео', offer:'Предложить время',
-  reschedule:'Предложить новое время', waiting:'Ждём ответа клиента', scheduled:'Встреча запланирована',
-  finish:'Подтвердить проведение встречи', done:'Исполнено', refunded:'Оплата возвращена',
+const stepLabels: Record<TaskStep, string> = {
+  signature: 'Выдать подписанный PDF',
+  video: 'Выдать видео',
+  offer: 'Предложить время',
+  reschedule: 'Предложить новое время',
+  waiting: 'Ждём ответа клиента',
+  scheduled: 'Встреча запланирована',
+  finish: 'Подтвердить проведение встречи',
+  done: 'Исполнено',
+  refunded: 'Оплата возвращена',
 };
-const eventNames: Record<string,string> = {
-  signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
-  accept:'Клиент подтвердил время', complete:'Подтверждено проведение консультации',
-};
-const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short'});
-
-function elapsed(timestamp: number, asOf: number) {
-  const minutes = Math.max(0,Math.floor((asOf-timestamp)/60000));
-  if (minutes < 60) return minutes+' мин.';
-  if (minutes < 1440) return Math.floor(minutes/60)+' ч.';
-  return Math.floor(minutes/1440)+' дн.';
-}
+const dateFormat = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Europe/Moscow',
+});
+const timeFormat = new Intl.DateTimeFormat('ru-RU', {
+  hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow',
+});
 
 function requestQueue(stage: TaskFilter, q: string, page: number, signal: AbortSignal) {
-  if (q) return requestJson<TaskPage>('/api/admin/tasks',{
+  if (q) return requestJson<TaskPage>('/api/admin/tasks', {
     method:'POST', cache:'no-store', signal, headers:{'Content-Type':'application/json'},
     body:JSON.stringify({stage,q,page}),
-  },'open');
-  return requestJson<TaskPage>('/api/admin/tasks?'+new URLSearchParams({stage,page:String(page)}),{cache:'no-store',signal},'open');
+  }, 'open');
+  const params = new URLSearchParams({stage, page: String(page)});
+  return requestJson<TaskPage>('/api/admin/tasks?'+params, {cache:'no-store', signal}, 'open');
 }
 
-function Pager({page,hasMore,move,label}:{page:number;hasMore:boolean;move:(page:number)=>void;label:string}) {
-  if (page === 1 && !hasMore) return null;
-  return <nav className="admin-pagination" aria-label={label}>
-    <button className="button secondary" disabled={page===1} onClick={()=>move(page-1)}>Назад</button>
-    <span>Страница {page}</span>
-    <button className="button secondary" disabled={!hasMore} onClick={()=>move(page+1)}>Далее</button>
-  </nav>;
+function TaskRow({task,open}:{task:TaskSummary;open:()=>void}) {
+  const appointment = task.appointment && ['waiting','scheduled','reschedule','finish'].includes(task.step)
+    ? new Date(task.appointment) : null;
+  return <article className="op-queue-row">
+    <div className="op-queue-document">
+      <span className="op-queue-file"><FileText size={19} aria-hidden="true"/></span>
+      <div><h2>{task.title}</h2><p>{task.email || 'Аккаунт удалён'}</p></div>
+    </div>
+    <div className="op-queue-package">{task.packageName}</div>
+    <div className="op-queue-stage">
+      <span className="op-queue-status" data-step={task.step}>{stepLabels[task.step]}</span>
+      {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
+    </div>
+    <div className="op-queue-payment"><span>Оплачен </span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
+    <button className="op-queue-open" type="button" data-task-id={task.id}
+      aria-label={'Открыть задачу — '+task.title} onClick={open}>
+      <ChevronRight size={19} aria-hidden="true"/>
+    </button>
+  </article>;
 }
 
-function FulfillmentEditor({order,documentAvailable,changed}:{order:ServiceOrder;documentAvailable:boolean;changed:(notice?:string)=>void}) {
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState<ApiError|null>(null);
-  const [now,setNow] = useState(()=>Date.now());
-  useEffect(()=>{
-    if (order.consultationStatus!=='scheduled' || !order.consultationAt) return;
-    const timer=setInterval(()=>setNow(Date.now()),30000);
-    return ()=>clearInterval(timer);
-  },[order.consultationStatus,order.consultationAt]);
-  const endpoint = '/api/service-orders/'+encodeURIComponent(order.id);
-  async function run(action:()=>Promise<unknown>) {
-    setBusy(true);setError(null);
-    try { await action();changed(); }
-    catch (e) { setError(asClientError(e,'save')); }
-    finally { setBusy(false); }
-  }
-  function update(data:object) {
-    return run(()=>requestJson(endpoint,{method:'PATCH',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({...data,version:order.version})},'save'));
-  }
-  if (!order.paid) return <p>Оплата возвращена. Выдача материалов закрыта.</p>;
-  const canFinish = order.consultationStatus==='scheduled' && order.consultationAt &&
-    Date.parse(order.consultationAt)+order.snapshot.consultationMinutes*60000<=now;
-  return <section className="order-panel" aria-label="Исполнение заказа">
-    <CriterionError error={error} onDismiss={()=>setError(null)}/>
-    <h3>Подписанный договор</h3>
-    {documentAvailable ? <a className="button secondary" href={endpoint+'/document'}>Скачать договор Word</a> : <p>Исходный договор удалён.</p>}
-    {order.signatureReady&&<a className="text-button" href={endpoint+'/signature'}>Скачать выданный PDF</a>}
-    <label>{order.signatureReady?'Заменить подписанный PDF':'Выдать подписанный PDF'} · до 5 МБ
-      <input type="file" accept="application/pdf" disabled={busy} onChange={e=>{
-        const file=e.target.files?.[0]; e.target.value='';
-        if(file) void run(async()=>{
-          if(file.size>5*1024*1024) throw new ApiError(400,'PDF должен быть не больше 5 МБ.','VALIDATION_ERROR','save');
-          await requestJson(endpoint+'/signature',{method:'PUT',headers:{'Content-Type':'application/pdf','X-Order-Version':String(order.version)},body:file},'save');
-        });
-      }}/>
-    </label>
-    {order.snapshot.video&&<OrderVideoUpload order={order} busy={busy} setBusy={setBusy} refresh={changed}/>}
-    {order.snapshot.consultationMinutes>0&&<div>
-      <h3>Консультация</h3>
-      {order.consultationAt&&order.timezone&&<p>
-        {new Intl.DateTimeFormat('ru-RU',{timeZone:order.timezone,dateStyle:'long',timeStyle:'short'}).format(new Date(order.consultationAt))} · {order.timezone}
-      </p>}
-      {order.consultationStatus!=='completed'&&<form onSubmit={e=>{
-        e.preventDefault(); const data=new FormData(e.currentTarget);
-        void update({action:'offer',at:data.get('at'),timezone:data.get('tz'),url:data.get('url')});
-      }}>
-        <label>Дата и время с часовым поясом<input name="at" placeholder="2027-01-15T15:00:00+03:00" required disabled={busy}/></label>
-        <label>Часовой пояс IANA<input name="tz" defaultValue={order.timezone||'Europe/Moscow'} required disabled={busy}/></label>
-        <label>Ссылка на встречу<input name="url" type="url" placeholder="https://" defaultValue={order.meetingUrl||''} required disabled={busy}/></label>
-        <button className="button secondary" disabled={busy}>Предложить время</button>
-      </form>}
-      {order.consultationStatus==='scheduled'&&<button className="button primary" disabled={busy||!canFinish}
-        onClick={()=>void update({action:'complete'})}>Подтвердить проведение консультации</button>}
-      {order.consultationStatus==='completed'&&<p>Консультация состоялась.</p>}
-    </div>}
-  </section>;
-}
-
-type ReadResult<T> = {key:string;data?:T;error?:ApiError};
-
-function TaskCard({id,refresh,close,changed}:{id:string;refresh:number;close:()=>void;changed:()=>void}) {
-  const [notice,setNotice]=useState('');
-  const [page,setPage]=useState(1);
-  const [result,setResult]=useState<ReadResult<TaskDetail>|null>(null);
-  const key=id+':'+page+':'+refresh;
-  useEffect(()=>{
-    const request=new AbortController();
-    requestJson<TaskDetail>('/api/admin/tasks/'+encodeURIComponent(id)+'?page='+page,{cache:'no-store',signal:request.signal},'open')
-      .then(data=>{if(!request.signal.aborted)setResult({key,data});})
-      .catch(e=>{if(!request.signal.aborted)setResult({key,error:asClientError(e,'open')});});
-    return ()=>request.abort();
-  },[id,key,page]);
-  const current=result?.key===key?result:null;
-  return <section className="order-panel" aria-label="Карточка задачи">
-    <button className="button secondary" onClick={close}>К очереди</button>
-    {notice&&<p role="status">{notice}</p>}
-    {!current&&<p role="status">Загружаем задачу…</p>}
-    {current?.error&&<CriterionError error={current.error}/>}
-    {current?.data&&<>
-      <h2>{current.data.order.snapshot.name}</h2><p>Заказ {id}</p>
-      <details><summary>Условия на момент покупки</summary>{current.data.order.snapshot.terms.map((t,i)=><p key={i}>{t}</p>)}</details>
-      <FulfillmentEditor key={current.data.order.version} order={current.data.order} documentAvailable={current.data.documentAvailable}
-        changed={message=>{setNotice(message??'');setPage(1);changed();}}/>
-      <h3>История исполнения</h3>
-      {current.data.history.length===0 ? <p>Действий по заказу пока нет.</p> :
-        <ol>{current.data.history.map(event=><li key={event.id}>
-          {dateFormat.format(event.at)} · {eventNames[event.action]||'Изменение заказа'} · {event.actorName}
-        </li>)}</ol>}
-      <Pager label="Страницы истории" page={page} hasMore={current.data.hasMore} move={setPage}/>
-    </>}
-  </section>;
-}
+type ReadResult = {key:string; data?:TaskPage; error?:ApiError};
 
 export function AdminTasks() {
-  const [filter,setFilter]=useState<TaskFilter>('active');
-  const [search,setSearch]=useState(''),[input,setInput]=useState('');
-  const [page,setPage]=useState(1),[refresh,setRefresh]=useState(0);
-  const [selected,setSelected]=useState<string|null>(null);
-  const [result,setResult]=useState<ReadResult<TaskPage>|null>(null);
-  const key=JSON.stringify([filter,search,page,refresh]);
-  useEffect(()=>{
-    const request=new AbortController();
+  const [filter, setFilter] = useState<TaskFilter>('active');
+  const [input, setInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<string|null>(null);
+  const [result, setResult] = useState<ReadResult|null>(null);
+  const returnToTask = useRef<string|null>(null);
+  const list = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const key = JSON.stringify([filter,search,page,refresh]);
+  const current = result?.key === key ? result : null;
+
+  useEffect(() => {
+    const request = new AbortController();
     requestQueue(filter,search,page,request.signal)
-      .then(data=>{if(!request.signal.aborted)setResult({key,data});})
-      .catch(e=>{if(!request.signal.aborted)setResult({key,error:asClientError(e,'open')});});
-    return ()=>request.abort();
-  },[filter,search,page,key]);
-  const current=result?.key===key?result:null;
-  if(selected) return <div className="service-admin"><TaskCard key={selected} id={selected} refresh={refresh}
-    changed={()=>setRefresh(v=>v+1)} close={()=>setSelected(null)}/></div>;
-  return <section className="service-admin" aria-label="Очередь исполнения">
-    <form className="admin-filters" onSubmit={e=>{e.preventDefault();setSearch(input.trim());setPage(1);}}>
-      <label>Поиск по email клиента или номеру заказа<input type="search" value={input} maxLength={254} onChange={e=>setInput(e.target.value)}/></label>
-      <label>Этап исполнения<select value={filter} onChange={e=>{setFilter(e.target.value as TaskFilter);setPage(1);}}>
-        <option value="active">В работе</option>{Object.entries(labels).map(([v,text])=><option key={v} value={v}>{text}</option>)}
-        <option value="all">Все заказы с услугами</option>
-      </select></label>
-      <button className="button primary" type="submit">Найти</button>
-      <button className="button secondary" type="button" onClick={()=>setRefresh(v=>v+1)}>Обновить очередь</button>
+      .then(data => {if (!request.signal.aborted) setResult({key,data});})
+      .catch(cause => {if (!request.signal.aborted) setResult({key,error:asClientError(cause,'open')});});
+    return () => request.abort();
+  }, [filter,search,page,key]);
+
+  useEffect(() => {
+    if (selected || !current || !returnToTask.current) return;
+    const rowButton = list.current?.querySelector<HTMLButtonElement>(
+      '[data-task-id="'+CSS.escape(returnToTask.current)+'"]'
+    );
+    (rowButton ?? searchInput.current)?.focus();
+    returnToTask.current = null;
+  }, [selected,current]);
+
+  if (selected) return <OperatorTaskDetail key={selected} id={selected} refresh={refresh}
+    changed={()=>setRefresh(n=>n+1)} close={()=>{returnToTask.current=selected;setSelected(null);}}/>;
+
+  const data = current?.data;
+  function reset() {
+    setInput('');setSearch('');setFilter('active');setPage(1);
+    searchInput.current?.focus();
+  }
+  return <section ref={list} className="op-queue" aria-label="Очередь исполнения">
+    <header className="op-queue-heading">
+      <h1>Мои задачи</h1>
+      <div className="op-queue-refresh">
+        {data && <span><Clock3 size={14} aria-hidden="true"/>Обновлено в {timeFormat.format(data.asOf)} МСК</span>}
+        <button type="button" className="button secondary" onClick={()=>setRefresh(n=>n+1)} aria-label="Обновить очередь">
+          <RefreshCw size={15} aria-hidden="true"/>Обновить
+        </button>
+      </div>
+    </header>
+
+    <form className="op-queue-filters" role="search" aria-label="Поиск по очереди" onSubmit={event=>{
+      event.preventDefault();setSearch(input.trim());setPage(1);
+    }}>
+      <label className="op-queue-search">
+        <span>Поиск</span><span className="op-queue-field"><Search size={17} aria-hidden="true"/>
+          <input ref={searchInput} type="search" placeholder="Название договора, email или номер заказа"
+            maxLength={254} value={input} onChange={event=>setInput(event.target.value)}/>
+        </span>
+      </label>
+      <label className="op-queue-filter">
+        <span>Этап исполнения</span><span className="op-queue-field"><ListFilter size={16} aria-hidden="true"/>
+          <select value={filter} onChange={event=>{setFilter(event.target.value as TaskFilter);setPage(1);}}>
+            <option value="active">В работе</option>
+            {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>{text}</option>)}
+            <option value="all">Все заказы с услугами</option>
+          </select>
+        </span>
+      </label>
+      <button type="submit" className="button primary op-queue-find">Найти<ArrowRight size={15} aria-hidden="true"/></button>
     </form>
-    {!current&&<p role="status">Загружаем очередь…</p>}
-    {current?.error&&<CriterionError error={current.error}/>}
-    {current?.data&&<>
-      {current.data.items.length===0&&<p>По выбранным условиям задач нет.</p>}
-      {current.data.items.map(task=><article className="order-panel" key={task.id}>
-        <h3>{task.title}</h3>
-        <p><strong>{labels[task.step]}</strong> · {task.packageName}</p>
-        <p>{task.email} · {['done','refunded'].includes(task.step)?'Оплачен '+dateFormat.format(task.paidAt):'С оплаты прошло '+elapsed(task.paidAt,current.data!.asOf)}</p>
-        <button className="button secondary" onClick={()=>setSelected(task.id)}>Открыть задачу</button>
-      </article>)}
-      <Pager label="Страницы очереди" page={page} hasMore={current.data.hasMore} move={setPage}/>
-    </>}
+
+    {!current && <p className="op-queue-message" role="status">Загружаем очередь…</p>}
+    {current?.error && <CriterionError error={current.error}/>}
+    {data && data.items.length === 0 && <div className="op-queue-empty">
+      <FileSearch size={28} aria-hidden="true"/>
+      <p role="status">По выбранным условиям задач нет.</p>
+      {(search || filter!=='active' || page>1) && <button className="button secondary" type="button" onClick={reset}>Сбросить фильтры</button>}
+    </div>}
+    {data && data.items.length > 0 && <div className="op-queue-list">
+      <div className="op-queue-columns" aria-hidden="true">
+        <span>Договор и клиент</span><span>Пакет</span><span>Следующее действие</span><span>Дата оплаты</span>
+      </div>
+      {data.items.map(task=><TaskRow key={task.id} task={task} open={()=>setSelected(task.id)}/>)}
+    </div>}
+    {data && (page>1 || data.hasMore) && <nav className="op-queue-pages" aria-label="Страницы очереди">
+      <button className="button secondary" type="button" disabled={page<=1} onClick={()=>setPage(n=>n-1)}>Назад</button>
+      <span>Страница {page}</span>
+      <button className="button secondary" type="button" disabled={!data.hasMore} onClick={()=>setPage(n=>n+1)}>Далее</button>
+    </nav>}
   </section>;
 }

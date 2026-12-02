@@ -1,0 +1,139 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, History, Mail, ReceiptText } from 'lucide-react';
+import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
+import type { TaskDetail } from '../lib/criterion/admin-tasks';
+import { rubles } from '../lib/criterion/packages';
+import { CriterionError } from './criterion-error';
+import { OperatorConsultation } from './operator-consultation';
+import { OrderVideoUpload } from './order-video-upload';
+import '../app/operator-detail.css';
+
+const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
+const events:Record<string,string> = {
+  signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
+  accept:'Клиент подтвердил время', complete:'Консультация проведена',
+};
+type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};
+type Result = {data?:TaskDetail; error?:ApiError; key:string};
+
+export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
+  const [page,setPage]=useState(1);
+  const [result,setResult]=useState<Result|null>(null);
+  const [notice,setNotice]=useState('');
+  const [actionError,setActionError]=useState<ApiError|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [retry,setRetry]=useState(0);
+  const back=useRef<HTMLButtonElement>(null);
+  const key=[id,refresh,page,retry].join(':');
+  useEffect(()=>back.current?.focus(),[]);
+  useEffect(()=>{
+    const request=new AbortController();
+    requestJson<TaskDetail>('/api/admin/tasks/'+encodeURIComponent(id)+'?page='+page,{cache:'no-store',signal:request.signal},'open')
+      .then(data=>{if(!request.signal.aborted)setResult({data,key});})
+      .catch(cause=>{
+        if (request.signal.aborted) return;
+        const error=asClientError(cause,'open');
+        // Keep drafts across paging failures. An expired session or revoked access clears the data immediately.
+        setResult(previous=>({key,error,data:[401,403,404].includes(error.status)?undefined:previous?.data}));
+      });
+    return ()=>request.abort();
+  },[id,key,page]);
+  const data=result?.data;
+  const order=data?.order;
+  const loading=result?.key!==key;
+  const currentError=loading?undefined:result?.error;
+  const disabled=busy||loading||Boolean(currentError);
+  const endpoint='/api/service-orders/'+encodeURIComponent(id);
+  function refreshOrder(message='') {
+    setActionError(null);setNotice(message);setPage(1);changed();
+  }
+  async function run(action:()=>Promise<unknown>,message:string) {
+    if (disabled) return false;
+    setActionError(null);setNotice('');setBusy(true);
+    try {
+      await action();
+      refreshOrder(message);
+      return true;
+    } catch (cause) {
+      const error=asClientError(cause,'save');
+      if (error.status===409) refreshOrder(error.message);
+      else setActionError(error);
+      return false;
+    } finally {setBusy(false);}
+  }
+  function update(payload:object,message:string) {
+    return run(()=>requestJson(endpoint,{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...payload,version:order?.version})},'save'),message);
+  }
+  function sign(file:File,version:number) {
+    return run(async()=>{
+      if (!file.size||file.size>5*1024*1024) throw new ApiError(400,'Выберите непустой PDF размером до 5 МБ.','VALIDATION_ERROR','save');
+      return requestJson(endpoint+'/signature',{method:'PUT',headers:{'Content-Type':'application/pdf','X-Order-Version':String(version)},body:file},'save');
+    },'Подписанный PDF доступен клиенту.');
+  }
+
+  return <section className="operator-detail" aria-label="Карточка задачи">
+    <button ref={back} type="button" className="opd-back" onClick={close} disabled={busy}><ArrowLeft size={16}/>К очереди</button>
+    {notice&&<p className="opd-notice" role="status">{notice}</p>}
+    {currentError&&<div className="opd-error"><CriterionError error={currentError}/>
+      <button type="button" className="button secondary" onClick={()=>setRetry(n=>n+1)}>Обновить карточку</button></div>}
+    {!data&&!currentError&&<p role="status">Загружаем задачу…</p>}
+    {data&&order&&<>
+      <header className="opd-header">
+        <h1>{data.context.title}</h1>
+        {data.context.email&&<p><Mail size={15}/><span>{data.context.email}</span></p>}
+      </header>
+      <div className="opd-layout"><div className="opd-work">
+        <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
+        {order.paid ? <>
+          {order.snapshot.signature&&<section className="opd-card" aria-label="Подписанный договор">
+            <header className="opd-card-heading"><span className="opd-icon"><FileText size={20}/></span>
+              <div><h2>Подписанный договор</h2></div>
+              <span className={'opd-state'+(order.signatureReady?' opd-state-done':'')}>{order.signatureReady?'Выдан':'Ожидает подписи'}</span>
+            </header>
+            <div className="opd-files">
+              {data.documentAvailable?<a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>:<p>Исходный договор удалён.</p>}
+              {order.signatureReady&&<a className="text-button" href={endpoint+'/signature'}>Скачать выданный PDF</a>}
+            </div>
+            <label className="opd-upload-label">{order.signatureReady?'Заменить подписанный PDF':'Выдать подписанный PDF'} · до 5 МБ
+              <input type="file" accept=".pdf,application/pdf" disabled={disabled} onChange={event=>{
+                const file=event.target.files?.[0];event.target.value='';
+                if(file)void sign(file,order.version);
+              }}/>
+            </label>
+            <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small>
+          </section>}
+          {order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy} refresh={refreshOrder}/>}
+          {order.snapshot.consultationMinutes>0&&<OperatorConsultation
+            key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
+        </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
+      </div>
+      <aside className="opd-aside" aria-label="Сведения о заказе">
+        <section className="opd-summary"><h2><ReceiptText size={17}/>Заказ</h2>
+          <strong className="opd-package">{order.snapshot.name}</strong>
+          <span className="opd-price">{rubles(order.snapshot.amount)}</span>
+          <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
+            <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
+            <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
+          {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>
+            <ul>{order.snapshot.terms.map((term,index)=><li key={index}>{term}</li>)}</ul></details>}
+        </section>
+        <section className="opd-history" aria-busy={loading}><h2><History size={17}/>История исполнения</h2>
+          {loading&&<p role="status">Обновляем историю…</p>}
+          {!loading&&data.history.length===0&&<p>Действий по заказу пока нет.</p>}
+          {!loading&&data.history.length>0&&<ol>{data.history.map(event=><li key={event.id}>
+            <strong>{events[event.action]||'Изменение заказа'}</strong>
+            <time dateTime={new Date(event.at).toISOString()}>{dateFormat.format(event.at)} МСК</time>
+            <span>{event.actorName}</span>
+          </li>)}</ol>}
+          {(page>1||data.hasMore)&&<nav aria-label="Страницы истории">
+            <button type="button" aria-label="Назад" disabled={busy||loading||page===1} onClick={()=>setPage(n=>n-1)}><ChevronLeft size={18}/></button>
+            <span>Страница {page}</span>
+            <button type="button" aria-label="Далее" disabled={busy||loading||!data.hasMore} onClick={()=>setPage(n=>n+1)}><ChevronRight size={18}/></button>
+          </nav>}
+        </section>
+      </aside></div>
+    </>}
+  </section>;
+}

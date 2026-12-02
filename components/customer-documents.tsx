@@ -1,0 +1,109 @@
+'use client';
+import { useId, useState } from 'react';
+import { Check, ChevronRight, FileText, FolderOpen, Plus, Search, SearchX } from 'lucide-react';
+import { KINDS, type Contract } from '../lib/criterion/domain';
+import { packageById, rubles, type ServiceOrderSummary } from '../lib/criterion/packages';
+import '../app/customer-documents.css';
+
+export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
+  billingState:string;
+  order?:ServiceOrderSummary|null;
+};
+type Filter='all'|'work'|'review'|'final';
+type Selection={query:string;filter:Filter};
+const filters:readonly [Filter,string][]=[
+  ['all','Все документы'],['work','В работе'],['review','На проверке'],['final','Готовые'],
+];
+const stageLabels:Record<Contract['stage'],string>={
+  interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия',
+};
+const consultLabels:Record<string,string>={
+  pending:'Ожидает записи',offered:'Предложено время встречи',scheduled:'Встреча подтверждена',completed:'Консультация проведена',
+};
+const dates=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/Moscow'});
+
+function restoreSelection(documents:DocumentSummary[]):Selection {
+  const saved=typeof window!=='undefined' ? window.history.state?.criterionDocList : undefined;
+  if (saved&&documents.some(doc=>doc.id===saved.openedId)&&typeof saved.query==='string'&&
+      filters.some(([key])=>key===saved.filter)) return {query:saved.query.slice(0,200),filter:saved.filter};
+  return {query:'',filter:'all'};
+}
+
+function packageFor(doc:DocumentSummary) {
+  const selected=packageById(doc.selectedPackage);
+  if (doc.order?.paid||doc.billingState==='refunded') return doc.order?.snapshot||selected;
+  return selected||doc.order?.snapshot;
+}
+
+function Delivery({doc}:{doc:DocumentSummary}) {
+  const order=doc.order;
+  if (doc.billingState==='refunded') return <span className="cdoc-refund">Возврат оплаты</span>;
+  if (!order?.paid) {
+    if (doc.billingState==='paid') return <span className="cdoc-paid"><Check size={13} aria-hidden="true"/>Оплачено</span>;
+    return doc.billingState==='unpaid'&&(doc.selectedPackage||doc.stage==='review')
+      ? <span className="cdoc-pending">Ожидает оплаты</span> : null;
+  }
+  const results=[
+    order.signatureReady?'Подписанный PDF готов':'', order.videoReady?'Видеоразбор готов':'',
+    order.consultationStatus?consultLabels[order.consultationStatus]||'':'',
+  ].filter(Boolean);
+  return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>Оплачено</span>
+    {results.length ? results.map(label=><small key={label}>{label}</small>) :
+      !order.complete&&<small>Материалы готовятся</small>}
+  </div>;
+}
+
+export default function CustomerDocuments({documents,onCreate}:{documents:DocumentSummary[];onCreate:()=>void}) {
+  const [{query,filter},setSelection]=useState<Selection>(()=>restoreSelection(documents));
+  const prefix=useId();
+  const normalized=query.trim().toLocaleLowerCase('ru-RU');
+  const matched=documents.filter(doc=>{
+    if (filter==='work' && doc.stage!=='interview' && doc.stage!=='ready') return false;
+    if ((filter==='review'||filter==='final') && doc.stage!==filter) return false;
+    const kind=KINDS.find(item=>item.id===doc.kind);
+    const searchable=[doc.title,kind?.name,packageFor(doc)?.name];
+    return !normalized||searchable.some(value=>value?.toLocaleLowerCase('ru-RU').includes(normalized));
+  });
+  const constrained=Boolean(query)||filter!=='all';
+  function remember(openedId:string) {
+    // Limit a potentially private search to the browser history entry that opened this document.
+    try { window.history.replaceState({...window.history.state,criterionDocList:{openedId,query,filter}},''); }
+    catch { /* Navigation still works when the browser restricts history state. */ }
+  }
+  return <section className="page customer-documents" aria-label="Договоры в личном кабинете">
+    <header className="cdoc-heading"><h1>Мои документы</h1>
+      <button type="button" className="button primary" onClick={onCreate}><Plus size={17} aria-hidden="true"/>Создать договор</button>
+    </header>
+    <div className="cdoc-tools">
+      <div className="cdoc-filters" role="group" aria-label="Этап договора">{filters.map(([key,label])=>
+        <button key={key} type="button" aria-pressed={filter===key} onClick={()=>setSelection({query,filter:key})}>{label}</button>)}</div>
+      <label className="cdoc-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label="Поиск документов"
+        placeholder="Найти договор" maxLength={200} value={query} onChange={event=>setSelection({query:event.target.value,filter})}/></label>
+    </div>
+    {documents.length===200&&<p className="cdoc-limit">Поиск и фильтры охватывают 200 последних обновлённых договоров.</p>}
+    {constrained&&<div className="cdoc-matches"><span role="status">Найдено документов: {matched.length}</span>
+      <button type="button" className="text-button" onClick={()=>setSelection({query:'',filter:'all'})}>Сбросить фильтры</button></div>}
+    {matched.length ? <div className="cdoc-list">
+      <div className="cdoc-labels" aria-hidden="true"><span>Договор</span><span>Этап и результаты</span><span>Обновлён</span><span/></div>
+      {matched.map((doc,index)=>{
+        const titleId=prefix+'-'+index;
+        const pack=packageFor(doc);
+        const kind=KINDS.find(item=>item.id===doc.kind);
+        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} className="cdoc-row" aria-labelledby={titleId}
+          onClick={()=>remember(doc.id)}>
+          <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
+            <strong id={titleId}>{doc.title}</strong>
+            <small>{pack ? pack.name+' · '+rubles(pack.amount) : kind?.name}</small>
+          </div></div>
+          <div className="cdoc-status"><span className="cdoc-stage" data-stage={doc.stage}>{stageLabels[doc.stage]}</span><Delivery doc={doc}/></div>
+          <time className="cdoc-date" dateTime={doc.updatedAt}>{dates.format(new Date(doc.updatedAt))}</time>
+          <ChevronRight className="cdoc-arrow" size={17} aria-hidden="true"/>
+        </a>;
+      })}
+    </div> : <div className="cdoc-empty">
+      {constrained?<SearchX size={29} aria-hidden="true"/>:<FolderOpen size={29} aria-hidden="true"/>}
+      <h2>{constrained?'Договоры не найдены':'У вас пока нет договоров'}</h2>
+      <p>{constrained?'Измените запрос или выберите другой этап.':'Создайте первый договор, чтобы начать работу.'}</p>
+    </div>}
+  </section>;
+}

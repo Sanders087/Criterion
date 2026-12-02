@@ -15,7 +15,7 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
  const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[code,setCode]=useState(''),[token,setToken]=useState('');
  const [savedCode,setSavedCode]=useState(''),[ack,setAck]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<ApiError|null>(null),[notice,setNotice]=useState('');
  const [state,setState]=useState<AuthState|null>(null),[logout,setLogout]=useState(false),[completed,setCompleted]=useState(false);
- const [returnTo,setReturnTo]=useState('/');
+ const [returnTo,setReturnTo]=useState('/documents');
  const dismissLocked=busy||Boolean(savedCode&&!ack);
  useEffect(()=>{onDismissLockedChange?.(dismissLocked)},[dismissLocked,onDismissLockedChange]);
  useEffect(()=>{
@@ -25,7 +25,7 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
     if (controller.signal.aborted || embedded) return;
     const params = new URLSearchParams(location.search);
     setLogout(params.has('logout'));
-    setReturnTo(workspaceReturnPath(params.get('return_to')));
+    setReturnTo(workspaceReturnPath(params.get('return_to')??'/documents'));
     const fragment = new URLSearchParams(location.hash.slice(1)), action = fragment.get('action');
     if (action === 'reset' || action === 'verify') {
       setMode(action);
@@ -76,7 +76,7 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
  return <div className={embedded?"auth-embedded":"auth-page"}>{!embedded&&<Link href="/" className="auth-brand">Criterion<span>Договорённости обретают форму</span></Link>}<section className="auth-card">
  {embedded&&<button type="button" className="icon-button auth-dialog-close" aria-label="Закрыть вход и регистрацию" disabled={dismissLocked} onClick={onClose}><X size={20}/></button>}
  {savedCode?<><div className="eyebrow">РЕЗЕРВНЫЙ ДОСТУП</div><h1>Сохраните резервный код</h1><p>Этот одноразовый код поможет восстановить доступ, если вы потеряете пароль или доступ к почте. Храните его в менеджере паролей и никому не передавайте.</p>{notice&&<p role="status">{notice}</p>}<code className="recovery-code">{savedCode}</code><button type="button" className="button secondary full" onClick={()=>{const a=document.createElement('a');const url=URL.createObjectURL(new Blob([`Criterion\nEmail: ${email}\nКод восстановления: ${savedCode}\nХраните в безопасном месте.\n`],{type:'text/plain'}));a.href=url;a.download='criterion-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}}>Скачать код</button><p className="muted">{state?.mailReady?'Для восстановления по почте сначала подтвердите email. Резервный код — дополнительный способ доступа.':'Отправка писем ещё не настроена. Пока для восстановления нужен этот код.'}</p>{mode==='register'&&state?.mailReady&&<button className="text-button" disabled={busy} onClick={sendVerification}>Повторить письмо подтверждения</button>}<CriterionError error={error} as="p"/><label className="auth-check"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>Я сохранил код в безопасном месте</label><button className="button primary full" disabled={!ack||busy} onClick={finishAfterRecoveryCode}>{mode==='reset'?'Войти с новым паролем':'Перейти к документам'}</button></>:<>
- <div className="eyebrow">ЛИЧНОЕ ПРОСТРАНСТВО</div><h1 id={tabsId+"-heading"}>{title}</h1><p>{description}</p>{!logout&&returnTo!=='/'&&<p role="status">{returnTo==='/admin'?'После входа откроется панель управления.':'После входа откроется ваш договор. Статус оплаты сохранён.'}</p>}
+ <div className="eyebrow">ЛИЧНОЕ ПРОСТРАНСТВО</div><h1 id={tabsId+"-heading"}>{title}</h1><p>{description}</p>{!logout&&returnTo!=='/'&&returnTo!=='/documents'&&<p role="status">{returnTo==='/admin'?'После входа откроется панель управления.':'После входа откроется ваш договор. Статус оплаты сохранён.'}</p>}
  {!logout&&state?.user&&!state.user.emailVerified&&mode!=='verify'&&state.mailReady&&<div className="auth-verify"><p>Адрес {state.user.email} ещё не подтверждён. Подтвердите его для восстановления пароля по почте.</p><button className="button secondary full" disabled={busy} onClick={sendVerification}>Подтвердить мой email</button></div>}
  {!logout&&['login','register'].includes(mode)&&<div className="auth-tabs" role="tablist" aria-label="Вход или регистрация">{(['login','register'] as const).map(value=><button type="button" key={value} role="tab" id={tabsId+'-'+value} aria-selected={mode===value} aria-controls={tabsId+'-panel'} tabIndex={mode===value?0:-1} disabled={busy} className={mode===value?'active':''} onClick={()=>changeMode(value)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const next=e.key==='Home'?'login':e.key==='End'?'register':value==='login'?'register':'login';changeMode(next);document.getElementById(tabsId+'-'+next)?.focus()}}}>{value==='login'?'Вход':'Регистрация'}</button>)}</div>}
  <form id={tabsId+'-panel'} role={!logout&&['login','register'].includes(mode)?'tabpanel':undefined} aria-labelledby={!logout&&['login','register'].includes(mode)?tabsId+'-'+mode:tabsId+'-heading'} onSubmit={submit}>{!logout&&<>

@@ -1,0 +1,99 @@
+/* Shared by the staff panel and the operator view in the contract workspace. */
+.operator-detail {
+  --opd-border: #7494b447;
+  --opd-surface: var(--panel, #101b2b);
+  width: 100%; min-width: 0; color: var(--ink);
+}
+.operator-detail .opd-back {
+  display: inline-flex; align-items: center; gap: 7px; color: var(--accent-light);
+  padding: 5px 0; font-size: 13px;
+}
+.opd-header {margin: 16px 0 25px;}
+.operator-detail .opd-header h1 {
+  margin: 0; max-width: 42ch; font: 500 clamp(26px,3vw,39px)/1.16 var(--display);
+  letter-spacing: -.025em; overflow-wrap: anywhere;
+}
+.operator-detail .opd-header p {
+  display: flex; align-items: center; gap: 8px; margin: 10px 0 0;
+  color: var(--muted); font-size: 14px; overflow-wrap: anywhere;
+}
+.opd-layout {display: grid; grid-template-columns: minmax(0,1.9fr) minmax(205px,.9fr); gap: clamp(14px,2vw,26px); align-items: start;}
+.opd-work,.opd-aside {min-width: 0; display: grid; gap: 16px;}
+.opd-card,.opd-summary,.opd-history {
+  min-width: 0; padding: clamp(17px,2vw,26px); border: 1px solid var(--opd-border);
+  border-radius: 12px; background: var(--opd-surface);
+}
+.opd-card-heading {display: flex; align-items: center; gap: 11px; flex-wrap: wrap; margin-bottom: 18px;}
+.opd-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px;
+  flex: 0 0 auto; border: 1px solid var(--opd-border); border-radius: 9px;
+  background: var(--accent-soft); color: var(--accent-light);
+}
+.operator-detail .opd-card h2 {margin: 0; font: 500 21px/1.2 var(--display);}
+.operator-detail .opd-card-heading p {margin: 3px 0 0; font-size: 13px; color: var(--muted);}
+.opd-state {
+  margin-left: auto; padding: 4px 8px; border: 1px solid var(--opd-border); border-radius: 5px;
+  color: #c1d3e6; font-size: 11px; font-weight: 500;
+}
+.opd-state-done {color: var(--green); border-color: #427769; background: #19332f;}
+.opd-files,.opd-actions {display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: center;}
+.opd-files {padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line);}
+.operator-detail .button {gap: 7px;}
+.operator-detail label {display: block; min-width: 0; color: var(--ink); margin: 0; font-size: 13px; font-weight: 500;}
+.operator-detail input:not([type=checkbox]),.operator-detail select {min-width: 0; width: 100%; margin-top: 6px;}
+.operator-detail input[type=file] {
+  display: block; max-width: 100%; min-height: 44px; margin: 6px 0 0; padding: 6px;
+  background: var(--field); border: 1px solid var(--opd-border); border-radius: 7px;
+  color: var(--muted); overflow: hidden; text-overflow: ellipsis; font: inherit;
+}
+.operator-detail input[type=file]::file-selector-button {
+  color: var(--accent-light); background: var(--panel-raised); border: 1px solid var(--opd-border);
+  border-radius: 4px; padding: 5px 10px; margin-inline-end: 10px; font: inherit; cursor: pointer;
+}
+.opd-help {display: block; margin-top: 8px; line-height: 1.5; color: var(--dim);}
+.operator-detail .order-video-upload form,.opd-meeting-form {display: grid; gap: 14px;}
+.operator-detail .order-video-upload form {margin: 0; padding: 0; border: 0;}
+.operator-detail .order-video-upload form>button {justify-self: start;}
+.operator-detail .order-video-upload .order-video,.operator-detail .order-video-upload>a {display: block; margin-bottom: 16px;}
+.opd-meeting-fields {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)); gap: 12px;}
+.operator-detail .opd-meeting-form :is(input,select) {
+  display: block; min-height: 42px; padding: 8px 10px; border: 1px solid var(--opd-border);
+  border-radius: 6px; color: var(--ink); background: var(--field); font: inherit;
+}
+.opd-agenda {display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 0; margin-bottom: 10px; border-block: 1px solid var(--line);}
+.opd-agenda>svg {color: var(--accent-light);}
+.opd-agenda strong,.opd-agenda small {display: block;}
+.opd-agenda small {color: var(--muted);}
+.opd-agenda a {display: inline-flex; align-items: center; gap: 6px;}
+.operator-detail .opd-summary h2,.operator-detail .opd-history h2 {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 16px; color: var(--ink); font: 500 17px/1.3 var(--display);
+}
+.opd-aside h2 svg {color: var(--dim);}
+.opd-package {display: block; font-size: 15px; line-height: 1.5; font-weight: 500;}
+.opd-price {display: block; margin: 4px 0 16px; color: var(--ink); font: 500 28px/1.2 var(--display); font-variant-numeric: tabular-nums;}
+.opd-summary dl {margin: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px;}
+.opd-summary dl>div {display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 5px 0;}
+.opd-summary dt {color: var(--muted);}
+.opd-summary dd {margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;}
+.opd-id dd {color: var(--muted); font-size: 12px;}
+.opd-positive {color: var(--green);}
+.operator-detail .opd-summary details {margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px;}
+.operator-detail .opd-summary summary {color: var(--accent-light); font-size: 13px; cursor: pointer;}
+.opd-summary ul {padding-inline-start: 18px; font-size: 13px; line-height: 1.5;}
+.opd-summary li+li {margin-top: 6px;}
+.opd-history ol {list-style: none; margin: 0; padding: 0;}
+.opd-history li {position: relative; padding: 0 0 17px 16px; border-left: 1px solid var(--opd-border); font-size: 13px;}
+.opd-history li:last-child {padding-bottom: 0;}
+.opd-history li::before {
+  content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%;
+  border: 2px solid var(--opd-surface); top: 5px; left: -4px; background: var(--accent);
+}
+.opd-history li strong,.opd-history li span,.opd-history time {display: block; overflow-wrap: anywhere;}
+.opd-history li strong {font-weight: 500;}
+.opd-history time,.opd-history li span,.opd-history p {color: var(--dim); font-size: 12px;}
+.opd-history nav {display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 12px;}
+.opd-history nav button {display: flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; border: 1px solid var(--opd-border); border-radius: 5px;}
+.operator-detail .opd-notice {margin: 10px 0; padding: 9px 13px; border-left: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-light);}
+.opd-error {margin: 12px 0;}
+@media (max-width: 1000px) {.opd-layout {grid-template-columns: minmax(0,1fr);} .opd-aside {grid-template-columns: repeat(auto-fit,minmax(min(100%,230px),1fr));align-items: start;}}
+@media (max-width: 520px) {.opd-header {margin: 14px 0 20px;} .opd-layout,.opd-work,.opd-aside {gap: 12px;} .opd-card-heading {gap: 8px;} .opd-state {margin-left: 0;} .operator-detail .opd-card h2 {font-size: 19px;} .opd-summary dl>div {gap: 5px;}}

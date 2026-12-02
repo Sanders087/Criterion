@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { pbkdf2Sync, randomBytes } from 'node:crypto';
+import { pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { demoContract } from '../lib/criterion/domain.ts';
@@ -13,6 +13,8 @@ const password='Admin-Synthetic-Browser-Test-2026';
 const email=role=>role+'@example.test';
 const videoOrder='video-browser-fixture', title='Тестовый договор для проверки панели';
 const packageName='Договор с видеоразбором';
+const consultationTitle='Аренда мастерской и консультация';
+const readyTitle='Черновик готов к составлению';
 let app;
 
 async function session(role,width=1280) {
@@ -30,7 +32,7 @@ async function session(role,width=1280) {
     await page.getByLabel('Email',{exact:true}).fill(email(role));
     await page.getByPlaceholder('Ваш пароль').fill(password);
     await page.getByRole('button',{name:'Войти',exact:true}).click();
-    await page.waitForURL(app.origin+'/');
+    await page.waitForURL(app.origin+'/documents');
   }
   return {context,page};
 }
@@ -60,21 +62,79 @@ try {
       .bind(role,email(role),hash,salt,'fixture',now,now).run();
   }
   const doc=demoContract();
-  doc.id='document-fixture';doc.title=title;
+  doc.id=randomUUID();doc.title=title;
   db.prepare('INSERT INTO documents(id,owner,title,kind,stage,body,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,?,?,?)')
     .bind(doc.id,'customer',title,doc.kind,doc.stage,JSON.stringify(doc),doc.createdAt,doc.updatedAt,'paid').run();
   const snapshot={id:'video',name:packageName,amount:99900,signature:true,video:true,consultationMinutes:0,
     contents:['Тестовый договор'],terms:['Сохранённые условия тестового заказа']};
   db.prepare('INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,package_snapshot,video_url) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .bind(videoOrder,'document-fixture','customer',99900,'fixture','CONFIRMED',now,now,JSON.stringify(snapshot),'https://video.example.test/legacy').run();
+    .bind(videoOrder,doc.id,'customer',99900,'fixture','CONFIRMED',now,now,JSON.stringify(snapshot),'https://video.example.test/legacy').run();
+
+  function createCustomerDocument(name,stage){
+    const fixture=demoContract();fixture.id=randomUUID();fixture.title=name;fixture.stage=stage;
+    if(stage==='ready')fixture.sections=[];
+    db.prepare('INSERT INTO documents(id,owner,title,kind,stage,body,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind(fixture.id,'customer',name,fixture.kind,stage,JSON.stringify(fixture),fixture.createdAt,fixture.updatedAt,stage==='ready'?'unpaid':'paid').run();
+    return fixture;
+  }
+  const readyDoc=createCustomerDocument(readyTitle,'ready');
+  const consultDoc=createCustomerDocument(consultationTitle,'review');
+  const consultationId='appointment-fixture', appointmentPackage={...snapshot,id:'consultation',name:'Договор с консультацией',
+    video:false,consultationMinutes:60,amount:199900};
+  db.prepare('INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,package_snapshot,signature_file) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(consultationId,consultDoc.id,'customer',appointmentPackage.amount,'fixture','CONFIRMED',now,now,JSON.stringify(appointmentPackage),Buffer.from('%PDF-1.7 fixture')).run();
 
   const guest=await session(null);
+  await guest.page.goto(app.origin+'/documents');
+  await guest.page.waitForURL(/\/auth\?/);
+  assert.equal(new URL(guest.page.url()).searchParams.get('return_to'),'/documents');
   await guest.page.goto(app.origin+'/admin');
   await guest.page.waitForURL(/\/auth\?/);
   assert.equal(new URL(guest.page.url()).searchParams.get('return_to'),'/admin');
   await guest.context.close();
 
-  const customer=await session('customer');
+  const customer=await session('customer',390);
+  await customer.page.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
+  assert.equal(await customer.page.getByRole('heading',{level:1}).count(),1);
+  assert.equal(await customer.page.locator('.dashboard').count(),0);
+  const firstRow=customer.page.locator('.cdoc-row').first();
+  await firstRow.waitFor();
+  assert.ok(await firstRow.evaluate(row=>{
+    const bounds=row.getBoundingClientRect();
+    return window.scrollY===0 && bounds.top>=0 && bounds.bottom<=window.innerHeight;
+  }),'the first contract is visible on mobile without scrolling');
+
+  const newTitle='Новый договор из библиотеки';
+  await customer.page.getByRole('button',{name:'Создать договор',exact:true}).click();
+  const form=customer.page.getByRole('dialog',{name:'Новый договор'});
+  await form.getByRole('textbox').fill(newTitle);
+  await form.getByRole('button',{name:'Начать составление',exact:true}).click();
+  await customer.page.waitForURL(u=>u.pathname==='/' && Boolean(u.searchParams.get('document')));
+  const newId=new URL(customer.page.url()).searchParams.get('document');
+  assert.ok(![doc.id,readyDoc.id,consultDoc.id].includes(newId));
+  await customer.page.getByRole('heading',{name:newTitle,level:1}).waitFor();
+  assert.equal((await read(customer.page,'/api/documents/'+newId)).body.title,newTitle);
+  await customer.page.getByRole('button',{name:'К документам',exact:true}).click();
+  await customer.page.waitForURL(app.origin+'/documents');
+  await customer.page.getByRole('link',{name:newTitle,exact:true}).waitFor();
+  await customer.page.getByRole('button',{name:'В работе',exact:true}).click();
+  const readyLink=customer.page.getByRole('link',{name:new RegExp(readyTitle)});
+  await readyLink.waitFor();
+  const docSearch=customer.page.getByLabel('Поиск документов');
+  await docSearch.fill('НЕТ-ТАКОГО-ДОГОВОРА');
+  await customer.page.getByRole('heading',{name:'Договоры не найдены'}).waitFor();
+  await customer.page.getByRole('button',{name:'Сбросить фильтры',exact:true}).click();
+  assert.equal(await docSearch.inputValue(),'');
+  await customer.page.getByRole('button',{name:'В работе',exact:true}).click();
+  await docSearch.fill('ГОТОВ К СОСТАВЛЕНИЮ');
+  await readyLink.click();
+  await customer.page.waitForURL(u=>u.searchParams.get('document')===readyDoc.id);
+  await customer.page.getByRole('button',{name:'К документам',exact:true}).or(customer.page.getByRole('link',{name:'К документам',exact:true})).first().click();
+  await customer.page.waitForURL(app.origin+'/documents');
+  await readyLink.waitFor();
+  assert.equal(await docSearch.inputValue(),'ГОТОВ К СОСТАВЛЕНИЮ');
+  assert.equal(await customer.page.getByRole('button',{name:'В работе',exact:true}).getAttribute('aria-pressed'),'true');
+  await fits(customer.page);
   await customer.page.goto(app.origin+'/admin');
   assert.equal(await nav(customer.page).count(),0);
   assert.equal((await read(customer.page,'/api/admin/orders')).status,403);
@@ -91,13 +151,17 @@ try {
   assert.deepEqual(await nav(op).getByRole('link').allTextContents(),['Мои задачи']);
   await op.getByRole('heading',{name:title}).waitFor();
   await fits(op);
-  await op.getByRole('searchbox').fill(email('customer'));
+  await op.getByLabel('Этап исполнения').selectOption('signature');
+  await op.getByRole('searchbox').fill('ДОГОВОР ДЛЯ ПРОВЕРКИ');
   await op.getByRole('button',{name:'Найти',exact:true}).click();
-  await op.getByRole('button',{name:'Открыть задачу'}).click();
-  await op.getByLabel('Выдать подписанный PDF',{exact:false}).setInputFiles({
-    name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nSynthetic fixture\n%%EOF'),
-  });
-  await op.getByRole('link',{name:'Скачать выданный PDF'}).waitFor();
+  await op.getByRole('button',{name:'Открыть задачу — '+title,exact:true}).click();
+  await op.getByRole('heading',{name:title,level:1}).waitFor();
+  await fits(op);
+  await op.getByRole('button',{name:'К очереди'}).click();
+  await op.waitForFunction(id=>document.activeElement?.getAttribute('data-task-id')===id,videoOrder);
+  assert.equal(await op.getByRole('searchbox').inputValue(),'ДОГОВОР ДЛЯ ПРОВЕРКИ');
+  await op.keyboard.press('Enter');
+  await op.getByRole('heading',{name:title,level:1}).waitFor();
   const mediaEndpoint='/api/service-orders/'+videoOrder+'/video';
   let chunkAttempts=0;
   await op.route('**'+mediaEndpoint,async route=>{
@@ -117,7 +181,17 @@ try {
   await staffPlayer.waitFor();
   await op.waitForFunction(()=>document.querySelector('video')?.videoWidth===64);
   assert.equal(chunkAttempts,2);
-  await customer.page.reload();
+  await customer.page.goto(app.origin+'/documents');
+  const customerOrder=customer.page.getByRole('link',{name:new RegExp(title)});
+  await customerOrder.waitFor();
+  assert.match(await customerOrder.innerText(),/Видеоразбор готов/);
+  assert.equal((await read(customer.page,'/api/service-orders/'+videoOrder)).body.signatureReady,false);
+  await customerOrder.click();
+  await customer.page.waitForURL(u=>u.searchParams.get('document')===doc.id);
+  await op.getByLabel('Выдать подписанный PDF',{exact:false}).setInputFiles({
+    name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nSynthetic fixture\n%%EOF'),
+  });
+  await op.getByRole('link',{name:'Скачать выданный PDF'}).waitFor();
   const player=customer.page.locator('video[controls]');
   await player.waitFor();
   assert.equal(await oldLink.count(),0);
@@ -136,6 +210,8 @@ try {
   await fits(op);
   await op.getByRole('button',{name:'К очереди'}).click();
   await op.getByText('По выбранным условиям задач нет.').waitFor();
+  assert.equal(await op.getByRole('searchbox').inputValue(),'ДОГОВОР ДЛЯ ПРОВЕРКИ');
+  assert.equal(await op.getByLabel('Этап исполнения').inputValue(),'signature');
   await op.getByLabel('Этап исполнения').selectOption('done');
   await op.getByRole('heading',{name:title}).waitFor();
   assert.equal((await read(op,'/api/admin/settings')).status,403);
@@ -143,6 +219,29 @@ try {
   assert.equal(delivered.status,200);
   assert.equal(delivered.body.complete,true);
   assert.equal(delivered.body.videoFileReady,true);
+  await op.setViewportSize({width:1280,height:820});
+  await op.getByLabel('Этап исполнения').selectOption('offer');
+  await op.getByRole('searchbox').fill('АРЕНДА МАСТЕРСКОЙ');
+  await op.getByRole('button',{name:'Найти',exact:true}).click();
+  await op.getByRole('heading',{name:consultationTitle}).waitFor();
+  await fits(op);
+  await op.getByRole('button',{name:/Открыть задачу/}).click();
+  await op.getByRole('heading',{name:consultationTitle,level:1}).waitFor();
+  const appointment=new Date(Date.now()+7*86400000).toISOString().slice(0,10)+'T14:30';
+  await op.getByLabel('Дата и время встречи').fill(appointment);
+  await op.getByLabel('Часовой пояс').selectOption('Europe/Moscow');
+  await op.getByLabel('Ссылка на встречу').fill('https://meet.example.test/session');
+  await op.getByRole('button',{name:'Предложить время',exact:true}).click();
+  await op.getByText('Время предложено клиенту.',{exact:true}).waitFor();
+  const offer=await read(customer.page,'/api/service-orders/'+consultationId);
+  assert.equal(offer.body.consultationStatus,'offered');
+  assert.equal(offer.body.consultationAt,new Date(appointment+':00+03:00').toISOString());
+  assert.equal(offer.body.timezone,'Europe/Moscow');
+  assert.equal(offer.body.meetingUrl,null);
+  await customer.page.goto(app.origin+'/?document='+consultDoc.id);
+  await customer.page.getByRole('button',{name:'Подтвердить время',exact:true}).click();
+  await customer.page.getByRole('link',{name:'Ссылка на встречу'}).waitFor();
+  await fits(op);
   await operator.context.close();
 
   const support=await session('support',390);

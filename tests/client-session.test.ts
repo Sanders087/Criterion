@@ -4,6 +4,9 @@ import {ApiError,responseError,signInPath,workspaceReturnPath,asClientError,logC
 
 const id='7d89c994-18b7-419c-b341-668662fe28b8';
 test('sign-in preserves the document and bank return without carrying unrelated data',()=>{
+  assert.equal(workspaceReturnPath('/documents'),'/documents');
+  assert.equal(signInPath('/documents'),'/auth?return_to=%2Fdocuments');
+  assert.equal(workspaceReturnPath('/documents?return_to=//evil.test'),'/');
   const path=`/?document=${id}&payment=success`;
   assert.equal(workspaceReturnPath(path+'&untrusted=anything#fragment'),path);
   assert.equal(workspaceReturnPath(`/?document=${id}&payment=fail`),`/?document=${id}&payment=fail`);

@@ -1,6 +1,8 @@
 'use client';
+import Link from 'next/link';
+import {useRouter} from 'next/navigation';
 import { useEffect,useEffectEvent,useState,useRef,Fragment } from 'react';
-import { ArrowUpRight,ArrowRight,ArrowLeft,Plus,FileText,FolderOpen,Search,Settings2,MessageSquare,Check,CheckCheck,ChevronRight,Download,X,ShieldCheck,BriefcaseBusiness,Package,KeyRound,Hammer,Shield,Menu,Sparkles,LoaderCircle,Send,History,Pencil,RefreshCw,Trash2,LogOut,Printer,Info,CheckCircle2,ExternalLink,LockKeyhole } from 'lucide-react';
+import { ArrowUpRight,ArrowRight,ArrowLeft,Plus,FileText,FolderOpen,House,Settings2,MessageSquare,Check,CheckCheck,ChevronRight,Download,X,ShieldCheck,BriefcaseBusiness,Package,KeyRound,Hammer,Shield,Menu,Sparkles,LoaderCircle,Send,History,Pencil,RefreshCw,Trash2,LogOut,Printer,Info,CheckCircle2,ExternalLink,LockKeyhole } from 'lucide-react';
 import { KINDS,fields,demoContract,review,snapshot,type Contract,type Kind,type Section,type Materials } from '../lib/criterion/domain';
 import { sectionHeading,textRuns } from '../lib/criterion/format';
 import { download,downloadBlob } from '../lib/criterion/export';
@@ -8,18 +10,14 @@ import {ApiError,asClientError,requestJson,requestResponse,signInPath,type Clien
 import {CriterionError} from '../components/criterion-error';
 import {PackageCheckout,PackagesOverview,OrderResults} from '../components/criterion-packages';
 import {ServiceAdmin} from '../components/criterion-service-admin';
-import {packageById,rubles,type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
+import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {ContractProgress} from '../components/criterion-progress';
-type Summary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
- billingState: string;
- order?: Pick<ServiceOrder,'paid'|'complete'> & {snapshot: Pick<ServiceOrder['snapshot'],'name'|'amount'>};
-};
-type State={user:{name:string;email:string}|null;ai:boolean;documents:Summary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
+import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
+type State={user:{name:string;email:string}|null;ai:boolean;documents:DocumentSummary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
 const stages={interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия'};
 const kindIcon:Record<string,typeof FileText>={services:BriefcaseBusiness,sale:Package,lease:KeyRound,work:Hammer,nda:Shield,other:FileText};
 function Mark({small=false}:{small?:boolean}){return <svg className={small?'mark small':'mark'} viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M28 10a14 14 0 1 0 0 20M11 16h20M11 24h20" stroke="currentColor" strokeWidth="2.3"/></svg>}
-function prettyDate(date:string){return new Date(date).toLocaleDateString('ru-RU',{day:'numeric',month:'short'})}
 function api<T=Contract>(path:string, operation:ClientOperation, method='GET', body?:unknown):Promise<T> {
  function responseMatches(value:unknown) {
    if(operation!=='checkout'&&operation!=='payment_status')return true;
@@ -42,8 +40,9 @@ function checkoutTime(id:string) {
  try { const value=Number(sessionStorage.getItem('criterion.checkout-pending.'+id)); return Number.isFinite(value)&&value>0 ? value : 0; }
  catch { return 0; }
 }
-export default function Workspace(){
- const [state,setState]=useState<State|null>(null),[view,setView]=useState('home'),[doc,setDoc]=useState<Contract|null>(null),[newKind,setNewKind]=useState<Kind|null>(null),[newTitle,setNewTitle]=useState(''),[newMode,setNewMode]=useState<'form'|'ai'>('form'),[busy,setBusy]=useState(''),[error,setError]=useState<ApiError|null>(null),[toast,setToast]=useState(''),[query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[mobile,setMobile]=useState(false),[tab,setTab]=useState<'review'|'history'|'context'>('review'),[edit,setEdit]=useState(false),[editSections,setEditSections]=useState<Section[]>([]),[formStep,setFormStep]=useState(0),[message,setMessage]=useState(''),[facts,setFacts]=useState<Record<string,string>>({}),[context,setContext]=useState(''),[confirm,setConfirm]=useState<'finalize'|'delete'|null>(null),[previewVersion,setPreviewVersion]=useState<number|null>(null),[saved,setSaved]=useState(true);
+export default function Workspace({initialView='home'}:{initialView?:'home'|'documents'}){
+ const [state,setState]=useState<State|null>(null),[view,setView]=useState<string>(initialView),[doc,setDoc]=useState<Contract|null>(null),[newKind,setNewKind]=useState<Kind|null>(null),[newTitle,setNewTitle]=useState(''),[newMode,setNewMode]=useState<'form'|'ai'>('form'),[busy,setBusy]=useState(''),[error,setError]=useState<ApiError|null>(null),[toast,setToast]=useState(''),[mobile,setMobile]=useState(false),[tab,setTab]=useState<'review'|'history'|'context'>('review'),[edit,setEdit]=useState(false),[editSections,setEditSections]=useState<Section[]>([]),[formStep,setFormStep]=useState(0),[message,setMessage]=useState(''),[facts,setFacts]=useState<Record<string,string>>({}),[context,setContext]=useState(''),[confirm,setConfirm]=useState<'finalize'|'delete'|null>(null),[previewVersion,setPreviewVersion]=useState<number|null>(null),[saved,setSaved]=useState(true);
+ const router=useRouter();
  const scrollRef=useRef<HTMLDivElement>(null);const initialOpen=useRef(false);const requestActive=useRef(false);
  const demo=doc?.id==='example';
  const locked=Boolean(doc?.billing?.locked),aiExhausted=doc?.billing?.aiRemaining===0;
@@ -82,11 +81,18 @@ export default function Workspace(){
  });
  useEffect(()=>{
    let active=true;
-   api<State>('/api/workspace','workspace').then(state=>{
-     if(active){setState(state);return openInitialDocument(state)}
-   }).catch(cause=>{if(active)setError(asClientError(cause,'workspace'))});
-   return ()=>{active=false};
- },[]);
+   function refresh(){
+     api<State>('/api/workspace','workspace').then(state=>{
+       if(!active)return;
+       if(initialView==='documents'&&!state.user){location.replace(signInPath('/documents'));return}
+       setState(state);return openInitialDocument(state);
+     }).catch(cause=>{if(active)setError(asClientError(cause,'workspace'))});
+   }
+   function restorePage(event:PageTransitionEvent){if(event.persisted&&initialView==='documents')refresh()}
+   refresh();
+   window.addEventListener('pageshow',restorePage);
+   return ()=>{active=false;window.removeEventListener('pageshow',restorePage)};
+ },[initialView]);
  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),4500);return()=>clearTimeout(t)},[toast]);
  useEffect(()=>{scrollRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'})},[doc?.messages.length]);
  useEffect(()=>{const onUnload=(e:BeforeUnloadEvent)=>{if(!saved||edit){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',onUnload);return()=>window.removeEventListener('beforeunload',onUnload)},[saved,edit]);
@@ -124,16 +130,33 @@ export default function Workspace(){
  function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example')history.replaceState(null,'',`/?document=${next.id}`)}
  async function run(label:string,fn:()=>Promise<void>){if(requestActive.current)return;requestActive.current=true;setBusy(label);setError(null);try{await fn();setAuthRequired(false)}catch(e){setAuthRequired(e instanceof ApiError&&e.status===401);setError(asClientError(e,'ui'))}finally{requestActive.current=false;setBusy('')}}
  async function saveForm(){if(!doc)return;if(demo){sync({...doc,facts,context});return}const next=await api(`/api/documents/${doc.id}`,'save','PATCH',{action:'save',revision:doc.revision,facts,context});sync(next)}
- async function navigate(next:string){await run('Сохраняем',async()=>{if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();if(edit)throw new ApiError(0,'Сохраните правки договора или нажмите «Отменить» перед переходом.','UNSAVED_CHANGES','save');setView(next);setDoc(null);setPaymentNotice('');setMobile(false);setConfirm(null);history.replaceState(null,'','/');await load()})}
+ async function navigate(next:string){
+  await run('Сохраняем',async()=>{
+   if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();
+   if(edit)throw new ApiError(0,'Сохраните правки договора или нажмите «Отменить» перед переходом.','UNSAVED_CHANGES','save');
+   if(next==='documents'||next==='home'){
+    const path=next==='documents'?'/documents':'/';
+    if(location.pathname===path&&!location.search&&view===next){setMobile(false);window.scrollTo(0,0);return}
+    const from=document.referrer?new URL(document.referrer):null;
+    if(next==='documents'&&view==='document'&&history.length>1&&from?.origin===location.origin&&from.pathname==='/documents'){history.back();return}
+    location.assign(path);return;
+   }
+   setView(next);setDoc(null);setPaymentNotice('');setMobile(false);setConfirm(null);
+   history.replaceState(null,'','/');window.scrollTo(0,0);await load();
+  })
+ }
+ function navigateLink(event:React.MouseEvent<HTMLAnchorElement>,next:'home'|'documents'){
+  if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();void navigate(next);
+ }
  async function openDocument(id:string){setPaymentNotice('');await run('Открываем документ',async()=>{const d=id==='example'?demoContract():await api(`/api/documents/${id}`,'open');const since=checkoutTime(id);if(since&&d.billing?.locked)markPending(id,since);else if(!d.billing?.locked)clearPending(id);sync(d);setView('document');setMobile(false);setEdit(false);setFormStep(0);setTab('review')})}
- async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
+ async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
  async function action(name:string,extra:Record<string,unknown>={}){if(!doc)return;await run(name==='generate'?'Составляем и проверяем договор':name==='revise'?'Вносим правки':name==='message'?'Criterion отвечает':'Сохраняем изменения',async()=>{
   let d:Contract;
   if(demo){d=structuredClone(doc);if(name==='edit'){d.sections=extra.sections as Section[];d.issues=review(d);d.versions.push(snapshot(d,'Ручные правки'))}if(name==='review')d.issues=review(d);if(name==='finalize'){d.stage='final';d.versions.push(snapshot(d,'Итоговая версия'))}if(name==='reopen')d.stage='review';if(name==='restore'){const v=d.versions.find(v=>v.number===extra.version)!;d.sections=v.sections;d.issues=review(d);d.stage='review';d.versions.push(snapshot(d,'Восстановленная версия'))}if(name==='delete'){setDoc(null);setView('home');setConfirm(null);return}d.revision++;}
-  else{d=await api(`/api/documents/${doc.id}`,actionOperation(name),'PATCH',{action:name,revision:doc.revision,...(['generate','save'].includes(name)?{facts,context}:{}),...extra});if(name==='delete'){setDoc(null);setView('home');setConfirm(null);history.replaceState(null,'','/');await load();return}}
+  else{d=await api(`/api/documents/${doc.id}`,actionOperation(name),'PATCH',{action:name,revision:doc.revision,...(['generate','save'].includes(name)?{facts,context}:{}),...extra});if(name==='delete'){location.replace('/documents');return}}
   sync(d);setMessage('');setConfirm(null);setEdit(false);if(name!=='message')setToast(demo?'Изменения в примере действуют до закрытия страницы':'Изменения сохранены');await load();
  })}
- const filtered=(state?.documents||[]).filter(d=>(filter==='all'||d.stage===filter)&&d.title.toLowerCase().includes(query.toLowerCase()));
  const currentSections=previewVersion?doc?.versions.find(v=>v.number===previewVersion)?.sections:doc?.sections;
  const docDirty=!saved||edit||previewVersion!==null;
  async function checkPayment(id=doc?.id){if(!id||id==='example')return;paymentEpoch.current++;await run('Проверяем оплату',async()=>{const result=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});const resolved=applyPaymentCheck(result.document,result.status);sync(result.document);setPaymentNotice(!resolved?'':result.document.billing?.state==='paid'?'Оплата подтверждена. Договор открыт.':result.status==='REFUNDED'?'Оплата возвращена.':result.status==='NOT_STARTED'?'Оплата ещё не начата.':['REJECTED','CANCELED','DEADLINE_EXPIRED','AUTH_FAIL','INIT_FAILED','REVERSED'].includes(result.status)?'Оплата не завершена. Можно повторить попытку.':'Ожидаем подтверждение банка. Договор откроется автоматически после оплаты.');await load()})}
@@ -186,7 +209,8 @@ export default function Workspace(){
   <div className="workspace-label"><span>ЛИЧНОЕ ПРОСТРАНСТВО</span><span className="tiny-pill">v1.15</span></div>
   <button className="button primary newdoc" onClick={()=>{setNewKind('services');setNewMode(state?.ai?'ai':'form')}}><Plus size={18}/>Новый договор</button>
   <nav>{state?.staffPanel&&<a href="/admin" className="button secondary" target="_blank" rel="noopener noreferrer"><ShieldCheck size={18}/>Панель управления</a>}{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы Андрею</button>}
-   <button className={view==='home'?'selected':''} onClick={()=>navigate('home')}><FolderOpen size={18}/>Мои документы<span className="nav-count">{state?.documents.length||0}</span></button>
+   <Link prefetch={false} className={'workspace-nav-link'+(view==='documents'?' selected':'')} aria-current={view==='documents'?'page':undefined} href="/documents" onClick={event=>navigateLink(event,'documents')}><FolderOpen size={18}/>Мои документы{state?.user&&<span className="nav-count">{state.documents.length}</span>}</Link>
+   <Link prefetch={false} className={'workspace-nav-link'+(view==='home'?' selected':'')} aria-current={view==='home'?'page':undefined} href="/" onClick={event=>navigateLink(event,'home')}><House size={18}/>Главная</Link>
    <button className={view==='settings'?'selected':''} onClick={()=>navigate('settings')}><Settings2 size={18}/>Аккаунт</button>
   </nav>
   <div className="sidebar-caption">РАБОЧИЙ ПРОЦЕСС</div>
@@ -195,11 +219,12 @@ export default function Workspace(){
  </aside>
  {mobile&&<button className="backdrop" aria-label="Закрыть меню" onClick={()=>setMobile(false)}/>}
  <main>
-  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><div className="breadcrumbs">Рабочее пространство<ChevronRight size={14}/><span>{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы Андрею':'Мои документы'}</span></div><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><span className="top-date">{new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</span></div></header>
+  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><div className="breadcrumbs">Рабочее пространство<ChevronRight size={14}/><span>{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы Андрею':view==='documents'?'Мои документы':'Главная'}</span></div><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><span className="top-date">{new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</span></div></header>
   <CriterionError error={error} onDismiss={()=>setError(null)}/>
-  {authRequired&&<div className="session-notice" role="status"><p>Войдите в новой вкладке, затем вернитесь сюда и повторите действие. Несохранённые правки остаются в этой вкладке.</p><a className="button secondary" href={signInPath(doc&&!demo?`/?document=${doc.id}`:'/')} target="_blank" rel="noopener noreferrer">Войти в аккаунт<ExternalLink size={16}/></a></div>}
+  {authRequired&&<div className="session-notice" role="status"><p>Войдите в новой вкладке, затем вернитесь сюда и повторите действие. Несохранённые правки остаются в этой вкладке.</p><a className="button secondary" href={signInPath(doc&&!demo?`/?document=${doc.id}`:'/documents')} target="_blank" rel="noopener noreferrer">Войти в аккаунт<ExternalLink size={16}/></a></div>}
   {!state&&!error&&<div className="loading"><LoaderCircle className="spin"/>Открываем пространство…</div>}
   {view==='orders'&&state?.orderOperator&&<ServiceAdmin/>}
+  {view==='documents'&&state?.user&&<CustomerDocuments documents={state.documents} onCreate={()=>{setNewKind('services');setNewMode(state.ai?'ai':'form')}}/>}
   {view==='home'&&<div className="page dashboard">
    <div className="eyebrow">МЕНЬШЕ ФОРМАЛЬНОСТЕЙ. БОЛЬШЕ ЯСНОСТИ.</div>
    <div className="page-heading"><h1>Ваши договорённости.<br/><em>Всё на своих местах.</em></h1><p>От первых условий до готового документа.<br/>Один понятный процесс — под вашим контролем.</p></div>
@@ -211,12 +236,10 @@ export default function Workspace(){
    <section className="criterion-benefits" aria-labelledby="benefits-title"><div className="benefits-heading"><span className="eyebrow">ОТ ДИАЛОГА К ДОКУМЕНТУ</span><h2 id="benefits-title">Почему Criterion, а не просто чат?</h2><p>Вы описываете свою договорённость обычными словами. Criterion помогает уточнить условия, подготовить связный текст и проверить детали перед согласованием.</p></div><div className="benefits-grid"><article><MessageSquare size={20}/><h3>Вопросы по делу</h3><p>Кто и что должен сделать, в какой срок и за какую сумму? Сервис последовательно уточняет условия вашей сделки. Вам достаточно отвечать на вопросы.</p></article><article><CheckCheck size={20}/><h3>Договор под ваши условия</h3><p>Ответы становятся основой текста: предмет, обязанности, расчёты и ответственность сторон. Проверка помогает заметить пробелы и противоречия до согласования.</p></article><article><History size={20}/><h3>Правки и готовый файл</h3><p>Уточняйте формулировки, сравнивайте версии и сохраняйте договор в Word. От первого ответа до документа для согласования — в одном месте.</p></article></div></section>
    <PackagesOverview availability={state?.packages} onStart={()=>{setNewKind('services');setNewMode(state?.ai?'ai':'form')}}/>
    <section className="types-section"><div className="section-heading"><h2>Что оформляем?</h2><span>Выберите подходящий тип договора</span></div><div className="type-grid">{KINDS.slice(0,5).map(k=>{const Icon=kindIcon[k.id];return <button key={k.id} onClick={()=>{setNewKind(k.id);setNewMode(state?.ai?'ai':'form')}} className="type-card"><Icon size={21}/><span>{k.short}</span><ArrowUpRight size={15}/></button>})}</div></section>
-   <section className="documents-section"><div className="section-heading"><div className="heading-with-count"><h2>Мои документы</h2><span>{state?.documents.length||0}</span></div><label className="search-box"><Search size={16}/><input aria-label="Поиск документов" placeholder="Найти документ" value={query} onChange={e=>setQuery(e.target.value)}/></label></div><div className="filter-tabs">{[['all','Все документы'],['interview','В работе'],['review','На проверке'],['final','Готовые']].map(([k,t])=><button className={filter===k?'active':''} onClick={()=>setFilter(k)} key={k}>{t}</button>)}</div>
-   {filtered.length?<div className="document-list"><div className="table-labels"><span>НАЗВАНИЕ ДОКУМЕНТА</span><span>СТАТУС</span><span>ОБНОВЛЁН</span><span/></div>{filtered.map(d=><button className="document-row" key={d.id} onClick={()=>openDocument(d.id)}><div className="doc-name"><span className="doc-icon"><FileText size={20}/></span><span><strong>{d.title}</strong><small>{d.order?.paid?`${d.order.snapshot.name} · ${rubles(d.order.snapshot.amount)} · ${d.order.complete?'Все результаты получены':'Ожидаются результаты'}`:d.selectedPackage?`${packageById(d.selectedPackage)?.name} · ${rubles(packageById(d.selectedPackage)!.amount)}`:KINDS.find(k=>k.id===d.kind)?.name}</small></span></div><span className={`status ${d.stage}`}>{d.billingState==='unpaid'?'Не оплачено':d.billingState==='refunded'?'Возврат оплаты':stages[d.stage]}</span><span className="doc-date">{prettyDate(d.updatedAt)}</span><ArrowUpRight size={18}/></button>)}</div>:<div className="empty-docs"><div className="empty-illustration"><FileText size={28}/></div><div><h3>{query||filter!=='all'?'Здесь пока нет документов':'Место для ваших первых договорённостей'}</h3><p>{query||filter!=='all'?'Измените поиск или выберите другой статус.':'Создайте договор — он сохранится здесь вместе с историей правок.'}</p></div><button className="text-button" onClick={()=>{setNewKind('services');setNewMode(state?.ai?'ai':'form')}}>Начать<ArrowRight size={16}/></button></div>}
-   </section><div className="bottom-line"><Mark small/><span>Ясные условия — основа хороших отношений.</span><span>Criterion 1.15</span></div>
+   <div className="bottom-line"><Mark small/><span>Ясные условия — основа хороших отношений.</span><span>Criterion 1.15</span></div>
   </div>}
   {view==='document'&&doc&&<div className="document-workspace">
-   <div className="document-top"><div><button className="back-link" onClick={()=>navigate('home')}><ArrowLeft size={15}/>К документам</button><h1>{doc.title}</h1><div className="document-meta"><span className={`status ${doc.stage}`}>{locked?'Ожидает оплаты':stages[doc.stage]}</span><span>{demo?'Пример · вымышленные данные':saved?<><CheckCheck size={14}/>Сохранено</>:'Есть несохранённые изменения'}</span>{doc.versions.length>0&&<span>Версия {doc.versions.at(-1)?.number}</span>}</div></div><div className="doc-actions">{doc.sections.length>0&&!locked&&<><button className="button secondary" onClick={()=>exportDoc('docx')} disabled={!!busy||docDirty}><Download size={16}/>Word</button><button className="icon-button bordered" aria-label="Печать или сохранить в PDF" title="Печать / PDF" onClick={()=>window.print()} disabled={docDirty}><Printer size={18}/></button></>}<button className="icon-button bordered" aria-label="Удалить документ" onClick={()=>setConfirm('delete')} disabled={!!busy}><Trash2 size={17}/></button></div></div>
+   <div className="document-top"><div><button className="back-link" onClick={()=>navigate(state?.user?'documents':'home')}><ArrowLeft size={15}/>К документам</button><h1>{doc.title}</h1><div className="document-meta"><span className={`status ${doc.stage}`}>{locked?'Ожидает оплаты':stages[doc.stage]}</span><span>{demo?'Пример · вымышленные данные':saved?<><CheckCheck size={14}/>Сохранено</>:'Есть несохранённые изменения'}</span>{doc.versions.length>0&&<span>Версия {doc.versions.at(-1)?.number}</span>}</div></div><div className="doc-actions">{doc.sections.length>0&&!locked&&<><button className="button secondary" onClick={()=>exportDoc('docx')} disabled={!!busy||docDirty}><Download size={16}/>Word</button><button className="icon-button bordered" aria-label="Печать или сохранить в PDF" title="Печать / PDF" onClick={()=>window.print()} disabled={docDirty}><Printer size={18}/></button></>}<button className="icon-button bordered" aria-label="Удалить документ" onClick={()=>setConfirm('delete')} disabled={!!busy}><Trash2 size={17}/></button></div></div>
    <div className="steps">{[['01','Условия'],['02','Черновик'],['03','Проверка'],['04','Документ']].map(([n,t],i)=>{const current=currentStep??0;return <div key={n} className={i===current?'current':i<current?'complete':''}><span>{i<current?<Check size={14}/>:n}</span>{t}{i<3&&<div/>}</div>})}</div>
    {paymentNotice&&<div className="info-strip" role="status"><Info size={16}/>{paymentNotice}</div>}
    {doc.order?.paid&&<OrderResults order={doc.order} busy={!!busy} onAccept={acceptConsultation} onRefresh={refreshOrder}/>}
@@ -236,7 +259,7 @@ export default function Workspace(){
  </main>
  {toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{toast}</div>}
  {busy&&<div className="busy-indicator" role="status"><LoaderCircle className="spin" size={18}/>{busy}…</div>}
- {authOpen&&<AuthDialog onClose={()=>setAuthOpen(false)} onAuthenticated={async()=>{await load();setAuthRequired(false);setAuthOpen(false)}}/>}
+ {authOpen&&<AuthDialog onClose={()=>setAuthOpen(false)} onAuthenticated={async()=>{await load();setAuthRequired(false);setAuthOpen(false);if(view==='home'&&!newKind)router.push('/documents')}}/>}
  {newKind&&<div className="modal-overlay" onClick={()=>!busy&&setNewKind(null)}><div className="modal" role="dialog" aria-modal="true" aria-label="Новый договор" onClick={e=>e.stopPropagation()}><button className="modal-close icon-button" aria-label="Закрыть" onClick={()=>setNewKind(null)}><X size={21}/></button><div className="eyebrow">НОВАЯ ДОГОВОРЁННОСТЬ</div><h2>Что будем оформлять?</h2><p className="muted">Выберите тип — мы подстроим вопросы и структуру.</p><div className="modal-kind-grid">{KINDS.map(k=>{const Icon=kindIcon[k.id];return <button key={k.id} className={newKind===k.id?'active':''} onClick={()=>setNewKind(k.id)}><Icon size={20}/><span><strong>{k.name}</strong><small>{k.description}</small></span>{newKind===k.id&&<Check size={16}/>}</button>})}</div><label className="field"><span>Название документа <small>необязательно</small></span><input maxLength={160} placeholder="Например, дизайн сайта для «Севера»" value={newTitle} onChange={e=>setNewTitle(e.target.value)}/></label><div className="mode-options"><button className={newMode==='form'?'active':''} onClick={()=>setNewMode('form')}><Pencil size={17}/><span>Заполнить анкету<small>{state?.ai?'Укажите условия в удобных полях':'Без ИИ · базовая структура'}</small></span></button><button className={newMode==='ai'?'active':''} disabled={!state?.ai} onClick={()=>setNewMode('ai')}><Sparkles size={17}/><span>Интервью с ИИ<small>{state?.ai?'Вопросы под вашу задачу':'Сейчас недоступно'}</small></span></button></div>{!state?.user?<div className="sign-in-box"><p>Войдите, чтобы создать договор и сохранить историю.</p><button className="button primary full" onClick={()=>{setNewKind(null);openAuth()}}>Вход / Регистрация<ArrowRight size={16}/></button><button className="text-button" onClick={()=>{setNewKind(null);openDocument('example')}}>Пока посмотреть пример</button></div>:<button className="button primary full" disabled={!!busy} onClick={create}>Начать {newMode==='ai'?'интервью':'составление'}<ArrowRight size={17}/></button>}<p className="modal-foot">Интервью бесплатно. Пакеты от 199 ₽ за один договор. Выбор и разовая оплата — после подтверждения условий, перед получением черновика.</p></div></div>}
  {confirm&&doc&&<div className="modal-overlay"><div className="modal compact" role="dialog" aria-modal="true" aria-label={confirm==='delete'?'Удалить документ':'Сохранить итоговую версию'}><h2>{confirm==='delete'?'Удалить документ?':'Сохранить как итоговый?'}</h2><p>{confirm==='delete'?'Документ и все его версии будут удалены. Это действие нельзя отменить.':'Итоговый статус фиксирует выбранную вами версию. Он не означает, что договор юридически проверен или готов к подписанию.'}</p>{confirm==='finalize'&&doc.issues.some(i=>i.severity!=='info')&&<div className="warning-small">Остались замечания: {doc.issues.filter(i=>i.severity!=='info').length}. Незаполненные поля сохранятся в документе.</div>}<div className="modal-buttons"><button className="button secondary" disabled={!!busy} onClick={()=>setConfirm(null)}>Отмена</button><button className={`button ${confirm==='delete'?'danger':'primary'}`} disabled={!!busy} onClick={()=>action(confirm,{acknowledge:true})}>{confirm==='delete'?'Удалить':'Просмотрел, сохранить'}</button></div></div></div>}
  </div>

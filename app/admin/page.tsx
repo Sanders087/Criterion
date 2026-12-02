@@ -32,8 +32,8 @@ export default async function AdminPage({searchParams}:{searchParams:Promise<{ta
   const page=/^[1-9]\d{0,6}$/.test(params.page??'')?Number(params.page):1;
   return <div className="staff-shell"><aside className="staff-sidebar"><Link href="/admin" className="staff-brand">Criterion</Link><p className="staff-caption">Панель управления</p>
     <nav aria-label="Разделы управления">{allowed.map(([id,label,,Icon])=><Link href={'/admin?tab='+id} key={id} aria-current={tab===id?'page':undefined}><Icon size={17} aria-hidden="true"/>{label}</Link>)}</nav>
-    <Link className="staff-back" href="/"><ArrowLeft size={16}/>К договорам</Link></aside>
+    <Link className="staff-back" href="/documents"><ArrowLeft size={16}/>К договорам</Link></aside>
     <main className="staff-main"><div className="staff-identity">{user.email}</div>
-    {(tab==='tasks'||tab==='orders'||tab==='payments'||tab==='users')&&<header className="admin-head"><h1>{allowed.find(([id])=>id===tab)?.[1]}</h1></header>}
+    {(tab==='orders'||tab==='payments'||tab==='users')&&<header className="admin-head"><h1>{allowed.find(([id])=>id===tab)?.[1]}</h1></header>}
     {tab==='tasks'?<AdminTasks/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
 }

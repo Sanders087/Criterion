@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import { Video } from 'lucide-react';
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
 import { VIDEO_CHUNK_BYTES, VIDEO_MAX_BYTES } from '../lib/criterion/video-limits';
 import type { ServiceOrder } from '../lib/criterion/packages';
@@ -34,6 +35,7 @@ export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
   const [sent,setSent]=useState<number|null>(null);
   const [error,setError]=useState<ApiError|null>(null);
   const controller=useRef<AbortController|null>(null);
+  const picker=useRef<HTMLInputElement>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
 
   async function upload() {
@@ -59,6 +61,8 @@ export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
         setSent(end);
       }
       await requestJson(endpoint,{method:'PATCH',headers,signal:request.signal,body:JSON.stringify({uploadId})},'save');
+      setFile(null);
+      if (picker.current) picker.current.value='';
       refresh('Видео загружено и доступно клиенту.');
     } catch (cause) {
       if (request.signal.aborted) return;
@@ -71,12 +75,16 @@ export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
     }
   }
 
-  return <section className="order-video-upload" aria-label="Выдача видео">
-    <h3>Персональный видеоразбор</h3>
+  const issued=Boolean(order.videoFileReady||order.videoUrl);
+  return <section className="order-video-upload opd-card" aria-label="Выдача видео">
+    <header className="opd-card-heading"><span className="opd-icon"><Video size={20}/></span>
+      <div><h2>Персональный видеоразбор</h2></div>
+      <span className={'opd-state'+(issued?' opd-state-done':'')}>{issued?'Выдан':'Ожидает видео'}</span>
+    </header>
     {(order.videoFileReady||order.videoUrl)&&<OrderVideo order={order}/>}
     <form onSubmit={e=>{e.preventDefault();void upload();}}>
       <label>Файл видео · MP4 или WebM, до 128 МБ
-        <input type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={busy} onChange={e=>{
+        <input ref={picker} type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={busy} onChange={e=>{
           setError(null);setFile(e.currentTarget.files?.[0]??null);
         }}/>
       </label>

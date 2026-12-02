@@ -1,6 +1,6 @@
 import { env } from '../runtime';
 import type { Contract } from './domain';
-import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder } from './packages';
+import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder, type ServiceOrderSummary } from './packages';
 import { HttpError } from './server';
 import { adminRoles } from './admin-access';
 import { salesConfiguration } from './admin-settings';
@@ -69,14 +69,19 @@ export async function latestServiceOrder(documentId: string, owner: string) {
 }
 
 export async function latestServiceOrderSummaries(documentIds: string[], owner: string) {
-  const orders = new Map<string, Pick<ServiceOrder, 'paid' | 'complete'> & { snapshot: Pick<OrderSnapshot, 'name' | 'amount'> }>();
+  const orders = new Map<string, ServiceOrderSummary>();
   if (!documentIds.length) return orders;
   const rows = env.DB.prepare(`SELECT p.document_id,${fulfillmentColumns} FROM json_each(?) ids JOIN payment_orders p
     ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
                 ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1)`).bind(JSON.stringify(documentIds), owner).all();
   for (const row of rows.results as (Fulfillment & { document_id: string })[]) {
     const { paid, complete, snapshot } = fulfillment(row);
-    orders.set(row.document_id, { paid, complete, snapshot: { name: snapshot.name, amount: snapshot.amount } });
+    orders.set(row.document_id, {
+      paid, complete, snapshot:{name:snapshot.name,amount:snapshot.amount},
+      videoReady:paid && snapshot.video && Boolean(row.has_video),
+      signatureReady:paid && snapshot.signature && Boolean(row.has_signature),
+      consultationStatus:paid && snapshot.consultationMinutes>0 ? row.consultation_status : null,
+    });
   }
   return orders;
 }
