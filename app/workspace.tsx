@@ -103,6 +103,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    if(next.billing?.state==='paid'&&!next.billing.locked){
      clearPending(next.id);sync(next);setPaymentNotice('Оплата подтверждена. Договор открыт.');void load().catch(()=>{});return;
    }
+   if(doc?.billing?.activePayment&&!next.billing?.activePayment)setPaymentNotice('');
    if(next.billing) setDoc(current=>current?.id===next.id?{...current,billing:next.billing,selectedPackage:next.selectedPackage,order:next.order}:current);
  });
  useEffect(()=>{
@@ -124,8 +125,10 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    finally{inFlight=false}
   }
   const timer=setInterval(refresh,4000);
+  function restoreCheckout(event:PageTransitionEvent){if(event.persisted)void refresh()}
+  window.addEventListener('pageshow',restoreCheckout);
   window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
-  return()=>{stopped=true;clearInterval(timer);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)};
+  return()=>{stopped=true;clearInterval(timer);window.removeEventListener('pageshow',restoreCheckout);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)};
  },[pollingId]);
  function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example')history.replaceState(null,'',`/?document=${next.id}`)}
  async function run(label:string,fn:()=>Promise<void>){if(requestActive.current)return;requestActive.current=true;setBusy(label);setError(null);try{await fn();setAuthRequired(false)}catch(e){setAuthRequired(e instanceof ApiError&&e.status===401);setError(asClientError(e,'ui'))}finally{requestActive.current=false;setBusy('')}}
@@ -159,9 +162,26 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  })}
  const currentSections=previewVersion?doc?.versions.find(v=>v.number===previewVersion)?.sections:doc?.sections;
  const docDirty=!saved||edit||previewVersion!==null;
- async function checkPayment(id=doc?.id){if(!id||id==='example')return;paymentEpoch.current++;await run('Проверяем оплату',async()=>{const result=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});const resolved=applyPaymentCheck(result.document,result.status);sync(result.document);setPaymentNotice(!resolved?'':result.document.billing?.state==='paid'?'Оплата подтверждена. Договор открыт.':result.status==='REFUNDED'?'Оплата возвращена.':result.status==='NOT_STARTED'?'Оплата ещё не начата.':['REJECTED','CANCELED','DEADLINE_EXPIRED','AUTH_FAIL','INIT_FAILED','REVERSED'].includes(result.status)?'Оплата не завершена. Можно повторить попытку.':'Ожидаем подтверждение банка. Договор откроется автоматически после оплаты.');await load()})}
+ async function checkPayment(id=doc?.id){
+  if(!id||id==='example')return;
+  paymentEpoch.current++;
+  await run('Проверяем оплату',async()=>{
+   const {document:next,status}=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});
+   const resolved=applyPaymentCheck(next,status);
+   sync(next);
+   if(next.billing?.state==='paid')setPaymentNotice('Оплата подтверждена. Договор открыт.');
+   else if(!resolved)setPaymentNotice('');
+   else if(status==='REFUNDED')setPaymentNotice('Оплата возвращена.');
+   else if(status==='NOT_STARTED')setPaymentNotice('Оплата ещё не начата.');
+   else if(['REJECTED','CANCELED','DEADLINE_EXPIRED','INIT_FAILED','REVERSED'].includes(status))setPaymentNotice('Прежний платёж закрыт. Можно оплатить выбранный пакет.');
+   else setPaymentNotice('Банк ещё не подтвердил оплату.');
+   await load();
+  });
+ }
  async function pay(receiptEmail:string,packageId:PackageId,existingOrderId?:string){
   if(!doc||requestActive.current||doc.billing?.checkRequired||pendingId===doc.id)return;
+  const activePayment=doc.billing?.activePayment;
+  if(activePayment&&activePayment.packageId!==packageId)return;
   const id=doc.id;paymentEpoch.current++;markPending(id,Date.now());
   await run('Открываем страницу Т-Банка',async()=>{
    let result:{document:Contract;paymentUrl:string|null};
@@ -172,16 +192,27 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    }
    clearPending(id);sync(result.document);
    if(result.paymentUrl)window.location.assign(result.paymentUrl);
-   else setPaymentNotice('Оплата подтверждена. Договор открыт.');
+   else if(result.document.billing?.state==='paid')setPaymentNotice('Оплата подтверждена. Договор открыт.');
   });
  }
  async function selectPackage(packageId:PackageId) {
-  if (!doc || requestActive.current || doc.billing?.checkRequired || pendingId===doc.id) return false;
+  if (!doc || requestActive.current) return false;
   let selected=false;
   paymentEpoch.current++;
   await run('Сохраняем пакет',async()=>{
    try { sync(await api('/api/payments/package','save','POST',{documentId:doc.id,packageId,acknowledge:true,offerKey:state?.packages?.[packageId].offerKey})); }
-   catch (cause) { if(cause instanceof ApiError && cause.status===409) await load(); throw cause; }
+   catch (cause) {
+    if(cause instanceof ApiError && cause.status===409){
+     const [current]=await Promise.all([api(`/api/documents/${doc.id}`,'open'),load()]);
+     sync(current);
+     if(current.billing?.state==='paid'){
+      setPaymentNotice('Оплата подтверждена. Договор открыт.');
+      return;
+     }
+    }
+    throw cause;
+   }
+   setPaymentNotice('');
    selected=true;
   });
   return selected;

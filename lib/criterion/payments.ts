@@ -29,9 +29,15 @@ export async function presentPaymentDocument(row:DocumentRow, owner:string) {
   if (row.owner !== owner) throw new HttpError(404,'Документ не найден.');
   const document = await attachOrder(presentContract(row),owner);
   if (!document.billing?.locked) return document;
-  const pending = database().prepare(`SELECT id FROM payment_orders WHERE active_document=? AND owner=?
-    AND payment_url IS NULL AND status NOT IN ('INIT_FAILED','CANCELED','DEADLINE_EXPIRED','REJECTED','REVERSED','REFUNDED')`).bind(row.id,owner).first();
-  if (pending) document.billing.checkRequired = true;
+  const active = database().prepare(`SELECT json_extract(package_snapshot,'$.id') AS packageId,
+    json_extract(package_snapshot,'$.name') AS name,payment_url AS url
+    FROM payment_orders WHERE active_document=? AND owner=? AND status_rank<20`)
+    .bind(row.id,owner).first<{packageId:PackageId;name:string;url:string|null}>();
+  if (active) {
+    const url = paymentUrl(active.url);
+    document.billing.activePayment = {packageId:active.packageId,name:active.name,url};
+    if (!url) document.billing.checkRequired = true;
+  }
   return document;
 }
 
@@ -96,8 +102,9 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         let granted = false;
         if (status === 'CONFIRMED' || status === 'PARTIAL_REFUNDED') {
           grantPhase = true;
-          granted = db.prepare("UPDATE documents SET billing_state='paid' WHERE id=? AND owner=? AND billing_state='unpaid'")
-            .bind(current.document_id,current.owner).run('payment.grant_access').meta.changes === 1;
+          // A customer can change their preferred package while an earlier link is still payable.
+          granted = db.prepare("UPDATE documents SET billing_state='paid',selected_package=? WHERE id=? AND owner=? AND billing_state='unpaid'")
+            .bind(current.package_id,current.document_id,current.owner).run('payment.grant_access').meta.changes === 1;
           const doc = db.prepare('SELECT billing_state,owner FROM documents WHERE id=?').bind(current.document_id).first();
           if (doc) {
             if (doc.owner!==current.owner || !hasAccess(String(doc.billing_state))) throw new Error('Access update incomplete');
@@ -254,6 +261,7 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   if(existing){
     return withPaymentOrder(existing.id,async()=>{
       diagnostic('payment.checkout_started');
+      if(existing.package_id!==packageId)throw new PaymentError(409,'Дождитесь закрытия предыдущей оплаты и проверьте её статус.');
       await checkOrder(existing,deadline);
       const order=(await orderById(existing.id))!;
       const current=await ownedDocument(documentId,owner);
@@ -261,7 +269,7 @@ export async function checkout(documentId:string,owner:string,email:string,packa
       // A request that started by recovering an earlier checkout only resolves that order.
       // An explicit later checkout may start a fresh payment after confirmed closure.
       if(!order.active_document)throw new PaymentError(409,'Предыдущий платёж закрыт. Вы можете начать новую оплату.');
-      if(order.package_id!==packageId)throw new PaymentError(409,'Предыдущий платёж относится к другому пакету. Проверьте оплату.');
+      if(current.selectedPackage!==packageId)throw new PaymentError(409,'Выбор пакета изменился. Проверьте заказ ещё раз.');
       if(order.status==='REFUNDED')throw new PaymentError(409,'Оплата возвращена. Обратитесь в поддержку.');
       if (existingOrderId!==order.id) {
         const saved=database().prepare('SELECT package_snapshot FROM payment_orders WHERE id=?').bind(order.id).first<{package_snapshot:string}>();
@@ -337,6 +345,7 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
   diagnostic('payment.init_succeeded',{durationMs:Math.round(performance.now()-started)});
   const current=await ownedDocument(documentId,owner);
   if (hasAccess(current.billingState)) return {document:await presentPaymentDocument(current,owner),paymentUrl:null};
+  if (current.selectedPackage!==packageId) throw new PaymentError(409,'Выбор пакета изменился. Проверьте заказ ещё раз.');
   if (!linked) throw checkRequired(409);
   return {document:await presentPaymentDocument(current,owner),paymentUrl:paymentUrl(result.PaymentURL)};
 }
@@ -356,24 +365,14 @@ export async function selectPackage(documentId:string,owner:string,packageId:Pac
   const row=await ownedDocument(documentId,owner);
   if(row.billingState!=='unpaid'||!JSON.parse(row.body).sections?.length)
     throw new PaymentError(409,'Пакет выбирается после подготовки черновика и до оплаты.');
-  const firstOffer=quotedPackage(packageId,offerKey);
-  if (firstOffer instanceof HttpError) throw firstOffer;
   const db=database();
-  const order=db.prepare(`SELECT ${orderColumns} FROM payment_orders WHERE active_document=? AND owner=?`)
-    .bind(documentId,owner).first<Order>();
-  if(order && order.package_id!==packageId) {
-    await withPaymentOrder(order.id,()=>checkOrder(order,performance.now()+SITE_MS));
-    if((await orderById(order.id))?.active_document)
-      throw new PaymentError(409,'Предыдущая ссылка на оплату ещё действует. Отмените оплату на странице банка и нажмите «Проверить оплату», затем выберите другой пакет.');
-  }
-  // An Init or a confirmation can arrive while a different package is being selected.
+  // Selecting a package only records the preference. Checkout owns the single active payment.
   const changed=db.writeTransaction(() => {
     const offer=quotedPackage(packageId,offerKey);
     if (offer instanceof HttpError) return offer;
     return db.prepare(`UPDATE documents SET selected_package=? WHERE id=? AND owner=? AND billing_state='unpaid'
-    AND (lock_until IS NULL OR lock_until<?) AND NOT EXISTS (
-      SELECT 1 FROM payment_orders WHERE active_document=? AND json_extract(package_snapshot,'$.id')<>?)`)
-    .bind(packageId,documentId,owner,Date.now(),documentId,packageId).run();
+    AND (lock_until IS NULL OR lock_until<?)`)
+    .bind(packageId,documentId,owner,Date.now()).run();
   });
   if (changed instanceof HttpError) throw changed;
   if(changed.meta.changes!==1)throw new PaymentError(409,'Заказ уже изменился. Проверьте оплату и откройте документ заново.');
