@@ -3,5 +3,11 @@ const config: NextConfig = {
   output: 'standalone',
   poweredByHeader: false,
   experimental: { cpus: 2 },
+  async headers() {
+    return [{source:'/admin/:path*',headers:[
+      {key:'Content-Security-Policy',value:"frame-ancestors 'none'"},
+      {key:'X-Frame-Options',value:'DENY'},
+    ]}];
+  },
 };
 export default config;

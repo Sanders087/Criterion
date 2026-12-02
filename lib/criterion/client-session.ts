@@ -3,8 +3,9 @@ import { mailErrorCodes } from '../diagnostic-mail.mjs';
 import { databaseErrorCodes } from '../diagnostic-storage.mjs';
 import { paymentErrorCodes } from '../diagnostic-payment.mjs';
 
-/** Only a known workspace document may be a sign-in return destination. */
+/** Allow only a local document or the staff landing page as a sign-in return destination. */
 export function workspaceReturnPath(value:string|null){
+  if(value==='/admin')return '/admin';
   if(!value?.startsWith('/')||value.startsWith('//')||/[\\\u0000-\u0020]/.test(value))return '/';
   try{
     const url=new URL(value,'https://criterion.invalid');

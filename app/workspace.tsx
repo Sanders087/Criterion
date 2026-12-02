@@ -15,7 +15,7 @@ type Summary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|
  billingState: string;
  order?: Pick<ServiceOrder,'paid'|'complete'> & {snapshot: Pick<ServiceOrder['snapshot'],'name'|'amount'>};
 };
-type State={user:{name:string;email:string}|null;ai:boolean;documents:Summary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean};
+type State={user:{name:string;email:string}|null;ai:boolean;documents:Summary[];materials:Materials;paymentsReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
 const stages={interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия'};
 const kindIcon:Record<string,typeof FileText>={services:BriefcaseBusiness,sale:Package,lease:KeyRound,work:Hammer,nda:Shield,other:FileText};
 function Mark({small=false}:{small?:boolean}){return <svg className={small?'mark small':'mark'} viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M28 10a14 14 0 1 0 0 20M11 16h20M11 24h20" stroke="currentColor" strokeWidth="2.3"/></svg>}
@@ -137,14 +137,14 @@ export default function Workspace(){
  const currentSections=previewVersion?doc?.versions.find(v=>v.number===previewVersion)?.sections:doc?.sections;
  const docDirty=!saved||edit||previewVersion!==null;
  async function checkPayment(id=doc?.id){if(!id||id==='example')return;paymentEpoch.current++;await run('Проверяем оплату',async()=>{const result=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});const resolved=applyPaymentCheck(result.document,result.status);sync(result.document);setPaymentNotice(!resolved?'':result.document.billing?.state==='paid'?'Оплата подтверждена. Договор открыт.':result.status==='REFUNDED'?'Оплата возвращена.':result.status==='NOT_STARTED'?'Оплата ещё не начата.':['REJECTED','CANCELED','DEADLINE_EXPIRED','AUTH_FAIL','INIT_FAILED','REVERSED'].includes(result.status)?'Оплата не завершена. Можно повторить попытку.':'Ожидаем подтверждение банка. Договор откроется автоматически после оплаты.');await load()})}
- async function pay(receiptEmail:string,packageId:PackageId){
+ async function pay(receiptEmail:string,packageId:PackageId,existingOrderId?:string){
   if(!doc||requestActive.current||doc.billing?.checkRequired||pendingId===doc.id)return;
   const id=doc.id;paymentEpoch.current++;markPending(id,Date.now());
   await run('Открываем страницу Т-Банка',async()=>{
    let result:{document:Contract;paymentUrl:string|null};
-   try { result=await api('/api/payments/checkout','checkout','POST',{documentId:id,receiptEmail,packageId}); }
+   try { result=await api('/api/payments/checkout','checkout','POST',{documentId:id,receiptEmail,packageId,existingOrderId,offerKey:state?.packages?.[packageId].offerKey}); }
    catch(cause) {
-    if(cause instanceof ApiError && cause.status>=400 && cause.status<500 && cause.code!=='PAYMENT_CHECK_REQUIRED') clearPending(id);
+    if(cause instanceof ApiError && cause.status>=400 && cause.status<500 && cause.code!=='PAYMENT_CHECK_REQUIRED') { clearPending(id); if(cause.status===409){await load();sync(await api(`/api/documents/${id}`,'open'));} }
     throw cause;
    }
    clearPending(id);sync(result.document);
@@ -157,7 +157,8 @@ export default function Workspace(){
   let selected=false;
   paymentEpoch.current++;
   await run('Сохраняем пакет',async()=>{
-   sync(await api('/api/payments/package','save','POST',{documentId:doc.id,packageId,acknowledge:true}));
+   try { sync(await api('/api/payments/package','save','POST',{documentId:doc.id,packageId,acknowledge:true,offerKey:state?.packages?.[packageId].offerKey})); }
+   catch (cause) { if(cause instanceof ApiError && cause.status===409) await load(); throw cause; }
    selected=true;
   });
   return selected;
@@ -184,7 +185,7 @@ export default function Workspace(){
   <button className="brand" onClick={()=>navigate('home')}><Mark/><span>criterion<span className="brand-dot">.</span></span></button>
   <div className="workspace-label"><span>ЛИЧНОЕ ПРОСТРАНСТВО</span><span className="tiny-pill">v1.15</span></div>
   <button className="button primary newdoc" onClick={()=>{setNewKind('services');setNewMode(state?.ai?'ai':'form')}}><Plus size={18}/>Новый договор</button>
-  <nav>{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы Андрею</button>}
+  <nav>{state?.staffPanel&&<a href="/admin" className="button secondary" target="_blank" rel="noopener noreferrer"><ShieldCheck size={18}/>Панель управления</a>}{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы Андрею</button>}
    <button className={view==='home'?'selected':''} onClick={()=>navigate('home')}><FolderOpen size={18}/>Мои документы<span className="nav-count">{state?.documents.length||0}</span></button>
    <button className={view==='settings'?'selected':''} onClick={()=>navigate('settings')}><Settings2 size={18}/>Аккаунт</button>
   </nav>

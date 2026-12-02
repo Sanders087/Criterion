@@ -33,7 +33,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  if(['generate','message','save'].includes(data.action)&&!['interview','ready'].includes(doc.stage))throw new HttpError(409,'Этот этап уже завершён. Редактируйте готовый черновик.');
  if(data.facts){const keys=new Set(fields(doc.kind).map(f=>f.key));if(Object.keys(data.facts).some(k=>!keys.has(k)))throw new HttpError(400,'Неизвестное поле анкеты.');doc.facts={...doc.facts,...data.facts}}
  if(data.context!==undefined)doc.context=data.context;if(data.title)doc.title=data.title;
- const at=new Date().toISOString();const materials=doc.materialsSnapshot||await getMaterials(owner);
+ const at=new Date().toISOString();const materials=doc.materialsSnapshot||await getMaterials(owner,doc.kind,doc.templateVersion);
  if(data.action==='message'){
   if(doc.mode!=='ai'||!data.text)throw new HttpError(400,'Сообщения доступны в режиме ИИ-интервью.');
   if(doc.messages.length>=80)throw new HttpError(400,'Интервью достигло лимита. Перейдите к черновику.');

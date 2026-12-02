@@ -3,7 +3,7 @@ import { env } from '../runtime';
 import { digest } from './auth';
 import { HttpError } from './app-error';
 
-type Scope = 'auth_address'|'auth_recipient'|'mail_address'|'mail_recipient'|'mail_token';
+type Scope = 'admin_quality'|'auth_address'|'auth_recipient'|'mail_address'|'mail_recipient'|'mail_token';
 export async function checkLimit(keyMaterial: string, limitType: Scope, limit: number, windowMs: number,
   now: number, addressKnown: boolean, mailType?: 'verify'|'reset') {
   const row = await env.DB!.prepare(`INSERT INTO auth_limits (key,count,expires_at) VALUES (?,1,?)

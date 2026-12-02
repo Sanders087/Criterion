@@ -1,4 +1,5 @@
-import { sqliteTable, text, integer, index, uniqueIndex, blob } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey } from 'drizzle-orm/sqlite-core';
 export const documents = sqliteTable('documents', {
   id: text('id').primaryKey(), owner: text('owner').notNull(), title: text('title').notNull(), kind: text('kind').notNull(), stage: text('stage').notNull(), body: text('body').notNull(), revision: integer('revision').notNull().default(0), lockToken: text('lock_token'), lockUntil: integer('lock_until'), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
   selectedPackage: text('selected_package'),
@@ -22,7 +23,9 @@ export const paymentOrders = sqliteTable('payment_orders', {
   reconcileAttempts: integer('reconcile_attempts').notNull().default(0), reconcileNextAt: integer('reconcile_next_at').notNull().default(0),
   reconcileLeaseUntil: integer('reconcile_lease_until').notNull().default(0), notificationFailedAt: integer('notification_failed_at').notNull().default(0),
 }, t => [uniqueIndex('payment_orders_active_document').on(t.activeDocument), uniqueIndex('payment_orders_payment_id').on(t.paymentId), index('payment_orders_document').on(t.documentId),
-  index('payment_orders_reconcile_due').on(t.reconcileNextAt,t.updatedAt)]);
+  index('payment_orders_reconcile_due').on(t.reconcileNextAt,t.updatedAt),
+  index('payment_orders_fulfillment').on(t.createdAt,t.id)
+    .where(sql`status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(package_snapshot,'$.signature')=1`)]);
 export const paymentReconciliationClock = sqliteTable('payment_reconciliation_clock', {
   id: integer('id').primaryKey(), token: text('token').notNull(), availableAt: integer('available_at').notNull(),
 });
@@ -40,4 +43,27 @@ export const mailAttempts = sqliteTable('mail_attempts', {
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, table => [index('mail_attempts_created_at').on(table.createdAt)]);
-export const orderServiceEvents = sqliteTable('order_service_events', {id:text('id').primaryKey(),orderId:text('order_id').notNull(),actor:text('actor').notNull(),action:text('action').notNull(),createdAt:integer('created_at').notNull()},t=>[index('order_service_events_order').on(t.orderId)]);
+export const orderServiceEvents = sqliteTable('order_service_events', {id:text('id').primaryKey(),orderId:text('order_id').notNull(),actor:text('actor').notNull(),action:text('action').notNull(),createdAt:integer('created_at').notNull()},t=>[index('order_service_events_order_time').on(t.orderId,t.createdAt)]);
+
+export const staffRoles = sqliteTable('staff_roles', {
+  accountId:text('account_id').notNull().references(() => accounts.id, {onDelete:'cascade'}),
+  role:text('role',{enum:['support','operator']}).notNull(),
+}, t => [primaryKey({columns:[t.accountId,t.role]})]);
+
+export const adminEvents = sqliteTable('admin_events', {
+  id:text('id').primaryKey(), actor:text('actor').notNull(), action:text('action').notNull(),
+  target:text('target').notNull(), createdAt:integer('created_at').notNull(),
+}, t => [index('admin_events_time').on(t.createdAt,t.id)]);
+
+export const packageSettings = sqliteTable('package_settings', {
+  id:integer('id').primaryKey(), version:integer('version').notNull(),
+  videoEnabled:integer('video_enabled',{mode:'boolean'}).notNull(),
+  consultationEnabled:integer('consultation_enabled',{mode:'boolean'}).notNull(),
+  signatureTerms:text('signature_terms').notNull(), videoTerms:text('video_terms').notNull(),
+  consultationTerms:text('consultation_terms').notNull(),
+});
+
+export const adminTemplateVersions = sqliteTable('admin_template_versions', {
+  id:text('id').primaryKey(), kind:text('kind').notNull(), version:integer('version').notNull(),
+  template:text('template').notNull(), actor:text('actor').notNull(), createdAt:integer('created_at').notNull(),
+}, t => [uniqueIndex('admin_template_kind_version').on(t.kind,t.version)]);

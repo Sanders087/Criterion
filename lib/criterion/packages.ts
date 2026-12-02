@@ -16,7 +16,7 @@ export const PACKAGE_INTRO='Критерион создаёт договоры �
 export const packageById=(id:unknown)=>PACKAGES.find(p=>p.id===id);
 export const rubles=(amount:number)=>new Intl.NumberFormat('ru-RU').format(amount/100)+' ₽';
 export function packageContents(p:Pick<PackageDefinition,'signature'|'video'|'consultationMinutes'>){return ['Договор под вашу ситуацию',...(p.signature?['Подпись Андрея Витько']:[]),...(p.video?['Персональный видеоразбор']:[]),...(p.consultationMinutes?[`Индивидуальная консультация, ${p.consultationMinutes} минут`]:[])];}
-export type PackageTerms={available:boolean;terms:string[]};
+export type PackageTerms={available:boolean;terms:string[];offerKey?:string};
 export type PackageAvailability=Record<PackageId,PackageTerms>;
 export type OrderSnapshot={id:PackageId;name:string;amount:number;signature:boolean;video:boolean;consultationMinutes:number;contents:string[];terms:string[]};
 export type ServiceOrder={id:string;documentId:string;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};

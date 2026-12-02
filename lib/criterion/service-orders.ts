@@ -2,30 +2,20 @@ import { env } from '../runtime';
 import type { Contract } from './domain';
 import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder } from './packages';
 import { HttpError } from './server';
+import { adminRoles } from './admin-access';
+import { salesConfiguration } from './admin-settings';
 
-function orderOperators() {
-  return (env.CRITERION_ORDER_OPERATORS || '').split(',').map(id => id.trim()).filter(Boolean);
-}
-export function isOrderOperator(accountId: string) { return orderOperators().includes(accountId); }
+export function isOrderOperator(accountId: string) { return adminRoles(accountId).operator; }
+export function packageAvailability(): PackageAvailability { return salesConfiguration().availability; }
 
-export function packageAvailability(): PackageAvailability {
-  const signature = env.CRITERION_SIGNATURE_TERMS?.trim();
-  const video = env.CRITERION_VIDEO_TERMS?.trim();
-  const consultation = env.CRITERION_CONSULTATION_TERMS?.trim();
-  const enabled = env.CRITERION_SERVICES_ENABLED === 'true' && orderOperators().length > 0;
-  const base = 'Договор доступен в личном кабинете после подтверждения оплаты банком.';
-  return {
-    contract: { available: true, terms: [base] },
-    video: { available: Boolean(enabled && signature && video), terms: [base, ...(signature ? [signature] : []), ...(video ? [video] : [])] },
-    consultation: { available: Boolean(enabled && signature && consultation), terms: [base, ...(signature ? [signature] : []), ...(consultation ? [consultation] : [])] },
-  };
-}
-
-export function snapshotPackage(id: PackageId): OrderSnapshot {
+export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot | HttpError {
   const p = packageById(id);
-  if (!p) throw new HttpError(400, 'Выберите пакет.');
+  if (!p) return new HttpError(400, 'Выберите пакет.');
   const availability = packageAvailability()[id];
-  if (!availability.available) throw new HttpError(409, 'Пакет пока недоступен. Выберите «Договор».');
+  if (!availability.available) return new HttpError(409, 'Пакет пока недоступен. Выберите «Договор».');
+  if ((offerKey || id !== 'contract') && availability.offerKey !== offerKey) {
+    return new HttpError(409, 'Условия пакета изменились. Обновите страницу, проверьте условия и подтвердите выбор ещё раз.');
+  }
   return { id: p.id, name: p.name, amount: p.amount, signature: p.signature, video: p.video, consultationMinutes: p.consultationMinutes,
     contents: packageContents(p), terms: availability.terms };
 }

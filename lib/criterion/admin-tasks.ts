@@ -1,0 +1,68 @@
+import { env } from '../runtime';
+import { HttpError } from './server';
+import { getServiceOrder, presentOrder } from './service-orders';
+import type { ServiceOrder } from './packages';
+
+export type TaskStep = 'signature' | 'video' | 'offer' | 'reschedule' | 'waiting' | 'scheduled' | 'finish' | 'done' | 'refunded';
+export type TaskFilter = 'active' | 'all' | TaskStep;
+export const taskSteps = ['signature','video','offer','reschedule','waiting','scheduled','finish','done','refunded'] as const;
+const pageSize = 20;
+export type TaskSummary = {
+  id: string; title: string; email: string; packageName: string; step: TaskStep;
+  paidAt: number; appointment: string | null;
+};
+export type TaskPage = { items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
+export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
+export type TaskDetail = {
+  order: ServiceOrder; documentAvailable: boolean; history: TaskHistoryEvent[]; page: number; hasMore: boolean;
+};
+
+// Use only paid extended packages and their refunds. The same predicate is indexed by 0007.
+const eligible = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
+
+export function taskQueue(filter: TaskFilter, search: string, page: number): TaskPage {
+  const match = filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded')" : 'step=?';
+  const asOf = Date.now();
+  const params: (number|string)[] = [asOf/1000, asOf/1000];
+  const searchSql = search ? 'AND (instr(lower(p.id),lower(?))>0 OR instr(lower(a.email),lower(?))>0)' : '';
+  if (search) params.push(search, search);
+  if (match === 'step=?') params.push(filter);
+  const rows = env.DB.prepare(`WITH queue AS (
+    SELECT p.id, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,'') AS email,
+      json_extract(p.package_snapshot,'$.name') AS packageName, p.consultation_at AS appointment,
+      coalesce((SELECT pe.created_at FROM payment_events pe WHERE pe.order_id=p.id AND pe.status='CONFIRMED' ORDER BY pe.created_at LIMIT 1),p.created_at) AS paidAt,
+      CASE
+        WHEN p.status='REFUNDED' THEN 'refunded'
+        WHEN p.signature_file IS NULL THEN 'signature'
+        WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_url IS NULL THEN 'video'
+        WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 THEN CASE p.consultation_status
+          WHEN 'completed' THEN 'done'
+          WHEN 'offered' THEN CASE WHEN unixepoch(p.consultation_at,'subsec')<=? THEN 'reschedule' ELSE 'waiting' END
+          WHEN 'scheduled' THEN CASE WHEN unixepoch(p.consultation_at,'subsec')+60*json_extract(p.package_snapshot,'$.consultationMinutes')<=?
+            THEN 'finish' ELSE 'scheduled' END
+          ELSE 'offer' END
+        ELSE 'done' END AS step
+    FROM payment_orders p LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
+    LEFT JOIN accounts a ON a.id=p.owner WHERE ${eligible} ${searchSql}
+  ) SELECT * FROM queue WHERE ${match}
+    ORDER BY CASE WHEN step IN ('finish','reschedule') THEN 0
+      WHEN step IN ('signature','video','offer') THEN 1
+      WHEN step IN ('waiting','scheduled') THEN 2 ELSE 3 END, paidAt, id
+    LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();
+  const items = rows.results as TaskSummary[];
+  return { items: items.slice(0,pageSize), asOf, page, hasMore: items.length > pageSize };
+}
+
+export function taskDetail(id: string, actor: string, page: number): TaskDetail {
+  // An operator may also be a paying customer. The staff panel must never expose
+  // a contract-only order or an unpaid attempt, even if the operator owns it.
+  const scope = env.DB.prepare(`SELECT d.id IS NOT NULL AS hasDocument FROM payment_orders p
+    LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner WHERE p.id=? AND ${eligible}`).bind(id).first<{hasDocument:number}>();
+  if (!scope) throw new HttpError(404,'Задача не найдена.');
+  const order = presentOrder(getServiceOrder(id,actor,true));
+  const result = env.DB.prepare(`SELECT e.id,e.action,coalesce(a.email,'Удалённый аккаунт') AS actorName,e.created_at AS at
+    FROM order_service_events e LEFT JOIN accounts a ON a.id=e.actor WHERE e.order_id=?
+    ORDER BY e.created_at DESC,e.rowid DESC LIMIT ? OFFSET ?`).bind(id,pageSize+1,(page-1)*pageSize).all();
+  const history = result.results as TaskHistoryEvent[];
+  return { order, documentAvailable: Boolean(scope.hasDocument), history: history.slice(0,pageSize), page, hasMore: history.length > pageSize };
+}

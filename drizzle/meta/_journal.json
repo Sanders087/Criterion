@@ -50,6 +50,13 @@
       "when": 1795796511273,
       "tag": "0006_service_packages",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796227665837,
+      "tag": "0007_administration",
+      "breakpoints": true
     }
   ]
 }

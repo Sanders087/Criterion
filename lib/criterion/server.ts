@@ -4,7 +4,8 @@ import { getAccount } from './auth';
 import { getDb } from '../../db';
 import { materials } from '../../db/schema';
 import { eq } from 'drizzle-orm';
-import { EMPTY_MATERIALS, type Contract, type Materials } from './domain';
+import { EMPTY_MATERIALS, type Contract, type Kind, type Materials } from './domain';
+import { templateAt } from './published-templates';
 import { CRITERION_TEMPLATE } from './templates';
 import { LAWYER_PROMPT } from './legal-defaults';
 import type { AIEnv } from './ai';
@@ -25,7 +26,7 @@ export async function readBody(request:Request){
  const text=await request.text();if(text.length>350000)throw new HttpError(413,'Слишком большой запрос.');
  return parseBodyJson(text);
 }
-export async function getMaterials(owner:string):Promise<Materials>{const [row]=await getDb().select().from(materials).where(eq(materials.owner,owner));const saved=row?JSON.parse(row.body):{...EMPTY_MATERIALS,template:JSON.stringify(CRITERION_TEMPLATE,null,2)};return {...saved,prompt:saved.prompt?.trim()||LAWYER_PROMPT,...(row?{updatedAt:row.updatedAt}:{})}}
+export async function getMaterials(owner:string,kind?:Kind,version?:number):Promise<Materials>{const [row]=await getDb().select().from(materials).where(eq(materials.owner,owner));const saved=row?JSON.parse(row.body):{...EMPTY_MATERIALS,template:JSON.stringify(kind && version ? templateAt(kind,version) : CRITERION_TEMPLATE,null,2)};return {...saved,prompt:saved.prompt?.trim()||LAWYER_PROMPT,...(row?{updatedAt:row.updatedAt}:{})}}
 export function unpack(row:{body:string;revision:number}):Contract{return {...JSON.parse(row.body),revision:row.revision}}
 
 export function parseBodyJson(text: string): unknown {

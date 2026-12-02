@@ -1,4 +1,5 @@
-import {packageAvailability,isOrderOperator,latestServiceOrderSummaries} from '../../../lib/criterion/service-orders';
+import {adminRoles} from '../../../lib/criterion/admin-access';
+import {packageAvailability,latestServiceOrderSummaries} from '../../../lib/criterion/service-orders';
 import { desc, eq } from 'drizzle-orm';
 import { getDb } from '../../../db';
 import { documents } from '../../../db/schema';
@@ -11,7 +12,8 @@ export const GET = apiRoute('/api/workspace', async () => {
  if(!user)return json({user:null,ai,packages:packageAvailability(),documents:[],materials:{prompt:'',template:'',sources:''}});
  const docs=await getDb().select({id:documents.id,title:documents.title,kind:documents.kind,stage:documents.stage,billingState:documents.billingState,selectedPackage:documents.selectedPackage,updatedAt:documents.updatedAt,revision:documents.revision}).from(documents).where(eq(documents.owner,user.userId)).orderBy(desc(documents.updatedAt)).limit(200);
  const orders=await latestServiceOrderSummaries(docs.map(doc=>doc.id), user.userId);
- return json({user:{name:user.displayName,email:user.email},ai,packages:packageAvailability(),orderOperator:isOrderOperator(user.userId),documents:docs.map(doc=>({...doc,order:orders.get(doc.id)})),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),paymentTestMode});
+ const roles=adminRoles(user.userId);
+ return json({user:{name:user.displayName,email:user.email},ai,packages:packageAvailability(),orderOperator:roles.operator,staffPanel:roles.operator||roles.support||roles.admin,documents:docs.map(doc=>({...doc,order:orders.get(doc.id)})),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),paymentTestMode});
 });
 
 export const { POST, PUT, PATCH, DELETE, OPTIONS } = apiDefaults('/api/workspace', ['GET']);

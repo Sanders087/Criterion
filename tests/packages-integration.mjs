@@ -23,8 +23,9 @@ async function req(path,method='GET',body,status=200,user='client'){
  const r=await app.dispatchFetch('https://criterion.test'+path,{method,headers:{...headers(user),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));checks++;return data;
 }
 function seed(){const doc=demoContract();doc.id=randomUUID();doc.revision=0;doc.stage='review';delete doc.billing;db.prepare("INSERT INTO documents(id,owner,title,kind,stage,body,revision,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,0,?,?,'unpaid')").bind(doc.id,'client',doc.title,doc.kind,doc.stage,JSON.stringify(doc),doc.createdAt,doc.updatedAt).run();return doc;}
-async function choose(doc,id,status=200,user='client'){return req('/api/payments/package','POST',{documentId:doc.id,packageId:id,acknowledge:true},status,user);}
-async function checkout(doc,id,status=200){return req('/api/payments/checkout','POST',{documentId:doc.id,packageId:id},status);}
+async function quote(id){return (await req('/api/workspace')).packages[id].offerKey;}
+async function choose(doc,id,status=200,user='client'){return req('/api/payments/package','POST',{documentId:doc.id,packageId:id,acknowledge:true,offerKey:await quote(id)},status,user);}
+async function checkout(doc,id,status=200){return req('/api/payments/checkout','POST',{documentId:doc.id,packageId:id,offerKey:await quote(id)},status);}
 async function notify(p,changes={},status=200){const data={...p,...changes};delete data.PaymentURL;data.Token=token(data);const r=await app.dispatchFetch('https://criterion.test/api/payments/tbank/notification',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});assert.equal(r.status,status,await r.text());checks++;}
 async function signature(order,user='operator',status=200,body='%PDF-1.7\nfixture signed document'){const r=await app.dispatchFetch(`https://criterion.test/api/service-orders/${order.id}/signature`,{method:'PUT',headers:{...headers(user),'Content-Type':'application/pdf','X-Order-Version':String(order.version)},body});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));checks++;return data;}
 try{
