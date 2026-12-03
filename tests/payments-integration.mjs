@@ -16,7 +16,7 @@ for(const method of ['Init','GetState','CheckOrder','Cancel'])fetchMock.get('htt
     receiptEmails.push(data.Receipt.Email);initCount++;assert.equal(data.Amount,19900);assert.equal(data.PayType,'O');assert.equal(data.Receipt.Items[0].Amount,19900);assert.equal(data.DATA.OperationInitiatorType,'0');assert.equal(data.NotificationURL,'https://criterion.test/api/payments/tbank/notification');
     if(failInit)return JSON.stringify({Success:false,ErrorCode:failInit});
     if(unreceivedInit)return 'invalid-json';
-    const payment={TerminalKey:terminal,Success:true,ErrorCode:'0',Amount:19900,OrderId:data.OrderId,PaymentId:String(1000+initCount),Status:'NEW',PaymentURL:'https://securepay.tinkoff.ru/new/'+data.OrderId};bankPayments.set(payment.PaymentId,payment);
+    const payment={TerminalKey:terminal,Success:true,ErrorCode:'0',Amount:19900,OrderId:data.OrderId,PaymentId:String(1000+initCount),Status:'NEW',PaymentURL:'https://pay.linksecurepayment.com/'+data.OrderId};bankPayments.set(payment.PaymentId,payment);
     if(malformedDenial)return JSON.stringify({Success:false,ErrorCode:''});
     if (lostInit==='timeout') throw new DOMException('Fixture bank accepted the order before timeout','TimeoutError');
     return lostInit?'invalid-json':JSON.stringify(payment);
