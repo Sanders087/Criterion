@@ -71,7 +71,7 @@ function verifiedSnapshot(f) {
   return join(f.backups, backups[0], 'criterion.sqlite');
 }
 
-test('startup backs up Amvera 0005 before migrating to 0008 and preserves paid and unresolved orders', async t => {
+test('startup backs up Amvera 0005 and migrates paid and unresolved orders as real orders', async t => {
   const f = fixture(t, 5);
   const writer = seed(f.path, f.migrationsDir);
   try {
@@ -82,7 +82,9 @@ test('startup backs up Amvera 0005 before migrating to 0008 and preserves paid a
     assert.deepEqual(readState(verifiedSnapshot(f)), expected);
     assert.deepEqual(readState(f.path), expected);
     const migrated = writer.prepare('SELECT name FROM _criterion_migrations ORDER BY name DESC LIMIT 1').first();
-    assert.equal(migrated.name, '0008_order_videos.sql');
+    assert.equal(migrated.name, '0009_admin_test_orders.sql');
+    assert.equal(writer.prepare('SELECT count(*) AS n FROM payment_orders WHERE is_test=0').first().n,2);
+    assert.equal(writer.prepare('SELECT count(*) AS n FROM documents WHERE is_test=0').first().n,2);
     assert.equal(JSON.parse(writer.prepare("SELECT package_snapshot FROM payment_orders WHERE id='order-paid'").first().package_snapshot).amount, 19900);
     assert.equal(await backupBeforeMigration(f.path, resolve('drizzle')), null);
   } finally { writer.close(); }
@@ -97,17 +99,16 @@ test('0008 preserves roles, payments and video bytes in the pre-migration snapsh
     writer.prepare("INSERT INTO order_video_chunks(upload_id,chunk_index,bytes) VALUES('video',0,X'00010203FF')").run();
     writer.prepare("UPDATE payment_orders SET video_upload_id='video' WHERE id='order-paid'").run();
     const expected = readState(f.path, true);
-    writeFileSync(join(f.migrationsDir, '0009_fixture.sql'), 'CREATE TABLE fixture_next_version(id INTEGER PRIMARY KEY);');
-    const result = boot(f, f.migrationsDir);
+    const result = boot(f, resolve('drizzle'));
     assert.equal(result.status, 0, result.stderr);
     const snapshot = verifiedSnapshot(f);
     assert.deepEqual(readState(snapshot, true), expected);
     const restored = new DatabaseSync(snapshot, {readOnly: true});
-    try { assert.equal(restored.prepare("SELECT name FROM sqlite_schema WHERE name='fixture_next_version'").get(), undefined); }
+    try { assert.equal(restored.prepare("SELECT name FROM pragma_table_info('payment_orders') WHERE name='is_test'").get(), undefined); }
     finally { restored.close(); }
     assert.deepEqual(readState(f.path, true), expected);
-    assert.equal(writer.prepare("SELECT name FROM sqlite_schema WHERE name='fixture_next_version'").first().name, 'fixture_next_version');
-    const restart = boot(f, f.migrationsDir);
+    assert.equal(writer.prepare("SELECT is_test FROM payment_orders WHERE id='order-paid'").first().is_test, 0);
+    const restart = boot(f, resolve('drizzle'));
     assert.equal(restart.status, 0, restart.stderr);
     assert.doesNotMatch(restart.stdout, /pre-migration database backup verified/);
     assert.equal(verifiedSnapshot(f), snapshot);

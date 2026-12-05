@@ -1,6 +1,7 @@
 import { diagnostic } from '../lib/diagnostics.mjs';
 import { databaseFailure } from '../lib/diagnostic-storage.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -141,7 +142,21 @@ export function openDatabase(path, { migrate = true, busyTimeoutMs = 5000, migra
   };
 }
 const key = Symbol.for('criterion.sqlite.connection');
+/** @type {AsyncLocalStorage<ReturnType<typeof openDatabase>>} */
+const probeDatabase = new AsyncLocalStorage();
+
+// Each diagnostic request gets the same schema and domain functions as the site,
+// with its own lifetime and connection even when other requests are in flight.
+/** @template T @param {() => Promise<T>} work */
+export async function inTemporaryDatabase(work) {
+  const database = openDatabase(':memory:');
+  try { return await probeDatabase.run(database, work); }
+  finally { database.close(); }
+}
+
 export function getDatabase() {
+  const temporary = probeDatabase.getStore();
+  if (temporary) return temporary;
   const path = process.env.DATABASE_PATH || (process.env.NODE_ENV === 'production' ? '' : 'work/criterion.sqlite');
   if (!path) throw new Error('DATABASE_PATH must be set for the production server.');
   const filename = resolve(path);

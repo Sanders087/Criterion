@@ -6,8 +6,7 @@ import { sameOrigin } from '../../../../lib/criterion/request-security';
 import { checkLimit } from '../../../../lib/criterion/rate-limit';
 import { makeContract, EMPTY_MATERIALS } from '../../../../lib/criterion/domain';
 import { generate } from '../../../../lib/criterion/ai';
-import { protectRequest } from '../../../../lib/criterion/privacy';
-import { trustedDetector } from '../../../../lib/criterion/privacy-detector';
+import { testPrivacySample } from '../../../../lib/criterion/privacy-sample';
 
 const path = '/api/admin/templates';
 export const GET = apiRoute(path, async (req:Request) => {
@@ -32,14 +31,7 @@ export const POST = apiRoute(path, async (req:Request) => {
   ]).parse(await readBody(req));
   await checkLimit('admin-quality:'+user.userId,'admin_quality',8,60000,Date.now(),true);
   recordAdminAction(user.userId,'quality.'+input.action,input.action==='pii'?'synthetic':input.kind);
-  if (input.action==='pii') {
-    const email='quality@example.test', amount='48 000 рублей';
-    const original={instruction:'Проверка маскирования.',data:{context:'Почта: '+email+'. Цена: '+amount+'.'}};
-    const safe=await protectRequest(original,trustedDetector(runtime()));
-    const outbound=JSON.stringify(safe.payload.data);
-    return json({masked:!outbound.includes(email),amountPreserved:outbound.includes(amount),
-      restored:JSON.stringify(safe.restore(safe.payload))===JSON.stringify(original)});
-  }
+  if (input.action==='pii') return json(await testPrivacySample(runtime()));
   const doc=makeContract(input.kind,'ai');
   doc.facts={partyA:'Тестовая сторона А',partyB:'Тестовая сторона Б',price:'48 000 рублей',term:'30 календарных дней'};
   const result=await generate(runtime(),doc,{...EMPTY_MATERIALS,template:JSON.stringify(input.sections)});

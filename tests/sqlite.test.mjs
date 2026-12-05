@@ -3,7 +3,29 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { openDatabase } from '../db/sqlite.mjs';
+import { getDatabase, inTemporaryDatabase, openDatabase } from '../db/sqlite.mjs';
+
+test('simultaneous diagnostic runs have separate databases and close them on failure', async () => {
+  const {promise,resolve} = Promise.withResolvers();
+  let firstConnection;
+  await Promise.all([
+    assert.rejects(inTemporaryDatabase(async () => {
+      firstConnection = getDatabase();
+      firstConnection.prepare("INSERT INTO materials(owner,body,updated_at) VALUES('probe','one','now')").run();
+      await promise;
+      assert.equal(getDatabase().prepare('SELECT body FROM materials').first().body,'one');
+      throw new Error('test failure');
+    }), /test failure/),
+    inTemporaryDatabase(async () => {
+      try {
+        assert.notEqual(getDatabase(),firstConnection);
+        assert.equal(getDatabase().prepare('SELECT count(*) AS n FROM materials').first().n,0);
+        getDatabase().prepare("INSERT INTO materials(owner,body,updated_at) VALUES('probe','two','now')").run();
+      } finally { resolve(); }
+    }),
+  ]);
+  assert.throws(() => firstConnection.prepare('SELECT 1').first());
+});
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'criterion-sqlite-'));

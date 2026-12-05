@@ -41,6 +41,8 @@ export function nextGuidance(context:GuidanceContext):GuideStep|null {
 
   if(doc.billing?.locked||doc.billing?.state==='unpaid'){
     const phase=packagePhase||(doc.selectedPackage?'confirm':'conditions');
+    if(doc.billing?.testOrder&&phase!=='choose')return step('test-checkout','test-checkout','Проверьте тестовый заказ',
+      doc.billing.testOrder.status==='NEW'?'Можно сменить пакет, подтвердить тестовую оплату для выдачи услуг или отменить её. Банк не участвует.':'Выберите пакет для новой тестовой оплаты.');
     if(phase==='choose')return step('choose-package','packages','Выберите подходящий пакет',
       'Сравните состав и стоимость всех вариантов. Во все пакеты входит договор; дополнительные услуги отличаются. Выбор пакета сам по себе ничего не списывает.');
     if(context.paymentPending||doc.billing?.checkRequired||doc.billing?.activePayment)return step('check-payment','check-payment','Проверьте статус платежа',

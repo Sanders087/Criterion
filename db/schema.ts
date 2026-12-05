@@ -3,6 +3,7 @@ import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey } from
 export const documents = sqliteTable('documents', {
   id: text('id').primaryKey(), owner: text('owner').notNull(), title: text('title').notNull(), kind: text('kind').notNull(), stage: text('stage').notNull(), body: text('body').notNull(), revision: integer('revision').notNull().default(0), lockToken: text('lock_token'), lockUntil: integer('lock_until'), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
   selectedPackage: text('selected_package'),
+  isTest: integer('is_test', {mode:'boolean'}).notNull().default(false),
   billingState: text('billing_state').notNull().default('legacy'), aiOperationsUsed: integer('ai_operations_used').notNull().default(0),
 }, t => [index('documents_owner_updated').on(t.owner,t.updatedAt)]);
 export const materials = sqliteTable('materials', {owner: text('owner').primaryKey(), body: text('body').notNull(), updatedAt: text('updated_at').notNull()});
@@ -13,6 +14,7 @@ export const authLimits = sqliteTable('auth_limits', {key:text('key').primaryKey
 export const emailTokens = sqliteTable('email_tokens', {tokenHash:text('token_hash').primaryKey(), accountId:text('account_id').notNull(), email:text('email').notNull(), purpose:text('purpose').notNull(), credentialHash:text('credential_hash').notNull(), expiresAt:integer('expires_at').notNull(), claim:text('claim')},t=>[index('email_tokens_account').on(t.accountId)]);
 
 export const paymentOrders = sqliteTable('payment_orders', {
+  isTest: integer('is_test', {mode:'boolean'}).notNull().default(false),
   id: text('id').primaryKey(), documentId: text('document_id').notNull(), owner: text('owner').notNull(),
   activeDocument: text('active_document'), amount: integer('amount').notNull(), terminalKey: text('terminal_key').notNull(),
   paymentId: text('payment_id'), paymentUrl: text('payment_url'), status: text('status').notNull(),

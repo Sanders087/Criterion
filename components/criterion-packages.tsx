@@ -5,19 +5,19 @@ import {useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
 import {PACKAGES,PACKAGE_INTRO,packageContents,packageById,rubles,type PackageAvailability,type PackageId,type ServiceOrder} from '../lib/criterion/packages';
 
-export function PackageCards({availability,selected,onSelect,disabled=false}:{availability?:PackageAvailability;selected?:PackageId|null;onSelect?:(id:PackageId)=>void;disabled?:boolean}){
+export function PackageCards({availability,selected,onSelect,disabled=false,testOrder=false}:{availability?:PackageAvailability;selected?:PackageId|null;onSelect?:(id:PackageId)=>void;disabled?:boolean;testOrder?:boolean}){
  return <div data-guide="packages" className="package-grid">{PACKAGES.map(p=><article key={p.id} className={`package-card ${selected===p.id?'is-selected':''}`}>
   <h3>{p.name}</h3><div className="package-price">{rubles(p.amount)}</div><p className="package-purpose">{p.purpose}</p>
   <dl className="package-matrix"><div><dt>Договор под вашу ситуацию</dt><dd>Да</dd></div><div><dt>Подпись Андрея Витько</dt><dd>{p.signature?'Да':'Нет'}</dd></div><div><dt>Персональный видеоразбор</dt><dd>{p.video?'Да':'Нет'}</dd></div><div><dt>Консультация, 60 минут</dt><dd>{p.consultationMinutes?'Да':'Нет'}</dd></div></dl>
   <details><summary>Подробнее о пакете</summary><p className="package-author">Андрей Витько, автор юридической методологии</p>{p.description.map(t=><p key={t}>{t}</p>)}<p>{p.id==='contract'?'Что входит:':'Дополнительно к базовому пакету:'}</p><ul>{p.extras.map(t=><li key={t}>{t}</li>)}</ul></details>
-  {availability&&!availability[p.id].available&&<p className="package-unavailable">Скоро · продажа ещё не открыта</p>}
-  {onSelect&&<button className="button secondary full" aria-pressed={selected===p.id} disabled={disabled||!availability?.[p.id].available} onClick={()=>onSelect(p.id)}>{selected===p.id?'Выбран':'Выбрать пакет'}</button>}
+  {!testOrder&&availability&&!availability[p.id].available&&<p className="package-unavailable">Скоро · продажа ещё не открыта</p>}
+  {onSelect&&<button className="button secondary full" aria-pressed={selected===p.id} disabled={disabled||(!testOrder&&!availability?.[p.id].available)} onClick={()=>onSelect(p.id)}>{selected===p.id?'Выбран':'Выбрать пакет'}</button>}
  </article>)}</div>;
 }
 export function PackagesOverview({availability,onStart}:{availability?:PackageAvailability;onStart:()=>void}){
  return <section className="packages-overview" aria-labelledby="packages-title"><span className="eyebrow">ОДНА ЮРИДИЧЕСКАЯ ОСНОВА · ТРИ ФОРМАТА</span><h2 id="packages-title">Договор и нужная вам поддержка</h2><p className="package-author"><a href="https://andreyvitko.com/" target="_blank" rel="noopener noreferrer">Андрей Витько</a> · автор юридической методологии</p><p className="package-intro">{PACKAGE_INTRO}</p><PackageCards availability={availability}/><p>Стоимость за один договор. Разовая оплата, без подписки и автоматического продления.</p><button className="button primary" onClick={onStart}>Начать подготовку договора</button><p className="muted">Сначала интервью. Выбрать пакет можно после подтверждения условий.</p></section>;
 }
-export function PackageCheckout({doc,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck}:{doc:Contract;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void}){
+export function PackageCheckout({doc,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
  const [receiptEmail,setReceiptEmail]=useState(email);
  const confirmed=Boolean(doc.selectedPackage)||comparing;
  const selected=packageById(doc.selectedPackage),refunded=doc.billing?.state==='refunded';
@@ -25,6 +25,25 @@ export function PackageCheckout({doc,checking=false,comparing,onCompare,busy,rea
  const active=doc.billing?.activePayment;
  const differentPayment=Boolean(active&&active.packageId!==selected?.id);
  const snapshot=active&&!differentPayment&&doc.order?.snapshot.id===active.packageId ? doc.order.snapshot : undefined;
+ const test=doc.billing?.testOrder;
+ if(test){
+   const pack=packageById(test.packageId)!;
+   return <section className="package-checkout" aria-label="Тестовый заказ">
+     <p className="eyebrow">Тестовый заказ</p>
+     {comparing?<><h2>Выберите пакет для проверки</h2><PackageCards testOrder selected={test.status==='NEW'?test.packageId:null} disabled={busy}
+       onSelect={async id=>{if(await onSelect(id))onCompare(false)}}/></>
+     :<div className="order-confirmation" data-guide="test-checkout">
+       <h2>{pack.name}</h2><ul>{packageContents(pack).map(line=><li key={line}>{line}</li>)}</ul>
+       <p>Стоимость пакета — {rubles(pack.amount)}. Сумма к списанию — 0 ₽.</p>
+       {test.status==='NEW'?<>
+         <p>Подтвердите тестовую оплату, чтобы открыть договор и передать заказ на исполнение.</p>
+         <div className="test-order-actions"><button type="button" className="button primary" disabled={busy} onClick={()=>onTest('confirm')}>Подтвердить тестовую оплату</button>
+           <button type="button" className="button secondary" disabled={busy} onClick={()=>onTest('cancel')}>Отменить тестовую оплату</button></div>
+       </>:<p role="status">Тестовая оплата отменена. Для новой проверки выберите пакет ещё раз.</p>}
+       <button type="button" className="text-button" disabled={busy} onClick={()=>onCompare(true)}>{test.status==='NEW'?'Сменить пакет':'Выбрать пакет'}</button>
+     </div>}
+   </section>;
+ }
  if(refunded)return <section className="order-panel"><h2>Оплата возвращена</h2><p>Доступ к полному тексту закрыт после возврата. Если это произошло по ошибке, обратитесь в поддержку.</p><button data-guide="check-payment" className="button secondary" disabled={busy} onClick={onCheck}>Проверить оплату</button></section>;
  return <section className="package-checkout" aria-label="Выбор пакета и оплата">
   <span className="eyebrow">УСЛОВИЯ СОБРАНЫ · ЧЕРНОВИК СОХРАНЁН</span>
@@ -48,5 +67,5 @@ export function PackageCheckout({doc,checking=false,comparing,onCompare,busy,rea
 }
 export function OrderResults({order,busy,onAccept,onRefresh}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void;onRefresh:()=>void}){
  const p=order.snapshot;
- return <section data-guide="order-results" className="order-panel" aria-label="Ваш заказ"><div className="section-heading"><div><span className="eyebrow">ВАШ ЗАКАЗ</span><h2>{p.name} · {rubles(p.amount)}</h2></div><button className="text-button" disabled={busy} onClick={onRefresh}>Обновить статус</button></div><p>{order.paid?'Оплачено':order.paymentStatus==='REFUNDED'?'Оплата возвращена':'Оплата не подтверждена'} · {order.complete?'Все результаты получены':order.paid?'Ожидаются результаты':'Результаты пока недоступны'}</p><ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul><div className="results-grid"><div><h3>Договор</h3><p>{order.paid?'Доступен ниже. Можно редактировать и скачать.':'Ожидает оплаты'}</p></div>{p.signature&&<div><h3>Подпись Андрея Витько</h3>{order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}{p.video&&<div className={order.videoFileReady?'order-video-result':undefined}><h3>Видеоразбор</h3><OrderVideo order={order}/></div>}{p.consultationMinutes>0&&<div><h3>Консультация · 60 минут</h3><p>{({pending:'Ожидается предложение времени',offered:'Предложено время — подтвердите запись',scheduled:'Вы записаны на консультацию',completed:'Консультация состоялась'} as Record<string,string>)[order.consultationStatus]||'Ожидает оплаты'}</p>{order.consultationAt&&order.timezone&&<p>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:order.timezone}).format(new Date(order.consultationAt))}<br/>Часовой пояс: {order.timezone}</p>}{order.consultationStatus==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}{order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}</div>}</div><details><summary>Условия получения при покупке</summary>{p.terms.map(t=><p key={t}>{t}</p>)}</details></section>;
+ return <section data-guide="order-results" className="order-panel" aria-label="Ваш заказ"><div className="section-heading"><div><span className="eyebrow">{order.isTest?'ТЕСТОВЫЙ ЗАКАЗ':'ВАШ ЗАКАЗ'}</span><h2>{p.name}{order.isTest?' · без списания':' · '+rubles(p.amount)}</h2></div><button className="text-button" disabled={busy} onClick={onRefresh}>Обновить статус</button></div><p>{order.isTest&&order.paid?'Тестовая оплата подтверждена':order.paid?'Оплачено':order.paymentStatus==='REFUNDED'?'Оплата возвращена':'Оплата не подтверждена'} · {order.complete?'Все результаты получены':order.paid?'Ожидаются результаты':'Результаты пока недоступны'}</p><ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul><div className="results-grid"><div><h3>Договор</h3><p>{order.paid?'Доступен ниже. Можно редактировать и скачать.':'Ожидает оплаты'}</p></div>{p.signature&&<div><h3>Подпись Андрея Витько</h3>{order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}{p.video&&<div className={order.videoFileReady?'order-video-result':undefined}><h3>Видеоразбор</h3><OrderVideo order={order}/></div>}{p.consultationMinutes>0&&<div><h3>Консультация · 60 минут</h3><p>{({pending:'Ожидается предложение времени',offered:'Предложено время — подтвердите запись',scheduled:'Вы записаны на консультацию',completed:'Консультация состоялась'} as Record<string,string>)[order.consultationStatus]||'Ожидает оплаты'}</p>{order.consultationAt&&order.timezone&&<p>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:order.timezone}).format(new Date(order.consultationAt))}<br/>Часовой пояс: {order.timezone}</p>}{order.consultationStatus==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}{order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}</div>}</div><details><summary>Условия получения при покупке</summary>{p.terms.map(t=><p key={t}>{t}</p>)}</details></section>;
 }

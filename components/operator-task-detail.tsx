@@ -113,7 +113,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
         <section className="opd-summary"><h2><ReceiptText size={17}/>Заказ</h2>
           <strong className="opd-package">{order.snapshot.name}</strong>
           <span className="opd-price">{rubles(order.snapshot.amount)}</span>
-          <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
+          <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.isTest?'Тестовый заказ · без списания':order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
             <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
             <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
           {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>

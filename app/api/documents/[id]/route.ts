@@ -27,7 +27,9 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  const doc:Contract=unpack(row);
  if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть полный текст, редактирование и скачивание.');
- const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&Boolean(runtime().OPENAI_API_KEY)));
+ if (row.isTest && ['revise','message','generate'].includes(data.action)) throw new HttpError(409,'Внешний ИИ в тестовом заказе отключён.');
+ const aiReview=!row.isTest && Boolean(runtime().OPENAI_API_KEY);
+ const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&aiReview));
  if(usesPaidAI&&row.aiOperationsUsed>=INCLUDED_AI_OPERATIONS)throw new HttpError(402,'Две включённые ИИ-операции использованы. Ручное редактирование и скачивание остаются доступны.');
  if(doc.stage==='final'&&!['reopen','restore'].includes(data.action))throw new HttpError(409,'Сначала верните итоговый документ в редактирование.');
  if(['generate','message','save'].includes(data.action)&&!['interview','ready'].includes(doc.stage))throw new HttpError(409,'Этот этап уже завершён. Редактируйте готовый черновик.');
@@ -56,7 +58,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
   const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
  }
  if(data.action==='review'){
-  doc.issues=review(doc);if(runtime().OPENAI_API_KEY)doc.issues=[...await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)),...doc.issues];doc.reviewedAt=at;doc.versions.push(snapshot(doc,runtime().OPENAI_API_KEY?'ИИ-проверка':'Проверка заполненности'));
+  doc.issues=review(doc);if(aiReview)doc.issues=[...await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)),...doc.issues];doc.reviewedAt=at;doc.versions.push(snapshot(doc,aiReview?'ИИ-проверка':'Проверка заполненности'));
  }
  if(data.action==='finalize'){
   if(!data.acknowledge)throw new HttpError(400,'Подтвердите, что просмотрели текст и замечания.');

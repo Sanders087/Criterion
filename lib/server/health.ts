@@ -7,7 +7,7 @@ import { detectorEndpoint, type PrivacyEnv } from '../criterion/privacy-detector
 import { checkoutReady, type TBankEnv } from '../criterion/tbank';
 import { mailReady, type MailConfig } from '../criterion/mail';
 
-function sqliteHealth() {
+export function sqliteHealth() {
   const filename = process.env.DATABASE_PATH || (process.env.NODE_ENV === 'production' ? '' : 'work/criterion.sqlite');
   const status = { configured: Boolean(filename), reachable: false, functional: false, lastCheckedAt: new Date().toISOString() };
   if (!filename) return status;
@@ -41,21 +41,27 @@ async function detectorHealth() {
       return status;
     }
     // The trusted endpoint returns a small JSON object. Never retain an arbitrary body.
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let size = 0, body = '';
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 512) { await reader.cancel(); return status; }
-        body += decoder.decode(value, { stream: true });
-      }
-      status.ready = JSON.parse(body + decoder.decode())?.status === 'ready';
-    } finally { reader.releaseLock(); }
+    status.ready = (await readProbeJson(response, 512))?.status === 'ready';
   } catch { /* No raw body, token, URL or cause goes into health responses. */ }
   return status;
+}
+
+export async function readProbeJson(response: Response, maxBytes: number): Promise<Record<string,unknown> | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let size = 0, body = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) { await reader.cancel(); return null; }
+      body += decoder.decode(value, {stream:true});
+    }
+    const data: unknown = JSON.parse(body + decoder.decode());
+    return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string,unknown> : null;
+  } finally { reader.releaseLock(); }
 }
 
 type Snapshot = { sqlite: ReturnType<typeof sqliteHealth>, piiDetector: Awaited<ReturnType<typeof detectorHealth>> };

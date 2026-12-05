@@ -1,0 +1,13 @@
+export const systemNames = {
+  sqlite: 'База данных',
+  piiDetector: 'Детектор ПДн',
+  ai: 'ИИ',
+  resend: 'Почта',
+  bank: 'Т-Банк',
+  paymentGateway: 'Платёжный шлюз',
+  all: 'Весь цикл',
+} as const;
+
+export type SystemTest = keyof typeof systemNames;
+export type CheckStep = { label: string; status: 'passed' | 'failed' | 'skipped'; detail: string };
+export type CheckReport = { target: SystemTest; checkedAt: string; steps: CheckStep[] };

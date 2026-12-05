@@ -52,6 +52,63 @@ async function tab(page,name) {
   await nav(page).getByRole('link',{name,exact:true}).click();
   await nav(page).locator('a[aria-current="page"]').filter({hasText:name}).waitFor();
 }
+async function testVideoPurchase(admin,customer,fixture) {
+  const bankRequests=[];
+  customer.on('request',req=>{
+    if(['/api/payments/checkout','/api/payments/status'].includes(new URL(req.url()).pathname))bankRequests.push(req.url());
+  });
+  await tab(admin,'Заказы');
+  await admin.getByText('Создать тестовый заказ',{exact:true}).click();
+  await admin.locator('details[open]').getByRole('combobox',{name:/Пакет/}).selectOption('contract');
+  await admin.getByLabel('ID клиента',{exact:false}).fill('customer');
+  const [created]=await Promise.all([
+    admin.waitForResponse(r=>new URL(r.url()).pathname==='/api/admin/test-orders' && r.request().method()==='POST'),
+    admin.getByRole('button',{name:'Создать заказ',exact:true}).click(),
+  ]);
+  assert.equal(created.status(),201);
+  const {documentId}=await created.json();
+  const card=admin.getByRole('region',{name:'Карточка заказа'});
+  await card.getByRole('button',{name:'Отменить тестовую оплату'}).click();
+  await card.getByText('Тестовая оплата отменена.',{exact:true}).waitFor();
+
+  await customer.goto(app.origin+'/documents');
+  const link=customer.locator('a.cdoc-row').filter({hasText:'Тестовый заказ'}).filter({hasText:'без списания'});
+  assert.equal(await link.getAttribute('href'),'/?document='+documentId);
+  const documentTitle=await link.locator('strong').innerText();
+  await link.click();
+  const checkout=customer.getByRole('region',{name:'Тестовый заказ'});
+  await checkout.getByText('Тестовая оплата отменена.',{exact:false}).waitFor();
+  await checkout.getByRole('button',{name:'Выбрать пакет',exact:true}).click();
+  const choosePack=async name=>checkout.getByRole('article').filter({has:customer.getByRole('heading',{name,exact:true})})
+    .getByRole('button',{name:'Выбрать пакет',exact:true}).click();
+  await choosePack('Договор');
+  await checkout.getByRole('button',{name:'Сменить пакет'}).click();
+  await choosePack(packageName);
+  await customer.reload();
+  await checkout.getByRole('heading',{name:packageName}).waitFor();
+  await checkout.getByRole('button',{name:'Подтвердить тестовую оплату'}).click();
+  const results=customer.getByRole('region',{name:'Ваш заказ'});
+  await results.getByText('ТЕСТОВЫЙ ЗАКАЗ',{exact:true}).waitFor();
+  await results.getByText('Тестовая оплата подтверждена',{exact:false}).waitFor();
+  assert.equal(await customer.getByRole('button',{name:'Внести правки с ИИ'}).count(),0);
+
+  await tab(admin,'Мои задачи');
+  await admin.getByRole('button',{name:'Открыть задачу — '+documentTitle,exact:true}).click();
+  await admin.getByText('Тестовый заказ · без списания',{exact:true}).waitFor();
+  await admin.getByLabel('Выдать подписанный PDF',{exact:false}).setInputFiles({
+    name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nSynthetic fixture\n%%EOF'),
+  });
+  await admin.getByRole('link',{name:'Скачать выданный PDF'}).waitFor();
+  await admin.getByLabel('Файл видео',{exact:false}).setInputFiles(fixture);
+  await admin.getByRole('button',{name:'Выдать видео',exact:true}).click();
+  await admin.getByText('Видео загружено и доступно клиенту.',{exact:true}).waitFor();
+  await results.getByRole('button',{name:'Обновить статус'}).click();
+  await results.getByText('Все результаты получены',{exact:false}).waitFor();
+  await results.getByRole('link',{name:'Скачать подписанный PDF'}).waitFor();
+  await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
+  await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===64);
+  assert.deepEqual(bankRequests,[]);
+}
 try {
   app=await createTestApp({localOrigin:true,bindings:{
     CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
@@ -284,6 +341,7 @@ try {
   await person.getByLabel('Поддержка',{exact:true}).click();
   await person.getByRole('checkbox',{name:'Поддержка',checked:false}).waitFor();
   assert.equal((await read(customer.page,'/api/admin/orders')).status,403);
+  await testVideoPurchase(page,customer.page,fixture);
   await customer.context.close();
   await tab(page,'Шаблоны и качество');
   await page.getByRole('heading',{name:'Шаблоны и качество'}).waitFor();
@@ -296,6 +354,13 @@ try {
   await page.getByText('1. Предмет тестового договора',{exact:true}).waitFor();
   await tab(page,'Состояние сервисов');
   await page.getByRole('heading',{name:'Состояние сервисов'}).waitFor();
+  await page.getByRole('combobox',{name:/Система/}).selectOption({label:'Весь цикл'});
+  await page.getByRole('button',{name:'Тест',exact:true}).click();
+  const outcome=page.getByRole('table',{name:/Результаты проверки/});
+  for(const name of ['Создание тестового заказа','Тестовая оплата','Выдача видео','Получение видео клиентом']){
+    const row=outcome.getByRole('row').filter({has:page.getByRole('rowheader',{name,exact:true})});
+    await row.getByRole('cell',{name:'Пройдено',exact:true}).waitFor();
+  }
   await page.setViewportSize({width:390,height:820});
   await fits(page);
   await tab(page,'Журнал действий');
@@ -306,7 +371,7 @@ try {
   await admin.context.close();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Admin browser checks passed for guests, customers, operators, support and administrators, including mobile layout, inline video playback and seeking, fulfillment, purchase settings, live grants and audit.');
+  console.log('Admin browser checks passed for guest, customer, operator, support and admin. Verified test-order creation, cancellation, package changes, customer confirmation, PDF and video delivery, playback, the full-cycle system report and zero bank requests from the test checkout.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }

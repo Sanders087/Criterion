@@ -9,6 +9,7 @@ import {hasAccess,presentContract} from './billing';
 import type {OrderSnapshot,PackageId} from './packages';
 import {offerKeyFor} from './admin-settings';
 import {attachOrder,quotedPackage} from './service-orders';
+import {selectTestPackage} from './test-orders';
 import {runtime,HttpError} from './server';
 import {digest} from './auth';
 import {normalizeError} from './app-error';
@@ -28,6 +29,13 @@ type DocumentRow = Awaited<ReturnType<typeof ownedDocument>>;
 export async function presentPaymentDocument(row:DocumentRow, owner:string) {
   if (row.owner !== owner) throw new HttpError(404,'Документ не найден.');
   const document = await attachOrder(presentContract(row),owner);
+  if (row.isTest) {
+    if (document.billing && document.order?.isTest) {
+      document.billing.testOrder = {id:document.order.id,status:document.order.paymentStatus,packageId:document.order.snapshot.id};
+      document.billing.aiRemaining = 0;
+    }
+    return document;
+  }
   if (!document.billing?.locked) return document;
   const active = database().prepare(`SELECT json_extract(package_snapshot,'$.id') AS packageId,
     json_extract(package_snapshot,'$.name') AS name,payment_url AS url
@@ -47,7 +55,7 @@ function checkRequired(status:number, cause?:unknown) {
 }
 
 async function latestOrder(id:string,owner:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE document_id=? AND owner=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).bind(id,owner).first<Order>()}
-async function orderById(id:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE id=?`).bind(id).first<Order>()}
+async function orderById(id:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE id=? AND is_test=0`).bind(id).first<Order>()}
 
 /** Called only after token verification or a direct authenticated bank API response. */
 export async function applyBankState(data:BankData, source:'bank_response'|'notification'='bank_response'){
@@ -251,6 +259,7 @@ export async function backgroundPaymentCheck(id:string,claimedAt:number) {
 export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
+  if(row.isTest)throw new PaymentError(409,'Для тестового заказа используйте тестовое подтверждение.');
   if(hasAccess(row.billingState))return {document:await presentPaymentDocument(row,owner),paymentUrl:null};
   if(row.billingState==='refunded')throw new PaymentError(409,'Оплата этого договора возвращена. Обратитесь в поддержку.');
   if(!JSON.parse(row.body).sections?.length)throw new PaymentError(409,'Сначала завершите интервью и создайте черновик.');
@@ -304,7 +313,7 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
   const snapshot=db.writeTransaction(() => {
     const offer=quotedPackage(packageId,offerKey);
     if (offer instanceof HttpError) return offer;
-    const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
+    const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
       .bind(id,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
     return offer;
@@ -353,6 +362,7 @@ export async function paymentStatus(documentId:string,owner:string){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
   const order=await latestOrder(documentId,owner);
+  if (row.isTest) return {document:await presentPaymentDocument(row,owner),status:order?.status ?? 'NOT_STARTED'};
   if(!order)return {document:await presentPaymentDocument(row,owner),status:'NOT_STARTED'};
   return withPaymentOrder(order.id,async()=>{
     if(order.status!=='INIT_FAILED')await checkOrder(order,deadline);
@@ -363,6 +373,10 @@ export async function paymentStatus(documentId:string,owner:string){
 
 export async function selectPackage(documentId:string,owner:string,packageId:PackageId,offerKey?:string) {
   const row=await ownedDocument(documentId,owner);
+  if (row.isTest) {
+    selectTestPackage(documentId,owner,packageId);
+    return presentPaymentDocument(await ownedDocument(documentId,owner),owner);
+  }
   if(row.billingState!=='unpaid'||!JSON.parse(row.body).sections?.length)
     throw new PaymentError(409,'Пакет выбирается после подготовки черновика и до оплаты.');
   const db=database();

@@ -89,7 +89,7 @@ export function paymentUrl(value:unknown){
   if(typeof value!=='string')return null;
   try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&PAYMENT_HOSTS.includes(url.hostname)?url.href:null}catch{return null}
 }
-export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOrder'|'Cancel',params:BankData, deadline = performance.now()+SITE_MS):Promise<BankData>{
+export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOrder'|'Cancel',params:BankData, deadline = performance.now()+SITE_MS, logTransport = diagnostic):Promise<BankData>{
   const config=bankConfig(env);const payload={...params,TerminalKey:config.terminalKey};
   const body=JSON.stringify({...payload,Token:await bankToken(payload,config.password)});
   const headers:Record<string,string>={'Content-Type':'application/json'};
@@ -117,10 +117,10 @@ export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOr
     // On forwarded failures, the HTTP status belongs to the gateway rather than the bank.
     const retryable = retryableRead(method,code,gateway && code.startsWith('BANK_') ? undefined : status);
     const stage = code.endsWith('_NETWORK_ERROR') ? 'unknown' : fields.stage;
-    diagnostic('payment.transport_failed', {...fields,stage,errorCode:code,upstreamStatus:status,retryable,durationMs:Math.round(performance.now()-started)},'error');
+    logTransport('payment.transport_failed', {...fields,stage,errorCode:code,upstreamStatus:status,retryable,durationMs:Math.round(performance.now()-started)},'error');
     return new PaymentError(502,'Не удалось получить подтверждение банка. Проверьте статус оплаты перед повторной попыткой.', {code,stage,cause,retryable,upstreamStatus:status});
   };
-  diagnostic('payment.transport_started', fields);
+  logTransport('payment.transport_started', fields);
   const remaining = Math.min(SITE_MS, Math.ceil(deadline - performance.now()));
   if (remaining <= 0) throw fail(gateway ? 'GATEWAY_TIMEOUT' : 'BANK_TIMEOUT');
   let response:Response;
@@ -139,7 +139,7 @@ export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOr
   catch(cause) { throw fail(cause instanceof SyntaxError ? invalid : networkCode(cause,gateway,true),cause,status); }
   if (!validBankEnvelope(data)) throw fail(invalid,undefined,status);
   const rejected = data.Success === false;
-  diagnostic(rejected ? 'payment.transport_failed' : 'payment.transport_completed',
+  logTransport(rejected ? 'payment.transport_failed' : 'payment.transport_completed',
     {...fields,upstreamStatus:status,durationMs:Math.round(performance.now()-started),
      ...(rejected ? {errorCode:'BANK_REQUEST_REJECTED',retryable:false} : {})},rejected ? 'warn' : 'info');
   // The caller reconciles documented bank refusals (including CheckOrder 335).

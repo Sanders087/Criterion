@@ -9,6 +9,7 @@ import type { OrderSnapshot } from './packages';
 
 export type StaffOrder = {
   id: string; documentId: string; owner: string; email: string | null; paymentId: string | null;
+  isTest: boolean;
   packageName: string; amount: number; status: string; access: string | null; fulfillment: string;
   createdAt: number; updatedAt: number; checkedAt: number;
 };
@@ -27,11 +28,11 @@ const statusGroups: Record<string,string> = {
   paid: "p.status IN ('CONFIRMED','PARTIAL_REFUNDED')",
   refunded: "p.status IN ('REFUNDED','PARTIAL_REFUNDED')",
   closed: "p.status IN ('INIT_FAILED','CANCELED','REJECTED','REVERSED','DEADLINE_EXPIRED')",
-  attention: `(p.notification_failed_at>0 OR
+  attention: `p.is_test=0 AND (p.notification_failed_at>0 OR
     (p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.billing_state NOT IN ('paid','legacy')) OR
     (p.active_document IS NOT NULL AND p.status_rank<20 AND p.status<>'INIT_FAILED' AND p.updated_at<=?))`,
 };
-const fields = `p.id,p.document_id AS documentId,p.owner,a.email,p.payment_id AS paymentId,
+const fields = `p.id,p.document_id AS documentId,p.owner,a.email,p.payment_id AS paymentId,p.is_test AS isTest,
   json_extract(p.package_snapshot,'$.name') AS packageName,p.amount,p.status,d.billing_state AS access,
   p.created_at AS createdAt,p.updated_at AS updatedAt,p.checked_at AS checkedAt,
   CASE WHEN p.status='REFUNDED' THEN 'refunded' WHEN p.status NOT IN ('CONFIRMED','PARTIAL_REFUNDED') THEN 'unpaid'
@@ -69,6 +70,11 @@ export function staffOrders(params: URLSearchParams): StaffPage<StaffOrder> {
   const conditions:string[] = [];
   const values:(string|number)[] = [];
   const owner = params.get('owner'), status=params.get('status');
+  const mode=params.get('mode');
+  if(mode!==null){
+    if(mode!=='bank'&&mode!=='test')throw new HttpError(400,'Неизвестный вид заказа.');
+    conditions.push('p.is_test=?');values.push(mode==='test'?1:0);
+  }
   if (owner !== null) {
     if (!owner || owner.length > 160) throw new HttpError(400,'Некорректный аккаунт.');
     conditions.push('p.owner=?'); values.push(owner);
@@ -90,7 +96,7 @@ export function staffOrders(params: URLSearchParams): StaffPage<StaffOrder> {
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
   const rows=env.DB.prepare(`SELECT ${fields} ${joins}${where} ORDER BY p.created_at DESC,p.rowid DESC LIMIT ? OFFSET ?`)
     .bind(...values,pageSize+1,(page-1)*pageSize).all().results;
-  return pageOf(rows as StaffOrder[],page);
+  return pageOf((rows as StaffOrder[]).map(row=>({...row,isTest:Boolean(row.isTest)})),page);
 }
 export function staffAccounts(params: URLSearchParams): StaffPage<StaffAccount> {
   const {page,query}=listParams(params);
@@ -105,9 +111,10 @@ export async function staffPaymentCheck(id:string, actor:string) {
   const db=env.DB;
   const now=Date.now();
   const outcome=db.writeTransaction(() => {
-    const row=db.prepare('SELECT status,created_at,active_document,notification_failed_at FROM payment_orders WHERE id=?')
-      .bind(id).first<{status:string;created_at:number;active_document:string|null;notification_failed_at:number}>();
+    const row=db.prepare('SELECT status,created_at,active_document,notification_failed_at,is_test FROM payment_orders WHERE id=?')
+      .bind(id).first<{status:string;created_at:number;active_document:string|null;notification_failed_at:number;is_test:number}>();
     if (!row) return 'missing';
+    if (row.is_test) return 'test';
     if (!row.active_document && !row.notification_failed_at && !['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)) return 'closed';
     if (['INITIALIZING','INIT_OUTCOME_UNKNOWN'].includes(row.status) && row.created_at>now-30000) return 'busy';
     const recent=db.prepare("SELECT count(*) AS n FROM admin_events WHERE actor=? AND action='payment.reconcile_requested' AND created_at>=?")
@@ -117,6 +124,7 @@ export async function staffPaymentCheck(id:string, actor:string) {
     return 'claimed';
   });
   if (outcome==='missing') throw new HttpError(404,'Заказ не найден.');
+  if (outcome==='test') throw new HttpError(409,'Тестовый заказ обрабатывается в Criterion без сверки с банком.');
   if (outcome==='closed') throw new HttpError(409,'Проверка закрытого платежа недоступна.');
   if (outcome==='busy') throw new HttpError(429,'Проверка уже выполняется или недавно выполнялась. Повторите позже.');
   try {
@@ -141,10 +149,10 @@ export function staffOrder(id:string): StaffOrderDetail {
     UNION ALL SELECT 'service',s.action,s.created_at,coalesce(a.email,s.actor),NULL FROM order_service_events s
       LEFT JOIN accounts a ON a.id=s.actor WHERE s.order_id=?
     UNION ALL SELECT 'admin',e.action,e.created_at,coalesce(a.email,e.actor),NULL FROM admin_events e
-      LEFT JOIN accounts a ON a.id=e.actor WHERE e.target=? AND e.action IN ('payment.reconcile_requested','payment.reconcile_checked','payment.reconcile_failed')
+      LEFT JOIN accounts a ON a.id=e.actor WHERE e.target=? AND e.action IN ('payment.reconcile_requested','payment.reconcile_checked','payment.reconcile_failed','test_order.created','test_order.confirmed','test_order.canceled')
     ) ORDER BY at DESC,kind,action LIMIT 100`).bind(id,id,id).all().results as StaffEvent[];
-  events.push({kind:'created',action:'created',at:row.createdAt,actor:null,amount:null});
-  return {...summary,terms:purchased.terms,contents:purchased.contents,requiresSignature:purchased.signature,hasSignature:Boolean(hasSignature),
+  if(!row.isTest)events.push({kind:'created',action:'created',at:row.createdAt,actor:null,amount:null});
+  return {...summary,isTest:Boolean(row.isTest),terms:purchased.terms,contents:purchased.contents,requiresSignature:purchased.signature,hasSignature:Boolean(hasSignature),
     requiresVideo:purchased.video,hasVideo:Boolean(hasVideo),requiresConsultation:purchased.consultationMinutes>0,
-    canReconcile:Boolean(activeDocument||failedAt||['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)),events};
+    canReconcile:!row.isTest&&Boolean(activeDocument||failedAt||['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)),events};
 }

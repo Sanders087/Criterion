@@ -7,6 +7,7 @@ import '../app/customer-documents.css';
 
 export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
   billingState:string;
+  isTest?:boolean;
   order?:ServiceOrderSummary|null;
 };
 type Filter='all'|'work'|'review'|'final';
@@ -37,9 +38,11 @@ function packageFor(doc:DocumentSummary) {
 
 function Delivery({doc}:{doc:DocumentSummary}) {
   const order=doc.order;
+  const paidLabel=doc.isTest?'Тестовая оплата подтверждена':'Оплачено';
   if (doc.billingState==='refunded') return <span className="cdoc-refund">Возврат оплаты</span>;
   if (!order?.paid) {
-    if (doc.billingState==='paid') return <span className="cdoc-paid"><Check size={13} aria-hidden="true"/>Оплачено</span>;
+    if (doc.billingState==='paid') return <span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>;
+    if (doc.isTest) return <span className="cdoc-pending">Тестовая оплата не подтверждена</span>;
     return doc.billingState==='unpaid'&&(doc.selectedPackage||doc.stage==='review')
       ? <span className="cdoc-pending">Ожидает оплаты</span> : null;
   }
@@ -47,7 +50,7 @@ function Delivery({doc}:{doc:DocumentSummary}) {
     order.signatureReady?'Подписанный PDF готов':'', order.videoReady?'Видеоразбор готов':'',
     order.consultationStatus?consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
-  return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>Оплачено</span>
+  return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>
     {results.length ? results.map(label=><small key={label}>{label}</small>) :
       !order.complete&&<small>Материалы готовятся</small>}
   </div>;
@@ -93,7 +96,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
           onClick={()=>remember(doc.id)}>
           <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
             <strong id={titleId}>{doc.title}</strong>
-            <small>{pack ? pack.name+' · '+rubles(pack.amount) : kind?.name}</small>
+            <small>{doc.isTest?'Тестовый заказ · ':''}{pack ? pack.name+(doc.isTest?' · без списания':' · '+rubles(pack.amount)) : kind?.name}</small>
           </div></div>
           <div className="cdoc-status"><span className="cdoc-stage" data-stage={doc.stage}>{stageLabels[doc.stage]}</span><Delivery doc={doc}/></div>
           <time className="cdoc-date" dateTime={doc.updatedAt}>{dates.format(new Date(doc.updatedAt))}</time>

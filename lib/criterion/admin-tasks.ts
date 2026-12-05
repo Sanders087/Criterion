@@ -9,7 +9,7 @@ export const taskSteps = ['signature','video','offer','reschedule','waiting','sc
 const pageSize = 20;
 export type TaskSummary = {
   id: string; title: string; email: string; packageName: string; step: TaskStep;
-  paidAt: number; appointment: string | null;
+  paidAt: number; appointment: string | null; isTest:boolean;
 };
 export type TaskPage = { items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
@@ -31,7 +31,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number): Tas
   if (search) { const term=search.toLowerCase(); params.push(term,term,term); }
   if (match === 'step=?') params.push(filter);
   const rows = env.DB.prepare(`WITH queue AS (
-    SELECT p.id, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,'') AS email,
+    SELECT p.id, p.is_test AS isTest, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,'') AS email,
       json_extract(p.package_snapshot,'$.name') AS packageName, p.consultation_at AS appointment,
       ${paidAtSql} AS paidAt,
       CASE
@@ -52,8 +52,8 @@ export function taskQueue(filter: TaskFilter, search: string, page: number): Tas
       WHEN step IN ('signature','video','offer') THEN 1
       WHEN step IN ('waiting','scheduled') THEN 2 ELSE 3 END, paidAt, id
     LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();
-  const items = rows.results as TaskSummary[];
-  return { items: items.slice(0,pageSize), asOf, page, hasMore: items.length > pageSize };
+  const items = rows.results as (Omit<TaskSummary,'isTest'> & {isTest:number})[];
+  return { items: items.slice(0,pageSize).map(row=>({...row,isTest:Boolean(row.isTest)})), asOf, page, hasMore: items.length > pageSize };
 }
 
 export function taskDetail(id: string, actor: string, page: number): TaskDetail {

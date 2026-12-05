@@ -20,7 +20,8 @@ export type PackageTerms={available:boolean;terms:string[];offerKey?:string};
 export type PackageAvailability=Record<PackageId,PackageTerms>;
 export type OrderSnapshot={id:PackageId;name:string;amount:number;signature:boolean;video:boolean;consultationMinutes:number;contents:string[];terms:string[]};
 export type ServiceOrderSummary = {
+  isTest?:boolean;
   paid:boolean; complete:boolean; videoReady:boolean; signatureReady:boolean; consultationStatus:string|null;
   snapshot:Pick<OrderSnapshot,'name'|'amount'>;
 };
-export type ServiceOrder={id:string;documentId:string;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};
+export type ServiceOrder={id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};

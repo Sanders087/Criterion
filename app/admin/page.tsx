@@ -35,5 +35,5 @@ export default async function AdminPage({searchParams}:{searchParams:Promise<{ta
     <Link className="staff-back" href="/documents"><ArrowLeft size={16}/>К договорам</Link></aside>
     <main className="staff-main"><div className="staff-identity">{user.email}</div>
     {(tab==='orders'||tab==='payments'||tab==='users')&&<header className="admin-head"><h1>{allowed.find(([id])=>id===tab)?.[1]}</h1></header>}
-    {tab==='tasks'?<AdminTasks/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
+    {tab==='tasks'?<AdminTasks/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab} admin={roles.admin} accountId={user.userId}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
 }

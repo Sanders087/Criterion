@@ -21,6 +21,7 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
 }
 
 type Fulfillment = {
+  is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
   has_video: number; consultation_status: string;
 };
@@ -28,7 +29,7 @@ type OrderRow = Fulfillment & {
   id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
-const fulfillmentColumns = `p.status,p.amount,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
+const fulfillmentColumns = `p.status,p.amount,p.is_test,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
   (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision`;
@@ -45,7 +46,7 @@ function fulfillment(row: Fulfillment) {
 
 export function presentOrder(row: OrderRow): ServiceOrder {
   const result = fulfillment(row);
-  return { ...result, id: row.id, documentId: row.document_id, paymentStatus: row.status,
+  return { ...result, id: row.id, documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     signatureReady: result.paid && Boolean(row.has_signature), videoFileReady: result.paid && Boolean(row.video_upload_id),
     videoUrl: result.paid ? row.video_url : null,
     consultationAt: result.paid ? row.consultation_at : null, timezone: result.paid ? row.consultation_timezone : null,
@@ -77,6 +78,7 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
   for (const row of rows.results as (Fulfillment & { document_id: string })[]) {
     const { paid, complete, snapshot } = fulfillment(row);
     orders.set(row.document_id, {
+      ...(row.is_test ? {isTest:true} : {}),
       paid, complete, snapshot:{name:snapshot.name,amount:snapshot.amount},
       videoReady:paid && snapshot.video && Boolean(row.has_video),
       signatureReady:paid && snapshot.signature && Boolean(row.has_signature),

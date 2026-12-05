@@ -13,6 +13,13 @@
 
 .welcome-copy p,.criterion-guide-tip p{text-align:justify;text-align-last:start;hyphens:auto;overflow-wrap:break-word}
 
+.test-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-bottom: .75rem;
+}
+
 @media screen {
   body:has(.workspace-account-id) .criterion-guide-controls {
     bottom: calc(32px + env(safe-area-inset-bottom, 0px));

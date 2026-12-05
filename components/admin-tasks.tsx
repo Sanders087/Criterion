@@ -47,7 +47,7 @@ function TaskRow({task,open}:{task:TaskSummary;open:()=>void}) {
       <span className="op-queue-status" data-step={task.step}>{stepLabels[task.step]}</span>
       {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
     </div>
-    <div className="op-queue-payment"><span>Оплачен </span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
+    <div className="op-queue-payment"><span>{task.isTest?'Тестовый заказ · подтверждён ':'Оплачен '}</span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
     <button className="op-queue-open" type="button" data-task-id={task.id}
       aria-label={'Открыть задачу — '+task.title} onClick={open}>
       <ChevronRight size={19} aria-hidden="true"/>

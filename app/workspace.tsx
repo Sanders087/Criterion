@@ -80,7 +80,8 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   if(!id||initialOpen.current)return;
   initialOpen.current=true;
   if(!state.user){location.replace(signInPath(location.pathname+location.search));return}
-  await openDocument(id);if(query.has('payment'))await checkPayment(id);
+  const opened=await openDocument(id);
+  if(opened&&query.has('payment')&&!opened.billing?.testOrder&&!opened.order?.isTest)await checkPayment(id);
  });
  useEffect(()=>{
    let active=true;
@@ -100,11 +101,13 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  useEffect(()=>{scrollRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'})},[doc?.messages.length]);
  useEffect(()=>{const onUnload=(e:BeforeUnloadEvent)=>{if(!saved||edit){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',onUnload);return()=>window.removeEventListener('beforeunload',onUnload)},[saved,edit]);
  const pollingId=doc&&!demo&&locked&&doc.sections.length ? doc.id : null;
+ const testPayment=Boolean(doc?.billing?.testOrder||doc?.order?.isTest);
+ const documentAi=Boolean(state?.ai&&!demo&&!testPayment);
  const acceptPoll=useEffectEvent((next:Contract,status?:string)=>{
    if(next.id!==doc?.id)return;
    if(status)applyPaymentCheck(next,status);
    if(next.billing?.state==='paid'&&!next.billing.locked){
-     clearPending(next.id);sync(next);setPaymentNotice('Оплата подтверждена. Договор открыт.');void load().catch(()=>{});return;
+     clearPending(next.id);sync(next);setPaymentNotice(testPayment?'Тестовая оплата подтверждена. Договор открыт.':'Оплата подтверждена. Договор открыт.');void load().catch(()=>{});return;
    }
    if(doc?.billing?.activePayment&&!next.billing?.activePayment)setPaymentNotice('');
    if(next.billing) setDoc(current=>current?.id===next.id?{...current,billing:next.billing,selectedPackage:next.selectedPackage,order:next.order}:current);
@@ -117,7 +120,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    inFlight=true;const epoch=paymentEpoch.current;
    try{
     // Background reads never replace a newer checkout or an explicit status request.
-    if(++checks%4===0) {
+    if(!testPayment&&++checks%4===0) {
       const result=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});
       if(!stopped && !requestActive.current && paymentEpoch.current===epoch)acceptPoll(result.document,result.status);
     } else {
@@ -132,7 +135,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   window.addEventListener('pageshow',restoreCheckout);
   window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
   return()=>{stopped=true;clearInterval(timer);window.removeEventListener('pageshow',restoreCheckout);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)};
- },[pollingId]);
+ },[pollingId,testPayment]);
  function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example')history.replaceState(null,'',`/?document=${next.id}`)}
  async function run(label:string,fn:()=>Promise<void>){if(requestActive.current)return;requestActive.current=true;setBusy(label);setError(null);try{await fn();setAuthRequired(false)}catch(e){setAuthRequired(e instanceof ApiError&&e.status===401);setError(asClientError(e,'ui'))}finally{requestActive.current=false;setBusy('')}}
  async function saveForm(){if(!doc)return;if(demo){sync({...doc,facts,context});return}const next=await api(`/api/documents/${doc.id}`,'save','PATCH',{action:'save',revision:doc.revision,facts,context});sync(next)}
@@ -155,7 +158,18 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
   event.preventDefault();void navigate(next);
  }
- async function openDocument(id:string){setChoosingPackageFor(null);setPaymentNotice('');await run('Открываем документ',async()=>{const d=id==='example'?demoContract():await api(`/api/documents/${id}`,'open');const since=checkoutTime(id);if(since&&d.billing?.locked)markPending(id,since);else if(!d.billing?.locked)clearPending(id);sync(d);setView('document');setMobile(false);setEdit(false);setFormStep(0);setTab('review')})}
+ async function openDocument(id:string){
+  setChoosingPackageFor(null);setPaymentNotice('');
+  const result:{document?:Contract}={};
+  await run('Открываем документ',async()=>{
+   const next=id==='example'?demoContract():await api(`/api/documents/${id}`,'open');
+   const since=checkoutTime(id);
+   if(since&&next.billing?.locked&&!next.billing.testOrder)markPending(id,since);else clearPending(id);
+   sync(next);setView('document');setMobile(false);setEdit(false);setFormStep(0);setTab('review');
+   result.document=next;
+  });
+  return result.document;
+ }
  async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
  async function action(name:string,extra:Record<string,unknown>={}){if(!doc)return;await run(name==='generate'?'Составляем и проверяем договор':name==='revise'?'Вносим правки':name==='message'?'Criterion отвечает':'Сохраняем изменения',async()=>{
   let d:Contract;
@@ -166,7 +180,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  const currentSections=previewVersion?doc?.versions.find(v=>v.number===previewVersion)?.sections:doc?.sections;
  const docDirty=!saved||edit||previewVersion!==null;
  async function checkPayment(id=doc?.id){
-  if(!id||id==='example')return;
+  if(!id||id==='example'||(id===doc?.id&&testPayment))return;
   paymentEpoch.current++;
   await run('Проверяем оплату',async()=>{
    const {document:next,status}=await api<{document:Contract;status:string}>('/api/payments/status','payment_status','POST',{documentId:id});
@@ -182,7 +196,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   });
  }
  async function pay(receiptEmail:string,packageId:PackageId,existingOrderId?:string){
-  if(!doc||requestActive.current||doc.billing?.checkRequired||pendingId===doc.id)return;
+  if(!doc||testPayment||requestActive.current||doc.billing?.checkRequired||pendingId===doc.id)return;
   const activePayment=doc.billing?.activePayment;
   if(activePayment&&activePayment.packageId!==packageId)return;
   const id=doc.id;paymentEpoch.current++;markPending(id,Date.now());
@@ -203,13 +217,13 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   let selected=false;
   paymentEpoch.current++;
   await run('Сохраняем пакет',async()=>{
-   try { sync(await api('/api/payments/package','save','POST',{documentId:doc.id,packageId,acknowledge:true,offerKey:state?.packages?.[packageId].offerKey})); }
+   try { sync(await api('/api/payments/package','save','POST',{documentId:doc.id,packageId,acknowledge:true,offerKey:testPayment?undefined:state?.packages?.[packageId].offerKey})); }
    catch (cause) {
     if(cause instanceof ApiError && cause.status===409){
      const [current]=await Promise.all([api(`/api/documents/${doc.id}`,'open'),load()]);
      sync(current);
      if(current.billing?.state==='paid'){
-      setPaymentNotice('Оплата подтверждена. Договор открыт.');
+      setPaymentNotice(testPayment?'Тестовая оплата подтверждена. Договор открыт.':'Оплата подтверждена. Договор открыт.');
       return;
      }
     }
@@ -219,6 +233,25 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    selected=true;
   });
   return selected;
+ }
+ async function simulateTestPayment(action:'confirm'|'cancel'){
+  const test=doc?.billing?.testOrder;
+  if(!doc||!test||test.status!=='NEW'||requestActive.current)return;
+  const path='/api/documents/'+encodeURIComponent(doc.id);
+  paymentEpoch.current++;
+  await run('Обновляем тестовый заказ',async()=>{
+   try {
+    await api('/api/payments/test/'+encodeURIComponent(test.id),'save','POST',{action});
+   } catch(cause) {
+    // A concurrent administrator action or a lost response may have changed this order.
+    const current=await api(path,'open').catch(()=>undefined);
+    if(current)sync(current);
+    throw cause;
+   }
+   sync(await api(path,'open'));setChoosingPackageFor(null);
+   setPaymentNotice(action==='confirm'?'Тестовая оплата подтверждена. Договор открыт.':'Тестовая оплата отменена.');
+   await load();
+  });
  }
  async function refreshOrder(){
   if(!doc?.order)return;
@@ -287,10 +320,10 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    {demo&&<div className="info-strip"><Info size={16}/>Демонстрационный договор: все стороны и реквизиты вымышлены. Можно редактировать и скачивать. Изменения действуют только до закрытия страницы.</div>}
    {!doc.sections.length?<div className="interview-layout"><section className="interview-panel"><div className="panel-heading"><div><div className="eyebrow">ШАГ 01 · {doc.mode==='ai'?'ИНТЕРВЬЮ':'АНКЕТА'}</div><h2>{doc.mode==='ai'?'Расскажите о договорённости':'Соберём основные условия'}</h2></div><span className="round-icon">{doc.mode==='ai'?<Sparkles size={19}/>:<Pencil size={19}/>}</span></div>
     {doc.mode==='form'?<><p className="muted intro">Заполняйте только то, что уже согласовано. Неизвестные сведения будут отмечены в черновике.</p><div className="form-step-tabs">{['Стороны и задача','Деньги и сроки','Важные детали','Реквизиты'].map((t,i)=><button key={t} onClick={()=>setFormStep(i)} className={formStep===i?'active':''}>{i+1}. {t}</button>)}</div><div data-guide="form-fields" className="form-fields">{fields(doc.kind).filter(f=>f.group===formStep).map(f=><label className="field" key={f.key}><span>{f.label}</span><textarea rows={['subject','payment','acceptance','detailsA','detailsB'].includes(f.key)?3:2} maxLength={6000} placeholder={f.placeholder} value={facts[f.key]||''} onChange={e=>{setFacts({...facts,[f.key]:e.target.value});setSaved(false)}}/></label>)}{formStep===2&&<label className="field"><span>Что ещё важно учесть?</span><textarea rows={4} maxLength={15000} placeholder="Особые пожелания и обстоятельства. В режиме анкеты они сохранятся как заметка для проверки." value={context} onChange={e=>{setContext(e.target.value);setSaved(false)}}/></label>}</div><div className="form-footer"><button className="text-button" onClick={()=>run('Сохраняем',saveForm)} disabled={saved||!!busy}><Check size={16}/>Сохранить</button>{formStep<3?<button className="button primary" disabled={!!busy} onClick={()=>run('Сохраняем условия',async()=>{await saveForm();setFormStep(formStep+1)})}>Продолжить<ArrowRight size={16}/></button>:<button data-guide="draft-next" className="button primary" disabled={!!busy} onClick={()=>action('generate')}>Составить черновик<ArrowRight size={16}/></button>}</div></>:<><div className="chat-messages">{doc.messages.map(m=><div key={m.id} className={`chat-message ${m.role}`}><div className="chat-avatar">{m.role==='assistant'?<Mark small/>:'Вы'}</div><div><strong>{m.role==='assistant'?'Criterion':'Вы'}</strong><p>{m.text}</p></div></div>)}<div ref={scrollRef}/></div><form data-guide="interview-input" className="chat-input" onSubmit={e=>{e.preventDefault();if(message.trim())action('message',{text:message.trim()})}}><textarea rows={3} placeholder="Ваш ответ или вопрос…" aria-label="Сообщение Criterion" value={message} onChange={e=>setMessage(e.target.value)} maxLength={12000}/><button className="button primary" aria-label="Отправить сообщение" disabled={!!busy||!message.trim()}><Send size={18}/></button></form><div className={`chat-bottom ${interviewReady?'interview-ready':''}`}><span role="status">{interviewReady?<><CheckCircle2 size={16}/><span><strong>Условия собраны — можно продолжать</strong><small>Следующий шаг — подтверждение условий, выбор пакета и оплата.</small></span></>:'Недостающие данные можно уточнить позже'}</span><button data-guide="draft-next" className={`button draft-cta ${interviewReady&&!busy?'draft-cta-ready':''}`} disabled={!!busy} onClick={()=>action('generate')}>Перейти к черновику<ArrowRight size={16}/></button></div></>}
-   </section><aside className="interview-aside"><span className="eyebrow">КАРТОЧКА ДОГОВОРА</span><h3>{KINDS.find(k=>k.id===doc.kind)?.name}</h3><dl>{fields(doc.kind).slice(0,6).map(f=><div key={f.key}><dt>{f.label}</dt><dd className={facts[f.key]?'':'not-set'}>{facts[f.key]||'Пока не указано'}</dd></div>)}</dl><div className="aside-note"><ShieldCheck size={22}/><h4>Вы контролируете результат</h4><p>Перед скачиванием сможете изменить любой пункт и проверить замечания.</p></div><div className="aside-note subtle"><Info size={18}/><p>{doc.mode==='ai'?'Уточняйте условия прямо в диалоге. Когда всё будет готово, переходите к черновику.':state?.ai?'ИИ подготовит текст договора по условиям, которые вы указали в анкете.':'Анкета заполняет базовую структуру без ИИ. Свободный текст не преобразуется в юридические условия автоматически.'}</p></div></aside></div>:locked?<PackageCheckout key={doc.id} comparing={packagePhase==='choose'} onCompare={value=>setChoosingPackageFor(value?doc.id:null)} availability={state?.packages} onSelect={selectPackage} doc={doc} checking={pendingId===doc.id&&busy!=='Открываем страницу Т-Банка'} busy={!!busy} ready={Boolean(state?.paymentsReady)} testMode={Boolean(state?.paymentTestMode)} email={state?.user?.email} onPay={pay} onCheck={()=>checkPayment()}/>:<div className="review-layout"><div className="paper-column"><div data-guide="review-tools" className="document-toolbar"><span><FileText size={16}/>{previewVersion?`Просмотр версии ${previewVersion}`:'Текст договора'}</span><div>{previewVersion?<button className="text-button" onClick={()=>setPreviewVersion(null)}>Текущая версия</button>:!edit&&doc.stage!=='final'?<button className="text-button" disabled={!!busy} onClick={()=>{setEditSections(structuredClone(doc.sections));setEdit(true)}}><Pencil size={15}/>Редактировать</button>:null}{edit&&<><button className="text-button" onClick={()=>setEdit(false)}>Отменить</button><button data-guide="save-edits" className="button primary small-button" disabled={!!busy} onClick={()=>action('edit',{sections:editSections})}>Сохранить</button></>}</div></div><article className={`contract-paper ${edit?'editing':''}`}><div className="paper-brand"><Mark small/>CRITERION<span>{doc.stage==='final'?'ИТОГОВАЯ ВЕРСИЯ':'ЧЕРНОВИК'}</span></div><table className="contract-table"><tbody><tr><td><h2>{doc.title}</h2></td></tr>{(edit?editSections:currentSections)?.map(s=><Fragment key={s.id}><tr className="contract-divider" aria-hidden="true"><td>&nbsp;</td></tr><tr><td><section id={`section-${s.id}`}>{sectionHeading(s)&&<h3>{sectionHeading(s)}</h3>}{edit?<textarea aria-label={s.title} value={s.content} rows={Math.max(4,Math.min(15,s.content.split('\n').length+3))} maxLength={18000} onChange={e=>setEditSections(prev=>prev.map(v=>v.id===s.id?{...v,content:e.target.value}:v))}/>:<p>{textRuns(s.content,doc,s.id).map((r,j)=>r.missing?<mark key={j}>{r.text}</mark>:r.bold?<strong key={j}>{r.text}</strong>:r.text)}</p>}</section></td></tr></Fragment>)}</tbody></table><footer>Criterion · {doc.stage==='final'?'Версия выбрана пользователем':'Черновик для согласования'}</footer></article><div className="document-downloads"><button className="text-button" disabled={docDirty||!!busy} onClick={()=>exportDoc('txt')}>Скачать TXT<Download size={14}/></button><span>Проверьте условия и незаполненные поля перед подписанием.</span></div></div>
+   </section><aside className="interview-aside"><span className="eyebrow">КАРТОЧКА ДОГОВОРА</span><h3>{KINDS.find(k=>k.id===doc.kind)?.name}</h3><dl>{fields(doc.kind).slice(0,6).map(f=><div key={f.key}><dt>{f.label}</dt><dd className={facts[f.key]?'':'not-set'}>{facts[f.key]||'Пока не указано'}</dd></div>)}</dl><div className="aside-note"><ShieldCheck size={22}/><h4>Вы контролируете результат</h4><p>Перед скачиванием сможете изменить любой пункт и проверить замечания.</p></div><div className="aside-note subtle"><Info size={18}/><p>{doc.mode==='ai'?'Уточняйте условия прямо в диалоге. Когда всё будет готово, переходите к черновику.':state?.ai?'ИИ подготовит текст договора по условиям, которые вы указали в анкете.':'Анкета заполняет базовую структуру без ИИ. Свободный текст не преобразуется в юридические условия автоматически.'}</p></div></aside></div>:locked?<PackageCheckout key={doc.id} comparing={packagePhase==='choose'} onCompare={value=>setChoosingPackageFor(value?doc.id:null)} availability={state?.packages} onSelect={selectPackage} doc={doc} checking={pendingId===doc.id&&busy!=='Открываем страницу Т-Банка'} busy={!!busy} ready={Boolean(state?.paymentsReady)} testMode={Boolean(state?.paymentTestMode)} email={state?.user?.email} onPay={pay} onCheck={()=>checkPayment()} onTest={simulateTestPayment}/>:<div className="review-layout"><div className="paper-column"><div data-guide="review-tools" className="document-toolbar"><span><FileText size={16}/>{previewVersion?`Просмотр версии ${previewVersion}`:'Текст договора'}</span><div>{previewVersion?<button className="text-button" onClick={()=>setPreviewVersion(null)}>Текущая версия</button>:!edit&&doc.stage!=='final'?<button className="text-button" disabled={!!busy} onClick={()=>{setEditSections(structuredClone(doc.sections));setEdit(true)}}><Pencil size={15}/>Редактировать</button>:null}{edit&&<><button className="text-button" onClick={()=>setEdit(false)}>Отменить</button><button data-guide="save-edits" className="button primary small-button" disabled={!!busy} onClick={()=>action('edit',{sections:editSections})}>Сохранить</button></>}</div></div><article className={`contract-paper ${edit?'editing':''}`}><div className="paper-brand"><Mark small/>CRITERION<span>{doc.stage==='final'?'ИТОГОВАЯ ВЕРСИЯ':'ЧЕРНОВИК'}</span></div><table className="contract-table"><tbody><tr><td><h2>{doc.title}</h2></td></tr>{(edit?editSections:currentSections)?.map(s=><Fragment key={s.id}><tr className="contract-divider" aria-hidden="true"><td>&nbsp;</td></tr><tr><td><section id={`section-${s.id}`}>{sectionHeading(s)&&<h3>{sectionHeading(s)}</h3>}{edit?<textarea aria-label={s.title} value={s.content} rows={Math.max(4,Math.min(15,s.content.split('\n').length+3))} maxLength={18000} onChange={e=>setEditSections(prev=>prev.map(v=>v.id===s.id?{...v,content:e.target.value}:v))}/>:<p>{textRuns(s.content,doc,s.id).map((r,j)=>r.missing?<mark key={j}>{r.text}</mark>:r.bold?<strong key={j}>{r.text}</strong>:r.text)}</p>}</section></td></tr></Fragment>)}</tbody></table><footer>Criterion · {doc.stage==='final'?'Версия выбрана пользователем':'Черновик для согласования'}</footer></article><div className="document-downloads"><button className="text-button" disabled={docDirty||!!busy} onClick={()=>exportDoc('txt')}>Скачать TXT<Download size={14}/></button><span>Проверьте условия и незаполненные поля перед подписанием.</span></div></div>
    <aside className="review-aside"><div className="review-tabs">{[['review','Проверка'],['history','Версии'],['context','Контекст']].map(([k,t])=><button key={k} className={tab===k?'active':''} onClick={()=>setTab(k as typeof tab)}>{t}{k==='review'&&<span>{doc.issues.filter(i=>i.severity!=='info').length}</span>}</button>)}</div>
     {tab==='review'&&<><div className="review-summary"><span className="review-circle"><ShieldCheck size={25}/></span><h3>{doc.stage==='final'?'Итоговая версия сохранена':doc.issues.some(i=>i.severity!=='info')?'Осталось уточнить детали':'Текст готов к просмотру'}</h3><p>{doc.engine==='ai'?'ИИ проверил текст. Просмотрите замечания и подтвердите итоговую версию.':'Проверена заполненность разделов. Юридические риски и противоречия без ИИ не оценивались.'}</p></div>{!doc.reviewedAt&&<div className="warning-small">После изменения текста запустите проверку заново.</div>}<div className="issue-list">{doc.issues.map((issue,i)=><div className={`issue ${issue.severity}`} key={`${issue.id}-${i}`}><div className="issue-title"><span/>{issue.title}</div><p>{issue.detail}</p>{issue.source&&<small>Источник: {issue.source}</small>}{issue.sectionId&&<button className="text-button" onClick={()=>document.getElementById(`section-${issue.sectionId}`)?.scrollIntoView({behavior:'smooth',block:'center'})}>К разделу<ArrowUpRight size={13}/></button>}</div>)}</div>
-    {doc.stage!=='final'&&<>{!demo&&doc.billing?.state==='paid'&&<p className="ai-allowance" role="status">Осталось ИИ-операций: <strong>{doc.billing.aiRemaining} из 2</strong>. Правки и повторные проверки учитываются вместе. Ручные правки и скачивание без ограничений.</p>}<button className="button secondary full" disabled={!!busy||edit||Boolean(state?.ai&&aiExhausted)} onClick={()=>action('review')}><RefreshCw size={16}/>{state?.ai&&!demo?'Проверить с ИИ':'Проверить заполненность'}</button>{state?.ai&&!demo&&<form className="revision-input" onSubmit={e=>{e.preventDefault();if(message.trim())action('revise',{text:message.trim()})}}><label>Уточните условия</label><textarea rows={3} maxLength={12000} placeholder="Например: оплата полностью после приёмки" value={message} onChange={e=>setMessage(e.target.value)}/><button className="button secondary full" disabled={!!busy||edit||aiExhausted||!message.trim()}><Sparkles size={15}/>Внести правки с ИИ</button></form>}<button className="button primary full finish" disabled={!!busy||edit} onClick={()=>setConfirm('finalize')}>Сохранить итоговую версию<Check size={16}/></button></>}{doc.stage==='final'&&<><button data-guide="download-document" className="button primary full" onClick={()=>exportDoc('docx')}><Download size={16}/>Скачать Word</button><button className="text-button reopen" disabled={!!busy} onClick={()=>action('reopen')}>Вернуться к редактированию</button></>}
+    {doc.stage!=='final'&&<>{!demo&&!testPayment&&doc.billing?.state==='paid'&&<p className="ai-allowance" role="status">Осталось ИИ-операций: <strong>{doc.billing.aiRemaining} из 2</strong>. Правки и повторные проверки учитываются вместе. Ручные правки и скачивание без ограничений.</p>}<button className="button secondary full" disabled={!!busy||edit||Boolean(documentAi&&aiExhausted)} onClick={()=>action('review')}><RefreshCw size={16}/>{documentAi?'Проверить с ИИ':'Проверить заполненность'}</button>{documentAi&&<form className="revision-input" onSubmit={e=>{e.preventDefault();if(message.trim())action('revise',{text:message.trim()})}}><label>Уточните условия</label><textarea rows={3} maxLength={12000} placeholder="Например: оплата полностью после приёмки" value={message} onChange={e=>setMessage(e.target.value)}/><button className="button secondary full" disabled={!!busy||edit||aiExhausted||!message.trim()}><Sparkles size={15}/>Внести правки с ИИ</button></form>}<button className="button primary full finish" disabled={!!busy||edit} onClick={()=>setConfirm('finalize')}>Сохранить итоговую версию<Check size={16}/></button></>}{doc.stage==='final'&&<><button data-guide="download-document" className="button primary full" onClick={()=>exportDoc('docx')}><Download size={16}/>Скачать Word</button><button className="text-button reopen" disabled={!!busy} onClick={()=>action('reopen')}>Вернуться к редактированию</button></>}
     </>}
     {tab==='history'&&<div className="history-panel"><h3>Каждое изменение сохранено</h3><p className="muted">Предыдущие версии можно просмотреть и восстановить.</p>{doc.versions.slice().reverse().map(v=><div className="version" key={v.number}><span className="version-number">{v.number}</span><div><strong>{v.label}</strong><small>{new Date(v.at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</small><div><button className="text-button" onClick={()=>setPreviewVersion(v.number)}>Посмотреть</button>{v.number!==doc.versions.at(-1)?.number&&<button className="text-button" disabled={!!busy||edit} onClick={()=>action('restore',{version:v.number})}>Восстановить</button>}</div></div></div>)}</div>}
     {tab==='context'&&<div className="context-panel"><h3>Исходные условия</h3><dl>{Object.entries(doc.facts).filter(([,v])=>v).map(([k,v])=><div key={k}><dt>{fields(doc.kind).find(f=>f.key===k)?.label||k}</dt><dd>{v}</dd></div>)}</dl>{doc.context&&<><h4>Особые пожелания</h4><p>{doc.context}</p></>}{doc.messages.filter(m=>m.role==='user').length>0&&<><h4>Ответы в интервью</h4>{doc.messages.filter(m=>m.role==='user').map(m=><p key={m.id}>{m.text}</p>)}</>}<div className="aside-note"><p>Здесь собраны сведения, на основе которых подготовлен договор. Сверьте их с вашими договорённостями.</p></div></div>}

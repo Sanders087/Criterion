@@ -6,6 +6,7 @@ export const INCLUDED_AI_OPERATIONS = 2;
 export type Billing = {
   state:string; locked:boolean; price:number; aiRemaining:number|null; checkRequired?:boolean;
   activePayment?: {packageId:PackageId; name:string; url:string|null};
+  testOrder?: {id:string; status:string; packageId:PackageId};
 };
 export type BillingRow = {body:string; revision:number; billingState:string; aiOperationsUsed:number;selectedPackage?:string|null};
 export function hasAccess(state:string){return state==='paid'||state==='legacy'}
