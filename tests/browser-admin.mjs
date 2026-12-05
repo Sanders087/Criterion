@@ -107,6 +107,28 @@ async function testVideoPurchase(admin,customer,fixture) {
   await results.getByRole('link',{name:'Скачать подписанный PDF'}).waitFor();
   await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
   await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===64);
+  const externalVideo='https://video.example.test/review/personal';
+  await admin.getByRole('combobox',{name:'Способ выдачи'}).selectOption('link');
+  await admin.getByLabel('Ссылка на персональное видео').fill(externalVideo);
+  // Choosing a new format keeps the published file available until the operator submits the change.
+  await results.getByRole('button',{name:'Обновить статус'}).click();
+  await results.locator('video[controls]').waitFor();
+  await admin.getByRole('button',{name:'Выдать ссылку',exact:true}).click();
+  await admin.getByText('Ссылка на видео доступна клиенту.',{exact:true}).waitFor();
+  await results.getByRole('button',{name:'Обновить статус'}).click();
+  const issuedVideo=results.getByRole('link',{name:'Открыть персональное видео',exact:true});
+  await issuedVideo.waitFor();
+  assert.equal(await results.locator('video').count(),0);
+  assert.equal(await issuedVideo.getAttribute('href'),externalVideo);
+  assert.equal(await issuedVideo.getAttribute('target'),'_blank');
+  assert.match(await issuedVideo.getAttribute('rel'),/\bnoreferrer\b/);
+  // The external host is represented by a local response, including the new-tab navigation.
+  await customer.context().route(externalVideo,route=>route.fulfill({contentType:'text/plain',body:'synthetic video host'}));
+  const opened=customer.waitForEvent('popup');
+  await issuedVideo.click();
+  const viewer=await opened;
+  await viewer.waitForURL(externalVideo);
+  await viewer.close();
   assert.deepEqual(bankRequests,[]);
 }
 try {

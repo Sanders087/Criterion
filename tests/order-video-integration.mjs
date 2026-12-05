@@ -72,6 +72,9 @@ function put(id, upload, index, bytes, {headers={},...options}={}) {
 function publish(id, upload, options={}) {
   return request(orderPath(id)+'/video', { method:'PATCH', body:{uploadId:upload}, ...options });
 }
+function shareLink(id, version, url, options={}) {
+  return request(orderPath(id), {method:'PATCH', body:{action:'video',version,url}, ...options});
+}
 function media(id, options={}) { return request(orderPath(id)+'/video', {role:'buyer',...options}); }
 async function state(id) { return (await request(orderPath(id),{role:'buyer'})).json(); }
 async function expectBytes(response, data) {
@@ -206,6 +209,7 @@ try {
   await put(videoOrder,beforeRefund,0,replacement);
   db.prepare("UPDATE payment_orders SET status='REFUNDED' WHERE id=?").bind(videoOrder).run();
   await publish(videoOrder,beforeRefund,{expected:[404,409]});
+  await shareLink(videoOrder,3,legacyLink,{expected:409});
   for (const role of ['buyer','operator','admin']) await media(videoOrder,{role,expected:404});
   assert.equal((await state(videoOrder)).videoFileReady,false);
   const refunded=(await (await request('/api/workspace',{role:'buyer'})).json())
@@ -225,5 +229,55 @@ try {
   assert.deepEqual(winners.map(r=>r.status).sort(),[200,409]);
   assert.equal((await state(competing)).version,1);
   await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
-  console.log('Private order video passed:',checks,'HTTP checks for upload, replacement, playback, ranges, paid access and retries.');
+
+  const link='https://media.example.test/share/review?access=private-fixture#video';
+  const version=(await state(videoOrder)).version;
+  await shareLink(videoOrder,version,link,{role:null,expected:401});
+  await shareLink(videoOrder,version,link,{role:'buyer',expected:403});
+  for (const role of ['stranger','support']) await shareLink(videoOrder,version,link,{role,expected:404});
+  await shareLink(videoOrder,version,link,{headers:{Origin:'https://outside.test'},expected:403});
+  for (const id of ['without-video','not-paid']) await shareLink(id,0,link,{expected:404});
+  for (const url of ['http://media.example.test/video','https://user:pass@media.example.test/video',
+    'https:relative.example','https://media.example.test/part\nnext']) {
+    await shareLink(videoOrder,version,url,{expected:400});
+  }
+  await shareLink(videoOrder,version-1,link,{expected:409});
+  await expectBytes(await media(videoOrder),replacement);
+
+  // An unsuccessful publication must preserve both the current video and the in-flight replacement.
+  db.prepare("CREATE TRIGGER reject_test_link BEFORE INSERT ON order_service_events WHEN NEW.action='video' BEGIN SELECT RAISE(ABORT,'audit fixture'); END").run();
+  try { await shareLink(videoOrder,version,link,{expected:500}); }
+  finally { db.prepare('DROP TRIGGER reject_test_link').run(); }
+  assert.equal((await state(videoOrder)).version,version);
+  await expectBytes(await media(videoOrder),replacement);
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(beforeRefund).first().n,1);
+
+  const linked=await (await shareLink(videoOrder,version,link,{role:'admin'})).json();
+  assert.equal(linked.version,version+1);
+  assert.equal(linked.videoUrl,link);
+  assert.equal(linked.videoFileReady,false);
+  assert.equal(linked.complete,true);
+  assert.equal((await state(videoOrder)).videoUrl,link);
+  assert.ok(!app.logs().includes('access=private-fixture'),'private video URL must stay out of request logs');
+  const linkedSummary=(await (await request('/api/workspace',{role:'buyer'})).json())
+    .documents.find(doc=>doc.id===documentId).order;
+  assert.equal(linkedSummary.videoReady,true);
+  await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer',expected:404});
+  await media(videoOrder,{expected:404});
+  await publish(videoOrder,beforeRefund,{expected:[404,409]});
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_uploads WHERE order_id=?').bind(videoOrder).first().n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id IN (?,?)').bind(second,beforeRefund).first().n,0);
+  assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND actor='admin' AND action='video'").bind(videoOrder).first().n,1);
+  await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
+
+  const backToFile=await uploadId(videoOrder,linked.version,replacement.length);
+  await put(videoOrder,backToFile,0,replacement);
+  assert.equal((await state(videoOrder)).videoUrl,link);
+  const published=await (await publish(videoOrder,backToFile)).json();
+  assert.equal(published.version,linked.version+1);
+  assert.equal(published.videoFileReady,true);
+  assert.equal(published.videoUrl,null);
+  await shareLink(videoOrder,linked.version,link,{expected:409});
+  await expectBytes(await media(videoOrder),replacement);
+  console.log('Private order video passed:',checks,'HTTP checks for files and links, atomic replacement, playback, ranges, paid access and retries.');
 } finally { await app.dispose(); }

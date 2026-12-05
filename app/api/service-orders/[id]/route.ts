@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { identity, json, apiDefaults, apiRoute, readBody, HttpError } from '../../../../lib/criterion/server';
 import { sameOrigin } from '../../../../lib/criterion/request-security';
 import { getServiceOrder, isOrderOperator, presentOrder, updateServiceOrder } from '../../../../lib/criterion/service-orders';
+import { isVideoLink } from '../../../../lib/criterion/video-limits';
 
 const https = z.string().max(2000).refine(value => {
   try {
@@ -9,9 +10,10 @@ const https = z.string().max(2000).refine(value => {
     return url.protocol === 'https:' && !url.username && !url.password;
   } catch { return false; }
 }, 'Нужна HTTPS-ссылка');
+const videoUrl = z.string().refine(isVideoLink, 'Укажите полную HTTPS-ссылку на видео без логина и пароля.');
 const version = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const schema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('video'), version, url: https }).strict(),
+  z.object({ action: z.literal('video'), version, url: videoUrl }).strict(),
   z.object({ action: z.literal('offer'), version, at: z.string().datetime({offset:true}), timezone: z.string().min(1).max(100), url: https }).strict(),
   z.object({ action: z.literal('accept'), version }).strict(),
   z.object({ action: z.literal('complete'), version }).strict(),

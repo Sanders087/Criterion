@@ -104,7 +104,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
             </label>
             <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small>
           </section>}
-          {order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy} refresh={refreshOrder}/>}
+          {order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
+            refresh={refreshOrder} update={update}/>}
           {order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}

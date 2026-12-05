@@ -56,7 +56,8 @@
 .operator-detail .order-video-upload form>button {justify-self: start;}
 .operator-detail .order-video-upload .order-video,.operator-detail .order-video-upload>a {display: block; margin-bottom: 16px;}
 .opd-meeting-fields {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,170px),1fr)); gap: 12px;}
-.operator-detail .opd-meeting-form :is(input,select) {
+.operator-detail .opd-meeting-form :is(input,select),
+.operator-detail .order-video-upload :is(input[type=url],select) {
   display: block; min-height: 42px; padding: 8px 10px; border: 1px solid var(--opd-border);
   border-radius: 6px; color: var(--ink); background: var(--field); font: inherit;
 }

@@ -138,12 +138,14 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
   }
   const db = env.DB;
   const changed = db.writeTransaction(() => {
+    if (change.action === 'video' && !isOrderOperator(actor)) throw new HttpError(403, 'Недостаточно прав для выдачи видео.');
+    const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
-      WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql}`).bind(...args, now, id, version).run();
+      WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql} ${requiredPackage}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
-    // Clients on older releases can still replace a file with a legacy link.
+    // Publishing the link retires both the current file and pending uploads in the same transaction.
     if (update.meta.changes && change.action === 'video') {
       db.prepare('DELETE FROM order_video_uploads WHERE order_id=?').bind(id).run();
     }
