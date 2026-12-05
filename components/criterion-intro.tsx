@@ -6,17 +6,18 @@ export function CriterionIntro(){
  const canvas=useRef<HTMLCanvasElement>(null);
  const [visible,setVisible]=useState(false);
  const [preview,setPreview]=useState(false);
+ const close=()=>{document.documentElement.dataset.criterionIntro='done';setVisible(false);};
  useEffect(()=>{
-  if(location.pathname!=='/'||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  if(location.pathname!=='/'||matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.dataset.criterionIntro='done';return;}
+  document.documentElement.dataset.criterionIntro='pending';
   setPreview(process.env.NODE_ENV==='development'&&new URLSearchParams(location.search).get('intro')==='preview');
   setVisible(true);
  },[]);
  useEffect(()=>{
   if(!visible)return;
   const el=canvas.current,ctx=el?.getContext('2d');
-  if(!el||!ctx){setVisible(false);return;}
+  if(!el||!ctx){close();return;}
   let frame=0,disposed=false,start=0;
-  const close=()=>setVisible(false);
   const key=(e:KeyboardEvent)=>{if(e.key==='Escape')close();};
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const motion=()=>{if(reduced.matches)close();};
@@ -65,5 +66,5 @@ export function CriterionIntro(){
   return()=>{disposed=true;cancelAnimationFrame(frame);clearTimeout(deadline);window.removeEventListener('keydown',key);reduced.removeEventListener('change',motion);document.body.style.overflow=oldOverflow;if(shell)shell.inert=oldInert;if(previousFocus instanceof HTMLElement&&previousFocus!==document.body)previousFocus.focus({preventScroll:true});};
  },[visible,preview]);
  if(!visible)return null;
- return <div className="criterion-intro" data-preview={preview||undefined} aria-label="Заставка Criterion"><div className="intro-grid"/><canvas ref={canvas} aria-hidden="true"/><div className="intro-caption"><span>ИЗ РАЗГОВОРА — ДОГОВОР</span><i/></div><button className="intro-skip" autoFocus onClick={()=>setVisible(false)}>Перейти к работе <span aria-hidden="true">↗</span></button></div>;
+ return <div className="criterion-intro" data-preview={preview||undefined} aria-label="Заставка Criterion"><div className="intro-grid"/><canvas ref={canvas} aria-hidden="true"/><div className="intro-caption"><span>ИЗ РАЗГОВОРА — ДОГОВОР</span><i/></div><button className="intro-skip" autoFocus onClick={close}>Перейти к работе <span aria-hidden="true">↗</span></button></div>;
 }
