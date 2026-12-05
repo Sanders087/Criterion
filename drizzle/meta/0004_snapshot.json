@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "3224a293-1279-42b4-b869-231513748359",
+  "id": "5e968aa8-8bca-4439-b3c7-c32562997825",
   "prevId": "d07a2b02-334d-455b-a459-0d19e756ede6",
   "tables": {
     "accounts": {
@@ -183,13 +183,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "selected_package": {
-          "name": "selected_package",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "billing_state": {
           "name": "billing_state",
           "type": "text",
@@ -289,6 +282,73 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "mail_attempts": {
+      "name": "mail_attempts",
+      "columns": {
+        "operation_id": {
+          "name": "operation_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "mail_type": {
+          "name": "mail_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider_message_id": {
+          "name": "provider_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "mail_attempts_created_at": {
+          "name": "mail_attempts_created_at",
+          "columns": [
+            "created_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "materials": {
       "name": "materials",
       "columns": {
@@ -315,59 +375,6 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "order_service_events": {
-      "name": "order_service_events",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "order_id": {
-          "name": "order_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "actor": {
-          "name": "actor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "action": {
-          "name": "action",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "order_service_events_order": {
-          "name": "order_service_events_order",
-          "columns": [
-            "order_id"
-          ],
-          "isUnique": false
-        }
-      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -524,59 +531,16 @@
           "autoincrement": false,
           "default": 0
         },
-        "package_snapshot": {
-          "name": "package_snapshot",
-          "type": "text",
+        "first_missing_at": {
+          "name": "first_missing_at",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": "'{\"id\":\"contract\",\"name\":\"Договор\",\"amount\":19900,\"signature\":false,\"video\":false,\"consultationMinutes\":0,\"contents\":[\"Договор под вашу ситуацию\"],\"terms\":[\"Договор доступен после подтверждения оплаты банком.\"]}'"
+          "default": 0
         },
-        "signature_file": {
-          "name": "signature_file",
-          "type": "blob",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "video_url": {
-          "name": "video_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "consultation_at": {
-          "name": "consultation_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "consultation_timezone": {
-          "name": "consultation_timezone",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "meeting_url": {
-          "name": "meeting_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "consultation_status": {
-          "name": "consultation_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'pending'"
-        },
-        "fulfillment_revision": {
-          "name": "fulfillment_revision",
+        "cancel_requested_at": {
+          "name": "cancel_requested_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,

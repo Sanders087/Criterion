@@ -1,16 +1,21 @@
 import {attachOrder} from '../../../../lib/criterion/service-orders';
+import { diagnostic } from '../../../../lib/diagnostics.mjs';
+import { runOperation } from '../../../../lib/request-context.mjs';
+import { observeOperation, reportSuppressed } from '../../../../lib/criterion/api-observability';
+import { AppError } from '../../../../lib/criterion/app-error';
 import { z } from 'zod';
 import { and,eq,or,isNull,lt,sql } from 'drizzle-orm';
 import { getDb } from '../../../../db';
 import { documents } from '../../../../db/schema';
-import { identity,json,failure,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
+import { identity,json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
 import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../lib/criterion/domain';
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
+import { presentPaymentDocument } from '../../../../lib/criterion/payments';
 import { presentContract,hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
 const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().min(1).max(200),content:z.string().max(18000)})).min(3).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional()});
 type Context={params:Promise<{id:string}>};
-export async function GET(_req:Request,context:Context){try{const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await attachOrder(presentContract(row),user.userId))}catch(e){return failure(e)}}
-export async function PATCH(req:Request,context:Context){let lockToken:string|undefined;let id='';let owner='';try{
+export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await attachOrder(await presentPaymentDocument(row,user.userId),user.userId))});
+export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Context) => runOperation(async () => {let lockToken:string|undefined;let id='';let owner='';try{
  const user=await identity();owner=user.userId;id=(await context.params).id;const data=schema.parse(await readBody(req));const db=getDb();
  const [row]=await db.select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));if(!row)throw new HttpError(404,'Документ не найден.');
  if(row.revision!==data.revision)throw new HttpError(409,'Документ изменён в другой вкладке. Откройте его заново, чтобы не потерять изменения.');
@@ -21,7 +26,7 @@ export async function PATCH(req:Request,context:Context){let lockToken:string|un
   const deleted=await db.delete(documents).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE active_document=${id} AND (status NOT IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') OR (status IN ('CONFIRMED','PARTIAL_REFUNDED') AND json_extract(package_snapshot,'$.signature')=1)))`)).returning({id:documents.id});
   if(!deleted.length)throw new HttpError(409,'Сначала завершите оплату или дождитесь её отмены. Договор сохранён.');return json({deleted:true});
  }
- let doc:Contract=unpack(row);
+ const doc:Contract=unpack(row);
  if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть полный текст, редактирование и скачивание.');
  const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&Boolean(runtime().OPENAI_API_KEY)));
  if(usesPaidAI&&row.aiOperationsUsed>=INCLUDED_AI_OPERATIONS)throw new HttpError(402,'Две включённые ИИ-операции использованы. Ручное редактирование и скачивание остаются доступны.');
@@ -33,11 +38,11 @@ export async function PATCH(req:Request,context:Context){let lockToken:string|un
  if(data.action==='message'){
   if(doc.mode!=='ai'||!data.text)throw new HttpError(400,'Сообщения доступны в режиме ИИ-интервью.');
   if(doc.messages.length>=80)throw new HttpError(400,'Интервью достигло лимита. Перейдите к черновику.');
-  doc.messages.push({id:crypto.randomUUID(),role:'user',text:data.text,at});const reply=await interview(runtime(),doc,materials);doc.facts=mergeFacts(doc,reply.facts);doc.stage=reply.ready?'ready':'interview';doc.messages.push({id:crypto.randomUUID(),role:'assistant',text:reply.reply,at});
+  doc.messages.push({id:crypto.randomUUID(),role:'user',text:data.text,at});const reply=await observeOperation('ai', 'generation', () => interview(runtime(),doc,materials));doc.facts=mergeFacts(doc,reply.facts);doc.stage=reply.ready?'ready':'interview';doc.messages.push({id:crypto.randomUUID(),role:'assistant',text:reply.reply,at});
  }
  if(data.action==='generate'){
   doc.materialsSnapshot=materials;
-  if(doc.mode==='ai'||Boolean(runtime().OPENAI_API_KEY)){const result=await generate(runtime(),doc,materials);doc.sections=result.sections;doc.engine='ai';doc.issues=[...result.issues,...review(doc)];}
+  if(doc.mode==='ai'||Boolean(runtime().OPENAI_API_KEY)){const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials));doc.sections=result.sections;doc.engine='ai';doc.issues=[...result.issues,...review(doc)];}
   else{if(materials.template.trim())throw new HttpError(400,'Авторский шаблон подключён. Для его применения нужен ИИ. Базовая анкета не будет подменять этот шаблон.');doc.sections=draftTemplate(doc);doc.engine='template';doc.issues=review(doc)}
   doc.stage='review';doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Первый черновик'));
  }
@@ -49,10 +54,10 @@ export async function PATCH(req:Request,context:Context){let lockToken:string|un
  }
  if(data.action==='revise'){
   if(!data.text)throw new HttpError(400,'Опишите изменение.');
-  const result=await generate(runtime(),doc,materials,data.text);doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
+  const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
  }
  if(data.action==='review'){
-  doc.issues=review(doc);if(runtime().OPENAI_API_KEY)doc.issues=[...await reviewAI(runtime(),doc,materials),...doc.issues];doc.reviewedAt=at;doc.versions.push(snapshot(doc,runtime().OPENAI_API_KEY?'ИИ-проверка':'Проверка заполненности'));
+  doc.issues=review(doc);if(runtime().OPENAI_API_KEY)doc.issues=[...await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)),...doc.issues];doc.reviewedAt=at;doc.versions.push(snapshot(doc,runtime().OPENAI_API_KEY?'ИИ-проверка':'Проверка заполненности'));
  }
  if(data.action==='finalize'){
   if(!data.acknowledge)throw new HttpError(400,'Подтвердите, что просмотрели текст и замечания.');
@@ -64,7 +69,22 @@ export async function PATCH(req:Request,context:Context){let lockToken:string|un
  }
  if(doc.versions.length>80)throw new HttpError(400,'Достигнут лимит 80 версий. Скачайте документ и создайте новую сессию.');
  doc.updatedAt=at;doc.revision=data.revision+1;
- const saved=await db.update(documents).set({body:JSON.stringify(doc),title:doc.title,stage:doc.stage,revision:doc.revision,updatedAt:at,lockToken:null,lockUntil:null,...(usesPaidAI?{aiOperationsUsed:row.aiOperationsUsed+1}:{})}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),eq(documents.revision,data.revision),eq(documents.billingState,row.billingState),...(usesPaidAI?[eq(documents.aiOperationsUsed,row.aiOperationsUsed)]:[]))).returning();
- if(!saved.length)throw new HttpError(409,'Документ был обновлён параллельно. Откройте последнюю версию.');
+ const saveStart = performance.now();
+ diagnostic('document.revision_save_started',{stage:'document_save'});
+ const revisionUpdate = getDb('document.save_revision').update(documents).set({body:JSON.stringify(doc),title:doc.title,stage:doc.stage,revision:doc.revision,updatedAt:at,lockToken:null,lockUntil:null,...(usesPaidAI?{aiOperationsUsed:row.aiOperationsUsed+1}:{})}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),eq(documents.revision,data.revision),eq(documents.billingState,row.billingState),...(usesPaidAI?[eq(documents.aiOperationsUsed,row.aiOperationsUsed)]:[]))).returning();
+ let saved: Awaited<typeof revisionUpdate>;
+ try {
+  saved = await revisionUpdate;
+  if (!saved.length) throw new AppError({code:'DOCUMENT_SAVE_FAILED',status:409,publicMessage:'Документ был обновлён параллельно. Откройте последнюю версию.',
+   service:'database',stage:'document_save',retryable:false});
+  diagnostic('document.revision_saved',{stage:'document_save',durationMs:Math.round(performance.now()-saveStart)});
+ } catch (cause) {
+  diagnostic('document.revision_save_failed',{stage:'document_save',errorCode:'DOCUMENT_SAVE_FAILED',durationMs:Math.round(performance.now()-saveStart)},'error');
+  if (cause instanceof AppError) throw cause;
+  throw new AppError({code:'DOCUMENT_SAVE_FAILED',status:500,publicMessage:'Не удалось сохранить новую версию договора. Проверьте состояние документа.',
+   service:'database',stage:'document_save',cause,retryable:false});
+ }
  return json(await attachOrder(presentContract(saved[0]),owner));
-}catch(e){return failure(e)}finally{if(lockToken&&id&&owner)try{await getDb().update(documents).set({lockToken:null,lockUntil:null}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken)))}catch{}}}
+}finally{if(lockToken&&id&&owner)try{await getDb().update(documents).set({lockToken:null,lockUntil:null}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken)))}catch(cause){reportSuppressed(new AppError({code:'CLEANUP_FAILED', status:500, publicMessage:'Не удалось освободить блокировку документа.', service:'database', stage:'cleanup', cause}));}}}));
+
+export const { POST, PUT, DELETE, OPTIONS } = apiDefaults('/api/documents/[id]', ['GET', 'PATCH']);

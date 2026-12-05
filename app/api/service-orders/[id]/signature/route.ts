@@ -1,14 +1,14 @@
 import {env} from '../../../../../lib/runtime';
-import {identity,failure,json,HttpError} from '../../../../../lib/criterion/server';
+import {identity,apiRoute,apiDefaults,json,HttpError} from '../../../../../lib/criterion/server';
 import {sameOrigin} from '../../../../../lib/criterion/request-security';
 import {getServiceOrder,isOrderOperator,presentOrder} from '../../../../../lib/criterion/service-orders';
 type Context={params:Promise<{id:string}>};
-export async function GET(_req:Request,context:Context){try{
+export const GET = apiRoute('/api/service-orders/[id]/signature', async (_req:Request,context:Context) => {
  const user=await identity(),row=await getServiceOrder((await context.params).id,user.userId,isOrderOperator(user.userId));
  if(!presentOrder(row).signatureReady||!row.signature_file)throw new HttpError(404,'Подписанный документ пока не доступен.');
  return new Response(new Uint8Array(row.signature_file),{headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="Criterion-signed.pdf"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-}catch(e){return failure(e)}}
-export async function PUT(req:Request,context:Context){try{
+});
+export const PUT = apiRoute('/api/service-orders/[id]/signature', async (req:Request,context:Context) => {
  const user=await identity();if(!isOrderOperator(user.userId)||!sameOrigin(req))throw new HttpError(403,'Недостаточно прав.');
  const row=await getServiceOrder((await context.params).id,user.userId,true),order=presentOrder(row);
  if(!order.paid||!order.snapshot.signature)throw new HttpError(409,'Подпись недоступна для этого заказа.');
@@ -21,4 +21,6 @@ export async function PUT(req:Request,context:Context){try{
  if(!updated)throw new HttpError(409,'Заказ изменился. Обновите страницу.');
  await env.DB.prepare('INSERT INTO order_service_events VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),row.id,user.userId,'signature',Date.now()).run();
  return json(presentOrder(await getServiceOrder(row.id,user.userId,true)));
-}catch(e){return failure(e)}}
+});
+
+export const { POST, PATCH, DELETE, OPTIONS } = apiDefaults('/api/service-orders/[id]/signature', ["GET","PUT"]);

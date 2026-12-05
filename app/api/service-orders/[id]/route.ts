@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {env} from '../../../../lib/runtime';
-import {identity,json,failure,readBody,HttpError} from '../../../../lib/criterion/server';
+import {identity,json,apiRoute,apiDefaults,readBody,HttpError} from '../../../../lib/criterion/server';
 import {sameOrigin} from '../../../../lib/criterion/request-security';
 import {getServiceOrder,isOrderOperator,presentOrder} from '../../../../lib/criterion/service-orders';
 const https=z.string().url().max(2000).refine(v=>{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password},'Нужна HTTPS-ссылка');
@@ -11,8 +11,8 @@ const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('complete'),version:z.number().int().nonnegative()}).strict(),
 ]);
 type Context={params:Promise<{id:string}>};
-export async function GET(_req:Request,context:Context){try{const user=await identity();return json(presentOrder(await getServiceOrder((await context.params).id,user.userId,isOrderOperator(user.userId))))}catch(e){return failure(e)}}
-export async function PATCH(req:Request,context:Context){try{
+export const GET = apiRoute('/api/service-orders/[id]', async (_req:Request,context:Context) => {const user=await identity();return json(presentOrder(await getServiceOrder((await context.params).id,user.userId,isOrderOperator(user.userId))))});
+export const PATCH = apiRoute('/api/service-orders/[id]', async (req:Request,context:Context) => {
  const user=await identity();if(!sameOrigin(req))throw new HttpError(403,'Запрос должен исходить из этого приложения.');
  const data=schema.parse(await readBody(req)),operator=isOrderOperator(user.userId);
  const row=await getServiceOrder((await context.params).id,user.userId,operator),order=presentOrder(row);
@@ -40,4 +40,6 @@ export async function PATCH(req:Request,context:Context){try{
  if(!updated)throw new HttpError(409,'Заказ изменился. Обновите страницу.');
  await env.DB.prepare('INSERT INTO order_service_events VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),row.id,user.userId,data.action,Date.now()).run();
  return json(presentOrder(await getServiceOrder(row.id,user.userId,operator)));
-}catch(e){return failure(e)}}
+});
+
+export const { POST, PUT, DELETE, OPTIONS } = apiDefaults('/api/service-orders/[id]', ["GET","PATCH"]);

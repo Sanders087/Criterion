@@ -1,6 +1,10 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { databaseFailure } from '../lib/diagnostic-storage.mjs';
+import { startBackupSchedule } from './backup-schedule.mjs';
+import { startStorageMonitor } from '../lib/storage-monitor.mjs';
 import { getDatabase } from '../db/sqlite.mjs';
+import { backupBeforeMigration } from './backup-before-migration.mjs';
 import { diagnostic, safeErrorCode, storageSnapshot, integrationConfiguration } from '../lib/diagnostics.mjs';
 
 let phase = 'configuration';
@@ -14,6 +18,9 @@ try {
   const configuredPath = process.env.DATABASE_PATH || (process.env.NODE_ENV === 'production' ? '' : 'work/criterion.sqlite');
   const beforeOpen = configuredPath ? storageSnapshot(configuredPath, 'before_open') : null;
   process.env.MIGRATIONS_DIR ||= resolve('drizzle');
+  phase = 'backup_before_migrations';
+  if (configuredPath && await backupBeforeMigration(configuredPath,process.env.MIGRATIONS_DIR))
+    console.log('Criterion: pre-migration database backup verified.');
   phase = 'database_open_and_migrations';
   const database = getDatabase();
   try {
@@ -22,6 +29,8 @@ try {
     const journalMode = database.prepare('PRAGMA journal_mode').first().journal_mode;
     diagnostic('database.ready', { databasePath: actual.file, existedBeforeOpen: beforeOpen?.database.exists ?? null, queryOk, migrationsOk: true, journalMode });
     storageSnapshot(actual.file, 'after_open');
+    startStorageMonitor(actual.file);
+    startBackupSchedule(actual.file);
   } finally {
     database.close();
     delete globalThis[Symbol.for('criterion.sqlite.connection')];
@@ -31,7 +40,8 @@ try {
   diagnostic('site.starting');
   await import(pathToFileURL(resolve(process.argv[2] || '.next/standalone/server.js')).href);
 } catch (error) {
-  diagnostic('startup.failed', { phase, errorCode: safeErrorCode(error) }, 'error');
+  const databaseCode = phase === 'database_open_and_migrations' ? databaseFailure(error)?.errorCode : undefined;
+  diagnostic('startup.failed', { phase, errorCode: databaseCode || safeErrorCode(error) }, 'error');
   console.error('Criterion: site startup failed. Check AUTH_PUBLIC_URL, database permissions and migration files.');
   process.exitCode = 1;
 }

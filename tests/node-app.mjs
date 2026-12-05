@@ -44,14 +44,14 @@ export async function createTestApp({ bindings = {}, fetchMock = createFetchMock
   const child = fork(join(root, 'scripts/start-site.mjs'), [], { cwd: root, env,
     execArgv: ['--import', new URL('./provider-preload.mjs', import.meta.url).href], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let output = '', exited = false;
-  child.stdout.on('data', data => { output = (output + data).slice(-8000); });
-  child.stderr.on('data', data => { output = (output + data).slice(-8000); });
+  child.stdout.on('data', data => { output = (output + data).slice(-64000); });
+  child.stderr.on('data', data => { output = (output + data).slice(-64000); });
   const exit = once(child, 'exit').then(() => { exited = true; });
   child.on('message', async message => {
     if (message?.type !== 'fetch') return;
     let result;
     try { result = await fetchMock.dispatch(message); }
-    catch (error) { result = { error: error.message }; }
+    catch (error) { result = { error: error.message, timeout: error.name === 'TimeoutError' }; }
     if (child.connected) child.send({ type: 'fetch-result', id: message.id, ...result });
   });
   async function dispose() {

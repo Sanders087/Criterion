@@ -18,8 +18,27 @@ export const paymentOrders = sqliteTable('payment_orders', {
   statusRank: integer('status_rank').notNull().default(0), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
   checkedAt: integer('checked_at').notNull().default(0),
   packageSnapshot:text('package_snapshot').notNull().default('{"id":"contract","name":"Договор","amount":19900,"signature":false,"video":false,"consultationMinutes":0,"contents":["Договор под вашу ситуацию"],"terms":["Договор доступен после подтверждения оплаты банком."]}'), signatureFile:blob('signature_file',{mode:'buffer'}), videoUrl:text('video_url'), consultationAt:text('consultation_at'), consultationTimezone:text('consultation_timezone'), meetingUrl:text('meeting_url'), consultationStatus:text('consultation_status').notNull().default('pending'), fulfillmentRevision:integer('fulfillment_revision').notNull().default(0),
-}, t => [uniqueIndex('payment_orders_active_document').on(t.activeDocument), uniqueIndex('payment_orders_payment_id').on(t.paymentId), index('payment_orders_document').on(t.documentId)]);
+  firstMissingAt: integer('first_missing_at').notNull().default(0), cancelRequestedAt: integer('cancel_requested_at').notNull().default(0),
+  reconcileAttempts: integer('reconcile_attempts').notNull().default(0), reconcileNextAt: integer('reconcile_next_at').notNull().default(0),
+  reconcileLeaseUntil: integer('reconcile_lease_until').notNull().default(0), notificationFailedAt: integer('notification_failed_at').notNull().default(0),
+}, t => [uniqueIndex('payment_orders_active_document').on(t.activeDocument), uniqueIndex('payment_orders_payment_id').on(t.paymentId), index('payment_orders_document').on(t.documentId),
+  index('payment_orders_reconcile_due').on(t.reconcileNextAt,t.updatedAt)]);
+export const paymentReconciliationClock = sqliteTable('payment_reconciliation_clock', {
+  id: integer('id').primaryKey(), token: text('token').notNull(), availableAt: integer('available_at').notNull(),
+});
 export const paymentEvents = sqliteTable('payment_events', {
   id: text('id').primaryKey(), orderId: text('order_id').notNull(), status: text('status').notNull(), amount: integer('amount').notNull(), createdAt: integer('created_at').notNull(),
 }, t => [uniqueIndex('payment_events_once').on(t.orderId,t.status,t.amount)]);
+
+// Delivery attempts outlive single-use tokens and never store recipients or token hashes.
+export const mailAttempts = sqliteTable('mail_attempts', {
+  operationId: text('operation_id').primaryKey(),
+  mailType: text('mail_type').notNull(),
+  providerMessageId: text('provider_message_id'),
+  status: text('status').notNull(),
+  errorCode: text('error_code'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, table => [index('mail_attempts_created_at').on(table.createdAt)]);
+
 export const orderServiceEvents = sqliteTable('order_service_events', {id:text('id').primaryKey(),orderId:text('order_id').notNull(),actor:text('actor').notNull(),action:text('action').notNull(),createdAt:integer('created_at').notNull()},t=>[index('order_service_events_order').on(t.orderId)]);
