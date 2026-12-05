@@ -1,11 +1,21 @@
-# Direct T-Bank transport on Amvera
+# Прямое подключение к Т-Банку на Amvera
 
-Set TBANK_TRANSPORT=direct at runtime to send bank requests directly from the application. The existing terminal, password, API URL and receipt settings remain in use. Existing TBANK_GATEWAY_URL, TBANK_GATEWAY_SECRET and TBANK_NOTIFICATION_URL are retained but ignored in direct mode. New orders use TBANK_PUBLIC_URL + /api/payments/tbank/notification for callbacks.
+В этой конфигурации Next.js сам отправляет запросы в банк. Оператор настраивает в Amvera параметры этапа **«Запуск»** для конкретного приложения.
 
-The transport only accepts HTTPS and the four supported methods on the existing bank host allowlist. Bank CAs already present in the repository are copied into the runtime image and used only by the bank HTTPS agent. Certificate and hostname checks remain enabled. Redirects are never followed, the existing operation deadline is preserved, and responses are bounded to 1 MiB.
+| Переменная | Значение и источник |
+|---|---|
+| `TBANK_ENABLED` | `true` включает приём платежей при корректной конфигурации магазина и чеков. |
+| `TBANK_TRANSPORT` | `direct` выбирает прямое HTTPS-подключение. Переменные ранее настроенного шлюза игнорируются. |
+| `TBANK_MODE`, `TBANK_TERMINAL_KEY` | Для боевого терминала укажите `live` и выданный банком ключ. Для банковского DEMO-теста запросите отдельный тестовый терминал и его пароль. Одно изменение метки режима не превращает действующий терминал в тестовый. |
+| `TBANK_PASSWORD` или `TBANK_PASSWORD_BASE64` | Задайте ровно один **секрет** данного терминала. Для ограничений интерфейса Amvera поддерживается Base64 исходных байтов UTF-8. [Подготовка значения](../README.md#почта-и-оплата) |
+| `TBANK_PUBLIC_URL` | Публичный HTTPS-адрес текущего магазина без пути. Для рабочего сайта — `https://criterion.andreyvitko.com`, для стенда — его собственный адрес. |
+| `TBANK_API_URL` | По умолчанию `https://securepay.tinkoff.ru/v2/`. Для другого поддерживаемого адреса применяйте настройки, предоставленные банком для этого терминала. |
+| `TBANK_RECEIPT_MODE` | Режим чеков `bank` или `external` в соответствии с подключённой схемой. При `bank` заполните `TBANK_TAXATION`, `TBANK_TAX`, `TBANK_PAYMENT_METHOD` и `TBANK_PAYMENT_OBJECT` согласованными для продавца значениями. |
 
-Rollback: unset TBANK_TRANSPORT and restart, or redeploy parent 37c5705f13bc2764980d65eac54d5325815e3f90. Stored gateway settings are unchanged. Existing orders keep their original bank callback URL; reconcile their statuses through the application.
+Для каждого нового заказа прямой транспорт передаёт адрес уведомлений `TBANK_PUBLIC_URL` + `/api/payments/tbank/notification`. В кабинете терминала проверьте соответствие адреса текущему сайту. У ранее созданных платежей адрес может относиться к прежнему шлюзу. Для проверки конкретного заказа используйте «Проверить оплату» в договоре или сверку в карточке заказа. При возврате к шлюзу сначала подтвердите его доступность и маршрут подписанных уведомлений; настройки прежнего Sites-размещения описаны в [историческом отчёте](tbank-integration.md).
 
-Validation on 2026-12-02: 125 unit tests, production build, 89 payment integration checks with simulated bank. Live connectivity and a real payment must be verified separately after deployment.
+Прямой транспорт принимает четыре метода — `Init`, `GetState`, `CheckOrder`, `Cancel` — и ограничивает адреса назначения списком банка в коде. Узел предъявляет сертификат, проверяемый банковским HTTPS-клиентом с добавленными в образ доверенными сертификатами. Применяются ограничения времени и размера ответа до 1 МиБ. Ссылка оплаты сверяется со списком разрешённых банковских хостов; в него входит `pay.linksecurepayment.com`. [Реализация транспорта](../lib/bank-direct.mjs) · [Проверка конфигурации и ответа](../lib/criterion/tbank.ts)
 
-Live diagnosis: direct Init, CheckOrder, GetState and Cancel returned successfully from Amvera; real cancellation notifications were accepted. Init returned pay.linksecurepayment.com as PaymentURL host through the authenticated bank API, with matching order, terminal and amount. The exact host is now allowlisted alongside the documented securepayments.tinkoff.ru host; lookalikes remain rejected. Final local validation: 126 unit tests, production build and 89 payment integration checks. Temporary NODE_OPTIONS diagnostics were removed from configured environment before deployment. A completed customer payment is still a separate acceptance step.
+Для проверки сайта без списания создайте [тестовый заказ через админку](admin.md#как-пройти-заказ-без-списания). Для проверки соединения с банком в «Состоянии сервисов» выберите «Т-Банк» и нажмите «Тест». Проверка отправляет `CheckOrder` для нового случайного номера. Подтверждённая покупка существующего клиента устанавливается отдельно по подписанному уведомлению или банковской сверке. [Журнал событий, таймауты и восстановление заказов](payment-flow.md)
+
+В ходе первоначальной проверки прямого подключения на Amvera были получены ответы для `Init`, `CheckOrder`, `GetState`, `Cancel` и принято уведомление об отмене. Этот результат относится к тому запуску. В журнале конкретного релиза проверяйте идентификатор заказа и исход его операции.
