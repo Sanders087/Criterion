@@ -53,6 +53,8 @@ __pycache__/
 
 # Persistent SQLite data belongs in the deployment volume, never in git.
 /data/
+# Amvera's downloaded backups of the persistent volume can contain the entire customer database.
+*-data.zip
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
