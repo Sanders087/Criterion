@@ -5,6 +5,25 @@ import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
+// Both the read-only backup check and the write transaction must validate the same history.
+export function pendingMigrations(native, migrationsDir) {
+  const names = readdirSync(migrationsDir).filter(name => /^\d+_[\w-]+\.sql$/.test(name)).sort();
+  if (!names.length) throw new Error('Database migration files are missing.');
+  const previous = new Map(native.prepare('SELECT name,checksum FROM _criterion_migrations').all()
+    .map(row => [row.name, row.checksum]));
+  for (const name of previous.keys()) {
+    if (!names.includes(name)) throw new Error('An applied migration is missing.');
+  }
+  const pending = [];
+  for (const name of names) {
+    const sql = readFileSync(resolve(migrationsDir, name), 'utf8').replace(/\r\n?/g, '\n');
+    const checksum = createHash('sha256').update(sql).digest('hex');
+    if (!previous.has(name)) pending.push({name, sql, checksum});
+    else if (previous.get(name) !== checksum) throw new Error('Applied migration changed: ' + name);
+  }
+  return pending;
+}
+
 // Parameterized SQL adapter shared by the ORM and the transactional auth/payment code.
 export function openDatabase(path, { migrate = true, busyTimeoutMs = 5000, migrationsDir = process.env.MIGRATIONS_DIR || resolve('drizzle') } = {}) {
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60000) throw new Error('Invalid busy timeout');
@@ -104,15 +123,7 @@ export function openDatabase(path, { migrate = true, busyTimeoutMs = 5000, migra
         throw new Error('Existing untracked database: import must be performed explicitly.');
       }
       native.exec('CREATE TABLE IF NOT EXISTS _criterion_migrations (name TEXT PRIMARY KEY, checksum TEXT NOT NULL)');
-      const names = readdirSync(migrationsDir).filter(name => /^\d+_[\w-]+\.sql$/.test(name)).sort();
-      if (!names.length) throw new Error('Database migration files are missing.');
-      const previous = native.prepare('SELECT name,checksum FROM _criterion_migrations').all();
-      if (previous.some(row => !names.includes(String(row.name)))) throw new Error('An applied migration is missing.');
-      for (const name of names) {
-        const sql = readFileSync(resolve(migrationsDir, name), 'utf8').replace(/\r\n?/g, '\n');
-        const checksum = createHash('sha256').update(sql).digest('hex');
-        const applied = previous.find(row => row.name === name);
-        if (applied) { if (applied.checksum !== checksum) throw new Error('Applied migration changed: ' + name); continue; }
+      for (const {name, sql, checksum} of pendingMigrations(native, migrationsDir)) {
         native.exec(sql);
         native.prepare('INSERT INTO _criterion_migrations (name,checksum) VALUES (?,?)').run(name, checksum);
       }

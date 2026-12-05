@@ -12,28 +12,97 @@ const email = 'browser-observability@example.test', password = 'Synthetic-Observ
 const secret = 'PRIVATE_BROWSER_FIXTURE', fragmentToken = 'a'.repeat(64);
 const headerId = 'r_'+randomUUID(), bodyId = 'r_'+randomUUID();
 const bankMethods = [], unexpectedEgress = [];
+const bankOrigin='https://rest-api-test.tinkoff.ru';
+const bankPayments=new Map();
+const formVisits=[];
+let issueBankLinks=false;
 let app;
+function signNotification(data) {
+  const signedFields={...data,Password:'synthetic-password'};
+  return createHash('sha256').update(Object.keys(signedFields).sort().map(key=>String(signedFields[key])).join('')).digest('hex');
+}
+async function checkWelcome(width,localOnly) {
+  const ctx=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',serviceWorkers:'block'});
+  try {
+    await ctx.route('**/*',localOnly);
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(app.origin);
+    const welcome=page.getByRole('dialog',{name:'Добро пожаловать в Критерион!'});
+    await welcome.waitFor();
+    const bounds=await welcome.boundingBox();
+    assert.ok(bounds && bounds.x>=0 && bounds.x+bounds.width<=width+1,'welcome fits '+width);
+    if (width===1440) {
+      await welcome.getByRole('button',{name:'Начать с подсказками'}).click();
+    } else {
+      await welcome.getByRole('button',{name:'Разберусь самостоятельно'}).click();
+      await page.reload();
+      await page.getByRole('button',{name:'Помочь с этим шагом'}).click();
+    }
+    await page.getByRole('heading',{name:'Начните с нового договора'}).waitFor();
+    await page.getByRole('button',{name:'Понятно',exact:true}).click();
+    await page.getByRole('button',{name:'Создать договор',exact:true}).first().click();
+    const choices=page.locator('[data-guide="contract-kind"]');
+    await choices.waitFor();
+    assert.match(await choices.locator('button').first().textContent(),/Другая договорённость/);
+    assert.equal(await choices.locator('button').first().getAttribute('aria-pressed'),'true');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'onboarding fits '+width);
+  } finally { await ctx.close(); }
+}
 try {
   app = await createTestApp({localOrigin:true,bindings:{
+    CRITERION_ORDER_OPERATORS:'fixture-operator',CRITERION_SERVICES_ENABLED:'true',
+    CRITERION_SIGNATURE_TERMS:'Условия подписи',CRITERION_VIDEO_TERMS:'Условия видеоразбора',
     TBANK_ENABLED:'true', TBANK_TERMINAL_KEY:'fixtureDEMO', TBANK_PASSWORD:'synthetic-password',
     TBANK_RECEIPT_MODE:'external', TBANK_PUBLIC_URL:'https://criterion.test', TBANK_API_URL:'https://rest-api-test.tinkoff.ru/v2/',
   },fetchMock:{async dispatch(message) {
-    if (message.url === 'https://rest-api-test.tinkoff.ru/v2/Init' && message.method === 'POST') {
+    if (message.url === bankOrigin+'/v2/Init' && message.method === 'POST') {
       bankMethods.push('Init');
-      throw new DOMException('Network fixture','TimeoutError');
+      if (!issueBankLinks) throw new DOMException('Network fixture','TimeoutError');
+      const {OrderId,TerminalKey,Amount}=JSON.parse(message.body);
+      const PaymentId=String(9100+bankPayments.size);
+      const payment={OrderId,TerminalKey,Amount,PaymentId,PaymentURL:bankOrigin+'/test-page/'+OrderId,
+        Status:'NEW',Success:true,ErrorCode:'0'};
+      bankPayments.set(PaymentId,payment);
+      return {status:200,body:JSON.stringify(payment)};
+    }
+    if (message.url === bankOrigin+'/v2/GetState' && message.method === 'POST' && issueBankLinks) {
+      bankMethods.push('GetState');
+      const payment=bankPayments.get(JSON.parse(message.body).PaymentId);
+      assert.ok(payment,'expected a known test payment');
+      return {status:200,body:JSON.stringify(payment)};
     }
     unexpectedEgress.push(new URL(message.url).origin);
     throw new Error('Unexpected external request in isolated browser test.');
   }}});
-  const context = await browser.newContext({serviceWorkers:'block'});
+  const context = await browser.newContext({serviceWorkers:'block',reducedMotion:'reduce'});
   context.setDefaultTimeout(8000);
   const localOnly=route=>{
-    if (new URL(route.request().url()).origin === app.origin) return route.continue();
-    unexpectedEgress.push(new URL(route.request().url()).origin);
+    const request=route.request(),url=new URL(request.url());
+    if (url.origin === app.origin) return route.continue();
+    const payment=[...bankPayments.values()].find(p=>p.PaymentURL===url.href);
+    if (payment && request.method()==='GET') {
+      if (payment.Status==='NEW') payment.Status='FORM_SHOWED';
+      formVisits.push(payment.OrderId);
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:'<h1>Тестовая форма банка</h1>'});
+    }
+    unexpectedEgress.push(url.origin);
     return route.abort();
   };
   await context.route('**/*',localOnly);
+  for (const width of [1440,390]) await checkWelcome(width,localOnly);
   const page = await context.newPage();
+  await page.goto(app.origin);
+  await page.getByRole('button',{name:'Разберусь самостоятельно',exact:true}).click();
+  async function checkHint(target) {
+    const tip=page.getByRole('region',{name:'Подсказка к текущему шагу'});
+    await page.getByRole('button',{name:'Помочь с этим шагом'}).click();
+    await tip.waitFor();
+    const description=await tip.locator('p[id]').getAttribute('id');
+    assert.ok(description && (await target.getAttribute('aria-describedby'))?.split(' ').includes(description),
+      'the hint must describe the current action');
+    await tip.getByRole('button',{name:'Отключить подсказки'}).click();
+  }
   const authAlert=page.locator('.auth-error[role="alert"]');
   const workspaceAlert=page.locator('.error-box[role="alert"]');
   const safeId = /^r_[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
@@ -129,6 +198,7 @@ try {
     const checkoutPanel=page.getByRole('region',{name:'Выбор пакета и оплата'});
     const choose=checkoutPanel.locator('article').first().getByRole('button',{name:'Выбрать пакет'});
     assert.equal(await choose.isDisabled(),true);
+    await checkHint(checkoutPanel.locator('[data-guide="confirm-conditions"]'));
     await checkoutPanel.getByRole('checkbox').check();
     assert.equal(await checkoutPanel.locator('article').nth(1).getByRole('button').isDisabled(),true);
     const saved=page.waitForResponse(r=>r.url()===app.origin+'/api/payments/package' && r.request().method()==='POST');
@@ -146,8 +216,8 @@ try {
     return result.body;
   }
   await change('/api/materials','PUT',{prompt:'',template:'',sources:''});
-  async function lockedDraft() {
-    const doc=await change('/api/documents','POST',{kind:'services',mode:'form',title:secret});
+  async function lockedDraft(title=secret) {
+    const doc=await change('/api/documents','POST',{kind:'services',mode:'form',title});
     const draft=await change('/api/documents/'+doc.id,'PATCH',{action:'generate',revision:doc.revision});
     assert.equal(draft.billing.locked,true);
     return doc;
@@ -178,6 +248,7 @@ try {
   await page.reload();
   const check=page.getByRole('button',{name:'Проверить оплату',exact:true});
   await check.waitFor();assert.equal(await pay.count(),0);
+  await checkHint(check);
   await page.route('**/api/payments/status',route=>route.fulfill({status:502,
     headers:{'Content-Type':'application/json','X-Request-ID':headerId},
     body:JSON.stringify({code:'GATEWAY_CONNECT_TIMEOUT',requestId:bodyId,error:'GATEWAY_CONNECT_TIMEOUT',internal:secret})
@@ -218,8 +289,7 @@ try {
   // read the purchased result from the real API, including after reload on mobile.
   const original=app.database().prepare('SELECT id FROM payment_orders WHERE document_id=?').bind(doc.id).first();
   const notification={OrderId:original.id,TerminalKey:'fixtureDEMO',Amount:19900,Status:'CONFIRMED',Success:true,ErrorCode:'0',PaymentId:'9001'};
-  const signedFields={...notification, Password:'synthetic-password'};
-  notification.Token=createHash('sha256').update(Object.keys(signedFields).sort().map(key=>String(signedFields[key])).join('')).digest('hex');
+  notification.Token=signNotification(notification);
   const delivered=await app.dispatchFetch(app.origin+'/api/payments/tbank/notification',{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(notification),
   });
@@ -231,6 +301,58 @@ try {
   await page.setViewportSize({width:390,height:850});await page.reload();
   await order.getByText('Оплачено · Все результаты получены').waitFor();
   await page.setViewportSize({width:1440,height:900});
+
+  // Open the video offer for this fixture after testing the unavailable sales state.
+  app.database().prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
+    .bind('fixture-operator','operator@example.test','fixture','fixture','fixture',Date.now()).run();
+  issueBankLinks=true;
+  const switching=await lockedDraft('Возврат с платёжной формы');
+  await page.goto(app.origin+'/?document='+switching.id);
+  const switchPanel=page.getByRole('region',{name:'Выбор пакета и оплата'});
+  const bankHeading=page.getByRole('heading',{name:'Тестовая форма банка'});
+  async function selectOffer(name) {
+    await switchPanel.getByRole('article').filter({has:page.getByRole('heading',{name,exact:true})})
+      .getByRole('button',{name:'Выбрать пакет',exact:true}).click();
+  }
+  await switchPanel.getByRole('checkbox').check();
+  await selectOffer('Договор с видеоразбором');
+  await switchPanel.getByRole('button',{name:/Оплатить.*999/}).click();
+  await bankHeading.waitFor();
+  assert.equal(bankPayments.size,1);
+  const [old]=bankPayments.values();
+  assert.equal(old.Amount,99900);
+  await page.goBack();
+  await switchPanel.getByRole('button',{name:'Сменить пакет'}).click();
+  await checkHint(switchPanel.locator('[data-guide="packages"]'));
+  await selectOffer('Договор');
+  const oldLink=page.getByRole('link',{name:'Открыть в банке платёж за «Договор с видеоразбором»',exact:true});
+  await oldLink.waitFor();
+  await page.reload();
+  await oldLink.waitFor();
+  await switchPanel.getByRole('heading',{name:'Договор',exact:true}).waitFor();
+  assert.equal(await oldLink.getAttribute('href'),old.PaymentURL);
+  assert.equal(await pay.count(),0,'a payable earlier order blocks a second checkout');
+  await checkHint(check);
+  const [bankTab]=await Promise.all([page.waitForEvent('popup'),oldLink.click()]);
+  await bankTab.getByRole('heading',{name:'Тестовая форма банка'}).waitFor();
+  assert.deepEqual(formVisits,[old.OrderId,old.OrderId]);
+  assert.equal(bankPayments.size,1);
+  await bankTab.close();
+  old.Status='CANCELED';
+  const {OrderId,TerminalKey,Amount,PaymentId,Status,Success,ErrorCode}=old;
+  const canceled={OrderId,TerminalKey,Amount,PaymentId,Status,Success,ErrorCode};
+  const closed=await app.dispatchFetch(app.origin+'/api/payments/tbank/notification',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...canceled,Token:signNotification(canceled)}),
+  });
+  assert.equal(closed.status,200);assert.equal(await closed.text(),'OK');
+  await check.click();
+  await pay.click();
+  await bankHeading.waitFor();
+  const payments=[...bankPayments.values()];
+  assert.equal(payments.length,2);
+  assert.equal(payments[1].Amount,19900);
+  assert.notEqual(payments[1].OrderId,old.OrderId);
+  assert.deepEqual(formVisits,[old.OrderId,old.OrderId,payments[1].OrderId]);
 
   // The error boundary is reached by an unexpected render shape in the test browser only.
   await page.route('**/api/workspace', route=>route.fulfill({json:{user:{name:'Test',email},ai:false,
@@ -266,11 +388,12 @@ try {
   await page.getByRole('heading',{name:'Мои документы',level:1}).waitFor();
 
   // Embedded registration must retain the one-time code across an unsuccessful workspace refresh.
-  const embedded=await browser.newPage({serviceWorkers:'block',viewport:{width:1440,height:900}});
+  const embedded=await browser.newPage({serviceWorkers:'block',viewport:{width:1440,height:900},reducedMotion:'reduce'});
   embedded.setDefaultTimeout(8000);
   try {
     await embedded.route('**/*',localOnly);
     await embedded.goto(app.origin+'/');
+    await embedded.getByRole('button',{name:'Разберусь самостоятельно',exact:true}).click();
     await embedded.getByRole('button',{name:'Вход / Регистрация',exact:true}).first().click();
     const dialog=embedded.getByRole('dialog',{name:'Вход и регистрация'});
     await dialog.getByRole('tab',{name:'Регистрация',exact:true}).click();
@@ -308,7 +431,7 @@ try {
     assert.equal(await embedded.getByRole('link',{name:secret,exact:true}).count(),2);
   } finally { await embedded.close(); }
   assert.deepEqual(unexpectedEgress,[]);
-  console.log('Browser checks passed: plain auth, document and payment errors, server log correlation, malformed JSON, offline and missing response, login/logout/register/reset, embedded recovery and sign-in across accounts, payment status timeout and uncertain checkout after reload, React error boundary and recovery. All data and providers were synthetic.');
+  console.log('Browser checks passed for onboarding at desktop and mobile widths, package selection after returning from the bank, payment recovery and status hints, plain errors and diagnostic correlation, authentication and React error recovery. All data and providers were synthetic.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }

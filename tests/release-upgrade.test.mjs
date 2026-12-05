@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { openDatabase } from '../db/sqlite.mjs';
+import { backupBeforeMigration } from '../scripts/backup-before-migration.mjs';
+
+function fixture(t, through) {
+  const root = mkdtempSync(join(tmpdir(), 'criterion-upgrade-'));
+  t.after(() => rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 100}));
+  const migrationsDir = join(root, 'drizzle');
+  mkdirSync(migrationsDir);
+  for (const file of readdirSync('drizzle').filter(name => /^\d{4}_.*\.sql$/.test(name))) {
+    if (Number(file.slice(0, 4)) <= through) copyFileSync(join('drizzle', file), join(migrationsDir, file));
+  }
+  const path = join(root, 'criterion.sqlite');
+  return {root, path, migrationsDir, backups: join(root, 'backups')};
+}
+
+function seed(path, migrationsDir) {
+  const db = openDatabase(path, {migrationsDir});
+  db.prepare("INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES('owner','fixture@example.test','hash','salt','recovery',1)").run();
+  db.prepare("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES('fixture-session','owner',9999999999999)").run();
+  for (const [id, billing, status] of [['paid','paid','CONFIRMED'], ['pending','unpaid','INIT_OUTCOME_UNKNOWN']]) {
+    db.prepare('INSERT INTO documents(id,owner,title,kind,stage,body,revision,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, 'owner', id, 'services', 'draft', JSON.stringify({id, sections:[{content:'Fixture contract'}]}), 4, 1, 2, billing).run();
+    db.prepare('INSERT INTO payment_orders(id,document_id,owner,active_document,amount,terminal_key,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind('order-' + id, id, 'owner', id, 19900, 'fixture', status, 1, 2).run();
+  }
+  return db;
+}
+
+function readState(path, hasAdmin = false) {
+  const db = new DatabaseSync(path, {readOnly: true});
+  try {
+    const state = {
+      accounts: db.prepare('SELECT * FROM accounts').all(),
+      sessions: db.prepare('SELECT * FROM sessions').all(),
+      documents: db.prepare('SELECT id,owner,body,revision,billing_state FROM documents ORDER BY id').all(),
+      payments: db.prepare('SELECT id,amount,status FROM payment_orders ORDER BY id').all(),
+    };
+    if (hasAdmin) {
+      state.roles = db.prepare('SELECT * FROM staff_roles').all();
+      state.orders = db.prepare('SELECT id, video_upload_id, package_snapshot FROM payment_orders ORDER BY id').all();
+      state.video = db.prepare('SELECT * FROM order_video_uploads').all();
+      state.chunks = db.prepare('SELECT * FROM order_video_chunks').all();
+    }
+    return state;
+  } finally { db.close(); }
+}
+
+// Use the actual startup entrypoint with an empty site module. No HTTP or providers are needed.
+function boot(f, migrationsDir) {
+  const site = join(f.root, 'site.mjs');
+  writeFileSync(site, "console.log('fixture site ready');");
+  return spawnSync(process.execPath, [resolve('scripts/start-site.mjs'), site], {
+    encoding: 'utf8', windowsHide: true, env: {
+      SystemRoot: process.env.SystemRoot || '', NODE_ENV: 'production',
+      AUTH_PUBLIC_URL: 'https://criterion.test', DATABASE_PATH: f.path, MIGRATIONS_DIR: migrationsDir,
+    },
+  });
+}
+
+function verifiedSnapshot(f) {
+  const backups = readdirSync(f.backups);
+  assert.equal(backups.length, 1);
+  assert.match(backups[0], /^before-migration-/);
+  return join(f.backups, backups[0], 'criterion.sqlite');
+}
+
+test('startup backs up Amvera 0005 before migrating to 0008 and preserves paid and unresolved orders', async t => {
+  const f = fixture(t, 5);
+  const writer = seed(f.path, f.migrationsDir);
+  try {
+    const expected = readState(f.path);
+    const result = boot(f, resolve('drizzle'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /pre-migration database backup verified/);
+    assert.deepEqual(readState(verifiedSnapshot(f)), expected);
+    assert.deepEqual(readState(f.path), expected);
+    const migrated = writer.prepare('SELECT name FROM _criterion_migrations ORDER BY name DESC LIMIT 1').first();
+    assert.equal(migrated.name, '0008_order_videos.sql');
+    assert.equal(JSON.parse(writer.prepare("SELECT package_snapshot FROM payment_orders WHERE id='order-paid'").first().package_snapshot).amount, 19900);
+    assert.equal(await backupBeforeMigration(f.path, resolve('drizzle')), null);
+  } finally { writer.close(); }
+});
+
+test('0008 preserves roles, payments and video bytes in the pre-migration snapshot and after restart', t => {
+  const f = fixture(t, 8);
+  const writer = seed(f.path, f.migrationsDir);
+  try {
+    writer.prepare("INSERT INTO staff_roles(account_id,role) VALUES('owner','operator')").run();
+    writer.prepare("INSERT INTO order_video_uploads(id,order_id,actor,version,size,mime,created_at) VALUES('video','order-paid','owner',1,5,'video/webm',1)").run();
+    writer.prepare("INSERT INTO order_video_chunks(upload_id,chunk_index,bytes) VALUES('video',0,X'00010203FF')").run();
+    writer.prepare("UPDATE payment_orders SET video_upload_id='video' WHERE id='order-paid'").run();
+    const expected = readState(f.path, true);
+    writeFileSync(join(f.migrationsDir, '0009_fixture.sql'), 'CREATE TABLE fixture_next_version(id INTEGER PRIMARY KEY);');
+    const result = boot(f, f.migrationsDir);
+    assert.equal(result.status, 0, result.stderr);
+    const snapshot = verifiedSnapshot(f);
+    assert.deepEqual(readState(snapshot, true), expected);
+    const restored = new DatabaseSync(snapshot, {readOnly: true});
+    try { assert.equal(restored.prepare("SELECT name FROM sqlite_schema WHERE name='fixture_next_version'").get(), undefined); }
+    finally { restored.close(); }
+    assert.deepEqual(readState(f.path, true), expected);
+    assert.equal(writer.prepare("SELECT name FROM sqlite_schema WHERE name='fixture_next_version'").first().name, 'fixture_next_version');
+    const restart = boot(f, f.migrationsDir);
+    assert.equal(restart.status, 0, restart.stderr);
+    assert.doesNotMatch(restart.stdout, /pre-migration database backup verified/);
+    assert.equal(verifiedSnapshot(f), snapshot);
+  } finally { writer.close(); }
+});
+
+test('backup failure stops startup before a pending migration; incompatible histories never create copies', async t => {
+  const f = fixture(t, 5);
+  seed(f.path, f.migrationsDir).close();
+  writeFileSync(f.backups, 'fixture: backup directory is unavailable');
+  const failed = boot(f, resolve('drizzle'));
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /backup_before_migrations/);
+  assert.doesNotMatch(failed.stdout, /fixture site ready/);
+  const db = new DatabaseSync(f.path, {readOnly: true});
+  try { assert.equal(db.prepare('SELECT count(*) AS n FROM _criterion_migrations').get().n, 6); }
+  finally { db.close(); }
+  rmSync(f.backups);
+  const original = join(f.migrationsDir, '0005_payment_reconciliation.sql');
+  writeFileSync(join(f.migrationsDir, '0006_fixture.sql'), 'SELECT 1;');
+  writeFileSync(original, 'SELECT 2;');
+  await assert.rejects(backupBeforeMigration(f.path, f.migrationsDir), /Applied migration changed/);
+  rmSync(original);
+  await assert.rejects(backupBeforeMigration(f.path, f.migrationsDir), /An applied migration is missing/);
+  assert.equal(existsSync(f.backups), false);
+});

@@ -18,7 +18,7 @@ const readyTitle='Черновик готов к составлению';
 let app;
 
 async function session(role,width=1280) {
-  const context=await browser.newContext({viewport:{width,height:820},serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:{width,height:820},reducedMotion:'reduce',serviceWorkers:'block'});
   context.setDefaultTimeout(12000);
   await context.route('**/*',route=>{
     if (new URL(route.request().url()).origin===app.origin) return route.continue();
@@ -33,6 +33,7 @@ async function session(role,width=1280) {
     await page.getByPlaceholder('Ваш пароль').fill(password);
     await page.getByRole('button',{name:'Войти',exact:true}).click();
     await page.waitForURL(app.origin+'/documents');
+    await page.getByRole('button',{name:'Разберусь самостоятельно',exact:true}).click();
   }
   return {context,page};
 }

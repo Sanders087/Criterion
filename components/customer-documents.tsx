@@ -72,7 +72,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
   }
   return <section className="page customer-documents" aria-label="Договоры в личном кабинете">
     <header className="cdoc-heading"><h1>Мои документы</h1>
-      <button type="button" className="button primary" onClick={onCreate}><Plus size={17} aria-hidden="true"/>Создать договор</button>
+      <button type="button" data-guide="new-contract" className="button primary" onClick={onCreate}><Plus size={17} aria-hidden="true"/>Создать договор</button>
     </header>
     <div className="cdoc-tools">
       <div className="cdoc-filters" role="group" aria-label="Этап договора">{filters.map(([key,label])=>
