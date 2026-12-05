@@ -7,8 +7,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {openDatabase} from '../db/sqlite.mjs';
 import {backupBeforeMigration} from '../scripts/backup-before-migration.mjs';
 
-test('1.71 backs up and upgrades the deployed schema without changing accounts, documents or payment states',async t=>{
- const folder=mkdtempSync(join(tmpdir(),'criterion-171-upgrade-'));
+test('1.17 backs up and upgrades the deployed schema without changing accounts, documents or payment states',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'criterion-117-upgrade-'));
  t.after(()=>rmSync(folder,{recursive:true,force:true}));
  const migrationsDir=join(folder,'migrations');mkdirSync(migrationsDir);
  for(const file of readdirSync('drizzle').filter(f=>/^000[0-5]_.*\.sql$/.test(f)))copyFileSync(join('drizzle',file),join(migrationsDir,file));
