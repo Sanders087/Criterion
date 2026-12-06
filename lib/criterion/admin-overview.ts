@@ -24,9 +24,9 @@ export function salesOverview(days: number) {
 }
 export function activityPage(page:number) {
   return env.DB.prepare(
-    "SELECT actor,action,target,created_at AS createdAt FROM ("+
-    "SELECT actor,action,target,created_at,id FROM admin_events UNION ALL "+
-    "SELECT actor,'fulfillment.'||action AS action,order_id AS target,created_at,id FROM order_service_events"+
+    "SELECT actor,action,target,reasonCode,created_at AS createdAt FROM ("+
+    "SELECT actor,action,target,reason_code AS reasonCode,created_at,id FROM admin_events UNION ALL "+
+    "SELECT actor,'fulfillment.'||action AS action,order_id AS target,NULL AS reasonCode,created_at,id FROM order_service_events"+
     ") ORDER BY created_at DESC,id DESC LIMIT 26 OFFSET ?"
-  ).bind((page-1)*25).all().results as {actor:string;action:string;target:string;createdAt:number}[];
+  ).bind((page-1)*25).all().results as {actor:string;action:string;target:string;reasonCode:string|null;createdAt:number}[];
 }

@@ -6,6 +6,7 @@ import { backgroundPaymentCheck } from './payments';
 import { recordAdminAction } from './admin-access';
 import { claimPaymentCheck,releasePaymentCheck } from '../payment-reconciliation.mjs';
 import type { OrderSnapshot } from './packages';
+import { bankManagement, type BankManagement } from './admin-bank-commands';
 
 export type StaffOrder = {
   id: string; documentId: string; owner: string; email: string | null; paymentId: string | null;
@@ -19,7 +20,7 @@ export type StaffOrderDetail = StaffOrder & {
   terms: string[]; contents: string[]; requiresSignature: boolean; hasSignature: boolean;
   requiresVideo: boolean; hasVideo: boolean; requiresConsultation: boolean;
   consultationStatus: string; consultationAt: string | null; consultationTimezone: string | null;
-  events: StaffEvent[]; canReconcile: boolean;
+  events: StaffEvent[]; canReconcile: boolean; paymentManagement:BankManagement;
 };
 export type StaffPage<T> = { items: T[]; page: number; hasNext: boolean };
 
@@ -29,6 +30,7 @@ const statusGroups: Record<string,string> = {
   refunded: "p.status IN ('REFUNDED','PARTIAL_REFUNDED')",
   closed: "p.status IN ('INIT_FAILED','CANCELED','REJECTED','REVERSED','DEADLINE_EXPIRED')",
   attention: `p.is_test=0 AND (p.notification_failed_at>0 OR
+    EXISTS (SELECT 1 FROM admin_bank_commands c WHERE c.order_id=p.id AND c.outcome='pending') OR
     (p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.billing_state NOT IN ('paid','legacy')) OR
     (p.active_document IS NOT NULL AND p.status_rank<20 AND p.status<>'INIT_FAILED' AND p.updated_at<=?))`,
 };
@@ -115,7 +117,8 @@ export async function staffPaymentCheck(id:string, actor:string) {
       .bind(id).first<{status:string;created_at:number;active_document:string|null;notification_failed_at:number;is_test:number}>();
     if (!row) return 'missing';
     if (row.is_test) return 'test';
-    if (!row.active_document && !row.notification_failed_at && !['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)) return 'closed';
+    const awaitingCommand=db.prepare("SELECT 1 FROM admin_bank_commands WHERE order_id=? AND outcome='pending'").bind(id).first();
+    if (!row.active_document && !row.notification_failed_at && !awaitingCommand && !['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)) return 'closed';
     if (['INITIALIZING','INIT_OUTCOME_UNKNOWN'].includes(row.status) && row.created_at>now-30000) return 'busy';
     const recent=db.prepare("SELECT count(*) AS n FROM admin_events WHERE actor=? AND action='payment.reconcile_requested' AND created_at>=?")
       .bind(actor,now-60000).first<{n:number}>();
@@ -135,7 +138,7 @@ export async function staffPaymentCheck(id:string, actor:string) {
     throw error;
   } finally { releasePaymentCheck(db,id,now); }
 }
-export function staffOrder(id:string): StaffOrderDetail {
+export function staffOrder(id:string,allowManagement=false): StaffOrderDetail {
   const row=env.DB.prepare(`SELECT ${fields},p.package_snapshot AS snapshot,
     (p.signature_file IS NOT NULL) AS hasSignature,(p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS hasVideo,
     p.consultation_status AS consultationStatus,p.consultation_at AS consultationAt,p.consultation_timezone AS consultationTimezone,
@@ -149,10 +152,12 @@ export function staffOrder(id:string): StaffOrderDetail {
     UNION ALL SELECT 'service',s.action,s.created_at,coalesce(a.email,s.actor),NULL FROM order_service_events s
       LEFT JOIN accounts a ON a.id=s.actor WHERE s.order_id=?
     UNION ALL SELECT 'admin',e.action,e.created_at,coalesce(a.email,e.actor),NULL FROM admin_events e
-      LEFT JOIN accounts a ON a.id=e.actor WHERE e.target=? AND e.action IN ('payment.reconcile_requested','payment.reconcile_checked','payment.reconcile_failed','test_order.created','test_order.confirmed','test_order.canceled')
+      LEFT JOIN accounts a ON a.id=e.actor WHERE e.target=? AND e.action IN ('payment.reconcile_requested','payment.reconcile_checked','payment.reconcile_failed','payment.close_or_refund_requested','payment.refund_requested','payment.command_unconfirmed','payment.command_completed','payment.command_declined','test_order.created','test_order.confirmed','test_order.canceled')
     ) ORDER BY at DESC,kind,action LIMIT 100`).bind(id,id,id).all().results as StaffEvent[];
   if(!row.isTest)events.push({kind:'created',action:'created',at:row.createdAt,actor:null,amount:null});
+  const paymentManagement=bankManagement(id,allowManagement);
   return {...summary,isTest:Boolean(row.isTest),terms:purchased.terms,contents:purchased.contents,requiresSignature:purchased.signature,hasSignature:Boolean(hasSignature),
     requiresVideo:purchased.video,hasVideo:Boolean(hasVideo),requiresConsultation:purchased.consultationMinutes>0,
-    canReconcile:!row.isTest&&Boolean(activeDocument||failedAt||['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)),events};
+    paymentManagement,
+    canReconcile:!row.isTest&&Boolean(paymentManagement.pending||activeDocument||failedAt||['CONFIRMED','PARTIAL_REFUNDED'].includes(row.status)),events};
 }

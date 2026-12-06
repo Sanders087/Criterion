@@ -89,5 +89,22 @@ try {
   await request('/api/payments/checkout','client',409,'POST',{...pay,offerKey:newTerms.availability.video.offerKey});
   assert.equal(db.prepare('SELECT count(*) n FROM payment_orders').first().n,1);
   assert.deepEqual(db.prepare("SELECT DISTINCT actor FROM admin_events").all().results.map(r=>r.actor),['root']);
+  const person=await request(roles,'root',200,'POST',{account:'new-operator'});
+  assert.equal(person.canDelegateAdmin,true);
+  assert.equal(person.staff[0].assigned.admin,false);
+  const assignAdmin={...grant('new-operator','admin',true),expectedEnabled:false};
+  await request(roles,'root',409,'PUT',{...assignAdmin,accountId:'client'});
+  await request(roles,'root',403,'PUT',assignAdmin,'https://other.example.test');
+  await request(roles,'root',200,'PUT',assignAdmin);
+  await request(roles,'root',200,'PUT',assignAdmin);
+  assert.equal((await request(roles,'new-operator',200)).canDelegateAdmin,false);
+  await request(settings,'new-operator',200);
+  await request('/api/service-orders','new-operator',200);
+  await request(roles,'new-operator',403,'PUT',{...assignAdmin,accountId:'client'});
+  await request(roles,'root',409,'PUT',{...grant('root','admin',false),expectedEnabled:true});
+  await request(roles,'root',200,'PUT',{...assignAdmin,enabled:false,expectedEnabled:true});
+  await request(settings,'new-operator',403);
+  await request('/api/service-orders','new-operator',403);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_events WHERE action='role.grant' AND target='new-operator:admin'").first().n,1);
   console.log('Admin settings, permissions, audit and checkout checks passed:',checks);
 } finally {await app.dispose();}

@@ -37,7 +37,7 @@ function readState(path, hasAdmin = false) {
   const db = new DatabaseSync(path, {readOnly: true});
   try {
     const state = {
-      accounts: db.prepare('SELECT * FROM accounts').all(),
+      accounts: db.prepare('SELECT id,email,password_hash,salt,recovery_hash,created_at,email_verified_at FROM accounts').all(),
       sessions: db.prepare('SELECT * FROM sessions').all(),
       documents: db.prepare('SELECT id,owner,body,revision,billing_state FROM documents ORDER BY id').all(),
       payments: db.prepare('SELECT id,amount,status FROM payment_orders ORDER BY id').all(),
@@ -82,7 +82,9 @@ test('startup backs up Amvera 0005 and migrates paid and unresolved orders as re
     assert.deepEqual(readState(verifiedSnapshot(f)), expected);
     assert.deepEqual(readState(f.path), expected);
     const migrated = writer.prepare('SELECT name FROM _criterion_migrations ORDER BY name DESC LIMIT 1').first();
-    assert.equal(migrated.name, '0009_admin_test_orders.sql');
+    assert.equal(migrated.name, readdirSync(resolve('drizzle')).filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().at(-1));
+    assert.deepEqual({...writer.prepare("SELECT status,management_version FROM accounts WHERE id='owner'").first()},
+      {status:'active',management_version:0});
     assert.equal(writer.prepare('SELECT count(*) AS n FROM payment_orders WHERE is_test=0').first().n,2);
     assert.equal(writer.prepare('SELECT count(*) AS n FROM documents WHERE is_test=0').first().n,2);
     assert.equal(JSON.parse(writer.prepare("SELECT package_snapshot FROM payment_orders WHERE id='order-paid'").first().package_snapshot).amount, 19900);

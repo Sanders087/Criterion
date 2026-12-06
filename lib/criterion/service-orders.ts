@@ -138,7 +138,13 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
   }
   const db = env.DB;
   const changed = db.writeTransaction(() => {
-    if (change.action === 'video' && !isOrderOperator(actor)) throw new HttpError(403, 'Недостаточно прав для выдачи видео.');
+    if (change.action === 'accept') {
+      const owner=db.prepare(`SELECT 1 FROM payment_orders p JOIN accounts a ON a.id=p.owner
+        WHERE p.id=? AND p.owner=? AND a.status='active'`).bind(id,actor).first();
+      if (!owner) return new HttpError(403,'Подтвердить время может только заказчик.');
+    } else if (!isOrderOperator(actor)) {
+      return new HttpError(403,'Недостаточно прав для выполнения заказа.');
+    }
     const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
@@ -151,5 +157,6 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     }
     return update.meta.changes;
   });
+  if (changed instanceof HttpError) throw changed;
   if (!changed) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');
 }

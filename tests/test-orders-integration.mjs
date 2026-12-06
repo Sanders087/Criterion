@@ -42,6 +42,13 @@ try {
   for (const role of ['buyer','support']) await request(role,collection,input,403);
   await request('admin',collection,input,403,'https://other.example.test');
   await request('admin',collection,{...input,ownerId:'missing'},404);
+  for (const status of ['blocked','archived']) {
+    db.prepare('UPDATE accounts SET status=? WHERE id=?').bind(status,'buyer').run();
+    await request('admin',collection,input,409);
+    assert.equal(db.prepare('SELECT 1 FROM payment_orders WHERE id=?').bind(input.requestId).first(),null);
+    assert.equal(db.prepare("SELECT 1 FROM documents WHERE owner='buyer'").first(),null);
+  }
+  db.prepare("UPDATE accounts SET status='active' WHERE id='buyer'").run();
   const created = await request('admin',collection,input,201);
   assert.deepEqual(await request('admin',collection,input,201),created);
   await request('admin',collection,{...input,ownerId:'admin'},409);

@@ -71,6 +71,20 @@
       "when": 1796499847295,
       "tag": "0009_admin_test_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796569200000,
+      "tag": "0010_account_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796569200001,
+      "tag": "0011_admin_bank_commands",
+      "breakpoints": true
     }
   ]
 }

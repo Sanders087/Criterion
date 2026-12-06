@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey, check } from 'drizzle-orm/sqlite-core';
 export const documents = sqliteTable('documents', {
   id: text('id').primaryKey(), owner: text('owner').notNull(), title: text('title').notNull(), kind: text('kind').notNull(), stage: text('stage').notNull(), body: text('body').notNull(), revision: integer('revision').notNull().default(0), lockToken: text('lock_token'), lockUntil: integer('lock_until'), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
   selectedPackage: text('selected_package'),
@@ -7,7 +7,10 @@ export const documents = sqliteTable('documents', {
   billingState: text('billing_state').notNull().default('legacy'), aiOperationsUsed: integer('ai_operations_used').notNull().default(0),
 }, t => [index('documents_owner_updated').on(t.owner,t.updatedAt)]);
 export const materials = sqliteTable('materials', {owner: text('owner').primaryKey(), body: text('body').notNull(), updatedAt: text('updated_at').notNull()});
-export const accounts = sqliteTable('accounts', {id:text('id').primaryKey(), email:text('email').notNull().unique(), passwordHash:text('password_hash').notNull(), salt:text('salt').notNull(), recoveryHash:text('recovery_hash').notNull(), emailVerifiedAt:integer('email_verified_at'), createdAt:integer('created_at').notNull()});
+export const accounts = sqliteTable('accounts', {id:text('id').primaryKey(), email:text('email').notNull().unique(), passwordHash:text('password_hash').notNull(), salt:text('salt').notNull(), recoveryHash:text('recovery_hash').notNull(), emailVerifiedAt:integer('email_verified_at'), createdAt:integer('created_at').notNull(),
+  status:text('status', {enum:['active','blocked','archived']}).notNull().default('active'),
+  managementVersion:integer('management_version').notNull().default(0)},
+  t => [check('accounts_status_values',sql`${t.status} IN ('active','blocked','archived')`)]);
 export const sessions = sqliteTable('sessions', {tokenHash:text('token_hash').primaryKey(), accountId:text('account_id').notNull(), expiresAt:integer('expires_at').notNull()}, t=>[index('sessions_account').on(t.accountId)]);
 export const authLimits = sqliteTable('auth_limits', {key:text('key').primaryKey(), count:integer('count').notNull(), expiresAt:integer('expires_at').notNull()});
 
@@ -48,6 +51,21 @@ export const orderVideoChunks = sqliteTable('order_video_chunks', {
 export const paymentReconciliationClock = sqliteTable('payment_reconciliation_clock', {
   id: integer('id').primaryKey(), token: text('token').notNull(), availableAt: integer('available_at').notNull(),
 });
+export const adminBankCommands = sqliteTable('admin_bank_commands', {
+  orderId:text('order_id').notNull().references(() => paymentOrders.id),
+  requestId:text('request_id').primaryKey(),
+  action:text('action',{enum:['close_or_refund','refund']}).notNull(),
+  expectedStatus:text('expected_status').notNull(),
+  outcome:text('outcome',{enum:['pending','completed','declined']}).notNull().default('pending'),
+  rejectionReported:integer('rejection_reported',{mode:'boolean'}).notNull().default(false),
+  amount:integer('amount').notNull(),
+  actor:text('actor').notNull(),
+  createdAt:integer('created_at').notNull(),
+}, t => [uniqueIndex('admin_bank_commands_pending').on(t.orderId).where(sql`outcome='pending'`),
+  index('admin_bank_commands_by_order').on(t.orderId,t.createdAt),
+  check('admin_bank_commands_outcome',sql`${t.outcome} IN ('pending','completed','declined')`),
+  check('admin_bank_commands_action',sql`${t.action} IN ('close_or_refund','refund')`),
+  check('admin_bank_commands_amount',sql`${t.amount}>0`)]);
 export const paymentEvents = sqliteTable('payment_events', {
   id: text('id').primaryKey(), orderId: text('order_id').notNull(), status: text('status').notNull(), amount: integer('amount').notNull(), createdAt: integer('created_at').notNull(),
 }, t => [uniqueIndex('payment_events_once').on(t.orderId,t.status,t.amount)]);
@@ -66,12 +84,12 @@ export const orderServiceEvents = sqliteTable('order_service_events', {id:text('
 
 export const staffRoles = sqliteTable('staff_roles', {
   accountId:text('account_id').notNull().references(() => accounts.id, {onDelete:'cascade'}),
-  role:text('role',{enum:['support','operator']}).notNull(),
+  role:text('role',{enum:['support','operator','admin']}).notNull(),
 }, t => [primaryKey({columns:[t.accountId,t.role]})]);
 
 export const adminEvents = sqliteTable('admin_events', {
   id:text('id').primaryKey(), actor:text('actor').notNull(), action:text('action').notNull(),
-  target:text('target').notNull(), createdAt:integer('created_at').notNull(),
+  target:text('target').notNull(), reasonCode:text('reason_code'), createdAt:integer('created_at').notNull(),
 }, t => [index('admin_events_time').on(t.createdAt,t.id)]);
 
 export const packageSettings = sqliteTable('package_settings', {

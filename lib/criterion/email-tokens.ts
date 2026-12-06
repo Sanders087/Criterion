@@ -42,19 +42,23 @@ async function deliverEmail(accountId: string, mailType: MailType, operationId: 
     throw mailConfigurationError();
   }
   const db = env.DB!;
-  const account = await db.prepare('SELECT email,password_hash FROM accounts WHERE id=?').bind(accountId)
-    .first<{email:string,password_hash:string}>();
+  const account = await db.prepare("SELECT email,password_hash,management_version FROM accounts WHERE id=? AND status='active'").bind(accountId)
+    .first<{email:string,password_hash:string,management_version:number}>();
   if (!account) { skipMail(mailType); return; }
   const token = randomToken(), hash = await digest(token), now = Date.now();
   // If the process exits after sending but before processing the response, the durable
   // outcome remains unknown and a link accepted by the provider can still be used.
-  await db.batch([
-    db.prepare('DELETE FROM email_tokens WHERE expires_at<=?').bind(now),
-    db.prepare('INSERT INTO email_tokens (token_hash,account_id,email,purpose,credential_hash,expires_at) VALUES (?,?,?,?,?,?)')
-      .bind(hash, accountId, account.email, mailType, account.password_hash, now + (mailType === 'verify' ? 86400000 : 1800000)),
+  const issued=db.writeTransaction(() => {
+    db.prepare('DELETE FROM email_tokens WHERE expires_at<=?').bind(now).run();
+    const saved=db.prepare(`INSERT INTO email_tokens (token_hash,account_id,email,purpose,credential_hash,expires_at)
+      SELECT ?,id,email,?,password_hash,? FROM accounts WHERE id=? AND password_hash=? AND management_version=? AND status='active'`)
+      .bind(hash,mailType,now + (mailType === 'verify' ? 86400000 : 1800000),accountId,account.password_hash,account.management_version).run();
+    if (!saved.meta.changes) return false;
     db.prepare("INSERT INTO mail_attempts(operation_id,mail_type,status,created_at,updated_at) VALUES (?,?,'OUTCOME_UNKNOWN',?,?)")
-      .bind(operationId,mailType,now,now),
-  ], 'auth.issue_email_token');
+      .bind(operationId,mailType,now,now).run();
+    return true;
+  }, 'auth.issue_email_token');
+  if (!issued) {skipMail(mailType); return;}
   const started = performance.now();
   diagnostic('mail.send_started', {mailType});
   let providerMessageId: string;

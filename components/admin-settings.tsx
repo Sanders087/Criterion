@@ -1,16 +1,17 @@
 'use client';
 
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {CriterionError} from './criterion-error';
+import {AdminConfirmation} from './admin-confirmation';
 import {asClientError,requestJson,type ApiError} from '../lib/criterion/client-session';
 import {PACKAGES,rubles,type PackageAvailability} from '../lib/criterion/packages';
 import type {SalesSettings} from '../lib/criterion/admin-settings';
 
 type Configuration={settings:SalesSettings;hasOperator:boolean;availability:PackageAvailability};
 type State={config:Configuration;draft:SalesSettings};
-type Role='support'|'operator';
-type Person={id:string;email:string;verified:boolean;environment:Record<Role|'admin',boolean>;assigned:Record<Role,boolean>};
-type People={staff:Person[];hasMore:boolean};
+type Role='support'|'operator'|'admin';
+type Person={id:string;email:string;verified:boolean;active:boolean;environment:Record<Role,boolean>;assigned:Record<Role,boolean>};
+type People={staff:Person[];hasMore:boolean;canDelegateAdmin:boolean};
 const terms=[
   ['signatureTerms','Условия предоставления подписи'],
   ['videoTerms','Условия подготовки видеоразбора'],
@@ -26,6 +27,8 @@ function StaffList({onChange}:{onChange:()=>void}) {
   const [input,setInput]=useState(''),[query,setQuery]=useState(''),[page,setPage]=useState(0);
   const [revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState<ApiError|null>(null);
   const [result,setResult]=useState<{key:string;people:People}|null>(null);
+  const [selected,setSelected]=useState<Person|null>(null),[notice,setNotice]=useState('');
+  const assigning=useRef(false);
   const key=page+'|'+query;
   const data=result?.key===key?result.people:undefined;
   useEffect(()=>{
@@ -38,32 +41,50 @@ function StaffList({onChange}:{onChange:()=>void}) {
     return ()=>controller.abort();
   },[key,page,query,revision]);
   async function assign(person:Person,role:Role) {
-    setBusy(true);setError(null);
+    if(assigning.current)return;
+    assigning.current=true;
+    setBusy(true);setError(null);setNotice('');
     try {
-      await put('/api/admin/roles',{accountId:person.id,role,enabled:!person.assigned[role]});
-      setResult(null);setRevision(n=>n+1);onChange();
+      await put('/api/admin/roles',{accountId:person.id,role,enabled:!person.assigned[role],
+        ...(role==='admin'?{expectedEnabled:person.assigned.admin}:{})});
+      setNotice('Права сотрудника обновлены.');onChange();
     } catch (cause) {setError(asClientError(cause,'save'));}
-    finally {setBusy(false);}
+    finally {assigning.current=false;setBusy(false);setSelected(null);setResult(null);setRevision(n=>n+1);}
   }
   return <section className="staff-card"><h2>Сотрудники</h2>
-    <p>Найдите существующий аккаунт по полному email или ID. Администраторов назначают через переменную CRITERION_ADMIN_IDS.</p>
+    <p>Найдите аккаунт по полному email или ID, затем выберите нужные права.</p>
     <form className="staff-filters" onSubmit={e=>{e.preventDefault();setError(null);setQuery(input.trim());setPage(0);setRevision(n=>n+1);}}>
       <label>Email или ID аккаунта<input value={input} maxLength={254} onChange={e=>setInput(e.target.value)}/></label>
       <button className="button secondary">Найти</button>
       {query&&<button type="button" className="text-button" onClick={()=>{setInput('');setQuery('');setPage(0);setError(null);}}>Все сотрудники</button>}
     </form>
     <CriterionError error={error}/>
+    {notice&&<p role="status">{notice}</p>}
     {!data&&!error&&<p role="status">Загружаем сотрудников…</p>}
     {data?.staff.length===0&&<p>{query?'Аккаунт не найден.':'Сотрудники пока не назначены.'}</p>}
     {data?.staff.map(person=><article key={person.id} className="staff-record">
       <h3>{person.email}</h3><small>{person.id}</small>
       {!person.verified&&<p>Email ещё не подтверждён.</p>}
-      {person.environment.admin?<p>Администратор · доступ задан в Amvera</p>:roles.map(([role,label])=>{
+      {person.active===false&&<p>Аккаунт заблокирован или находится в архиве.</p>}
+      {person.environment.admin?<p>Администратор · доступ задан в Amvera</p>:<>
+        <label className="staff-check"><input type="checkbox" checked={Boolean(person.assigned.admin)}
+          disabled={busy||!data.canDelegateAdmin||(!person.assigned.admin&&(!person.verified||person.active===false))}
+          onChange={()=>setSelected(person)}/>Администратор</label>
+        {!data.canDelegateAdmin&&<p>Эту роль может менять администратор, назначенный в Amvera.</p>}
+      </>}
+      {(person.environment.admin||person.assigned.admin)?<p>Есть полный доступ к поддержке и исполнению заказов.</p>:roles.map(([role,label])=>{
         const fixed=person.environment[role];
         return <label className="staff-check" key={role}><input type="checkbox" checked={fixed||person.assigned[role]}
-          disabled={fixed||busy||(!person.verified&&!person.assigned[role])} onChange={()=>assign(person,role)}/>{label}{fixed?' · задано в Amvera':''}</label>;
+          disabled={fixed||busy||((!person.verified||person.active===false)&&!person.assigned[role])} onChange={()=>assign(person,role)}/>{label}{fixed?' · задано в Amvera':''}</label>;
       })}
     </article>)}
+    {selected&&<AdminConfirmation title={selected.assigned.admin?'Отозвать права администратора':'Назначить администратором'}
+      confirmLabel={selected.assigned.admin?'Отозвать права':'Назначить администратором'} pending={busy}
+      onCancel={()=>setSelected(null)} onConfirm={()=>assign(selected,'admin')}>
+      <p><strong>{selected.email}</strong></p><p>{selected.assigned.admin
+        ?'Полный доступ к панели будет отозван. Отдельно назначенные права поддержки и исполнения сохранятся.'
+        :'Сотрудник получит доступ к аккаунтам, платежам, заказам, настройкам и журналу действий.'}</p>
+    </AdminConfirmation>}
     {data&&(page>0||data.hasMore)&&<div className="staff-filters"><button className="button secondary" disabled={!page||busy} onClick={()=>setPage(n=>n-1)}>Назад</button>
       <span>Страница {page+1}</span><button className="button secondary" disabled={!data.hasMore||busy} onClick={()=>setPage(n=>n+1)}>Далее</button></div>}
   </section>;

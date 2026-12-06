@@ -40,4 +40,8 @@
 .staff-check {display:flex;align-items:center;gap:8px;margin:10px 0}
 .staff-text {white-space:pre-wrap}.staff-editor legend {font:500 20px var(--display);padding:0 6px}
 .staff-main [role=alert] {color:#ffd7ce}.staff-main [role=status] {color:var(--accent-light)}
+.staff-confirm {box-sizing:border-box;width:min(32rem,calc(100% - 2rem));max-height:85dvh;margin:auto;padding:clamp(18px,3vw,30px);overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);box-shadow:0 12px 50px #0007}
+.staff-confirm::backdrop {background:#080d18bb}
+.staff-confirm p {overflow-wrap:anywhere;margin:8px 0}
+.staff-confirm .admin-toolbar {justify-content:flex-end;margin-bottom:0}
 @media(max-width:820px) {.staff-shell {display:block}.staff-sidebar {position:static;height:auto;border:0;border-bottom:1px solid var(--line);padding:16px}.staff-brand {margin:0}.staff-caption {margin:3px 0 12px}.staff-sidebar nav {display:flex;overflow-x:auto;padding:4px 2px}.staff-sidebar nav a {white-space:nowrap;flex-shrink:0}.staff-back {padding:8px 2px 0}.staff-main {padding-top:12px}.staff-identity {margin-bottom:20px}.admin-facts {grid-template-columns:1fr;gap:2px}.admin-facts dd {margin-bottom:8px}.admin-pagination {justify-content:flex-start}}

@@ -1,11 +1,13 @@
 'use client';
 
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {CriterionError} from './criterion-error';
 import {ApiError,asClientError,requestJson} from '../lib/criterion/client-session';
 import type {StaffAccount,StaffEvent,StaffOrder,StaffOrderDetail,StaffPage} from '../lib/criterion/admin-sales';
 import {rubles} from '../lib/criterion/packages';
 import {AdminTestOrder} from './admin-test-order';
+import {AdminAccountControls} from './admin-account-controls';
+import {AdminConfirmation} from './admin-confirmation';
 
 type View = 'orders'|'payments'|'users';
 const statusNames:Record<string,string> = {
@@ -27,6 +29,11 @@ const actionNames:Record<string,string> = {
   offer:'Предложено время консультации', accept:'Клиент подтвердил время', complete:'Консультация проведена',
   'payment.reconcile_requested':'Запрошена сверка с банком','payment.reconcile_checked':'Сверка с банком завершена',
   'payment.reconcile_failed':'Сверка с банком завершилась ошибкой',
+  'payment.close_or_refund_requested':'Запрошено закрытие платежа в банке',
+  'payment.refund_requested':'Запрошен полный возврат',
+  'payment.command_unconfirmed':'Банк уточняет результат операции',
+  'payment.command_declined':'Банк отклонил запрос',
+  'payment.command_completed':'Банк подтвердил операцию',
 };
 const accessNames:Record<string,string> = {paid:'Открыт',legacy:'Открыт по прежним условиям',unpaid:'Закрыт до оплаты',refunded:'Закрыт после возврата'};
 const dt=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
@@ -66,6 +73,12 @@ function orderStatus(order:StaffOrder) {
   return statusNames[order.status]||order.status;
 }
 
+type BankAction='close_or_refund'|'refund';
+const bankLabels:Record<BankAction,string>={
+  close_or_refund:'Закрыть платёжную ссылку',
+  refund:'Вернуть оплату полностью',
+};
+
 function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:boolean;accountId:string}) {
   const [revision,setRevision]=useState(0);
   const load=useStaffData<StaffOrderDetail>('/api/admin/orders/'+encodeURIComponent(id),revision);
@@ -73,8 +86,12 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [error,setError]=useState<ApiError|null>(null);
+  const [bankAction,setBankAction]=useState<BankAction|null>(null);
+  const sending=useRef(false);
+  const attempt=useRef<{key:string;requestId:string}|null>(null);
   async function simulate(action:'confirm'|'cancel') {
-    if(busy||!admin||!order?.isTest||order.status!=='NEW')return;
+    if(sending.current||!admin||!order?.isTest||order.status!=='NEW')return;
+    sending.current=true;
     setBusy(true);setError(null);setMessage('');
     try {
       await requestJson('/api/admin/test-orders/'+encodeURIComponent(id),{
@@ -82,15 +99,38 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
       },'save');
       setMessage(action==='confirm'?'Тестовая оплата подтверждена. Договор открыт клиенту.':'Тестовая оплата отменена.');
     } catch (cause) {setError(asClientError(cause,'save'));}
-    finally {setBusy(false);setRevision(n=>n+1);}
+    finally {sending.current=false;setBusy(false);setRevision(n=>n+1);}
   }
   async function reconcile() {
+    if(sending.current)return;
+    sending.current=true;
     setBusy(true);setError(null);setMessage('');
     try {
       await requestJson('/api/admin/orders/'+encodeURIComponent(id)+'/reconcile',{method:'POST'},'payment_status');
       setMessage('Сверка выполнена. Данные заказа обновлены.');
     } catch (cause) {setError(asClientError(cause,'payment_status'));}
-    finally {setBusy(false);setRevision(n=>n+1);}
+    finally {sending.current=false;setBusy(false);setRevision(n=>n+1);}
+  }
+  async function managePayment() {
+    if(sending.current||!admin||!order||order.isTest||!bankAction||
+       !order.paymentManagement?.actions.includes(bankAction))return;
+    sending.current=true;setBusy(true);setError(null);setMessage('');
+    try {
+      const key=JSON.stringify([id,bankAction,order.status,order.amount]);
+      if(attempt.current?.key!==key)attempt.current={key,requestId:crypto.randomUUID()};
+      const updated=await requestJson<StaffOrderDetail>('/api/admin/orders/'+encodeURIComponent(id)+'/manage',{
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:bankAction,expectedStatus:order.status,expectedAmount:order.amount,requestId:attempt.current.requestId,confirmed:true}),
+      },'payment_status');
+      attempt.current=null;
+      setMessage(updated.paymentManagement.pending?'Запрос принят. Итоговый статус уточняется в банке.':'Ответ банка получен. Статус платежа: '+orderStatus(updated)+'.');
+    } catch (cause) {
+      const failure=asClientError(cause,'payment_status');
+      if(failure.status===409)attempt.current=null;
+      setError(failure);
+    } finally {
+      sending.current=false;setBusy(false);setBankAction(null);setRevision(n=>n+1);
+    }
   }
   return <section className="admin-detail" aria-label="Карточка заказа">
     <button className="button secondary" onClick={onBack}>К списку</button>
@@ -116,7 +156,25 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
           <button type="button" className="button secondary" disabled={busy} onClick={()=>simulate('cancel')}>Отменить тестовую оплату</button>
         </div>}
       </section>}
-      {order.canReconcile&&<button className="button secondary" disabled={busy} onClick={reconcile}>{busy?'Идёт сверка…':'Сверить с банком'}</button>}
+      {!order.isTest&&<section aria-label="Управление платежом">
+        {order.paymentManagement?.pending&&<p role="status">Банк уточняет результат предыдущей операции. Если статус не меняется, проверьте платёж в кабинете банка и повторите сверку.</p>}
+        {order.paymentManagement?.lastOutcome==='declined'&&<p>Банк отклонил предыдущий запрос. Проверьте платёж перед повторной отправкой.</p>}
+        {admin&&order.status==='PARTIAL_REFUNDED'&&<p>По этому заказу уже был частичный возврат. Остаток и дальнейшие возвраты проверяйте в кабинете банка.</p>}
+        <div className="admin-toolbar">
+          {order.canReconcile&&<button type="button" className="button secondary" disabled={busy} onClick={reconcile}>Сверить с банком</button>}
+          {admin&&!order.paymentManagement?.pending&&order.paymentManagement?.actions.map(action=>
+            <button type="button" className="button secondary" key={action} disabled={busy} onClick={()=>{
+              if(order.paymentManagement.lastOutcome==='declined')attempt.current=null;
+              setBankAction(action);
+            }}>{bankLabels[action]}</button>)}
+        </div>
+      </section>}
+      {bankAction&&<AdminConfirmation title={bankLabels[bankAction]} confirmLabel={bankAction==='refund'?'Подтвердить полный возврат':'Подтвердить закрытие'} pending={busy}
+        onCancel={()=>setBankAction(null)} onConfirm={managePayment}>
+        <p>Заказ <strong>{order.id}</strong></p><p>Клиент: {order.email??'аккаунт удалён'}. Сумма: <strong>{rubles(order.amount)}</strong>.</p>
+        <p>{bankAction==='refund'?'Банку будет направлен запрос на полный возврат. После подтверждения возврата доступ по этому платежу закроется.':
+          'Если деньги поступят до обработки запроса, банк может полностью вернуть эту сумму покупателю.'}</p>
+      </AdminConfirmation>}
       <h3>Состав и условия при покупке</h3>
       <ul>{[...order.contents,...order.terms].map((line,i)=><li key={i}>{line}</li>)}</ul>
       {(order.requiresSignature||order.requiresVideo||order.requiresConsultation)&&<><h3>Результаты</h3>
@@ -142,6 +200,7 @@ function SalesView({view,admin,accountId}:SalesProps) {
   const [revision,setRevision]=useState(0);
   const [customer,setCustomer]=useState<StaffAccount|null>(null);
   const [orderId,setOrderId]=useState<string|null>(null);
+  const [notice,setNotice]=useState('');
   const users=view==='users'&&!customer;
   const params=new URLSearchParams({page:String(page)});
   if(view==='payments')params.set('mode','bank');
@@ -150,16 +209,20 @@ function SalesView({view,admin,accountId}:SalesProps) {
   if(customer)params.set('owner',customer.id);
   const load=useStaffData<StaffPage<StaffAccount|StaffOrder>>('/api/admin/'+(users?'users':'orders')+'?'+params,revision,query);
   function openCustomer(user:StaffAccount|null) {
-    setCustomer(user);setInput('');setQuery('');setPage(1);setStatus('');
+    setCustomer(user);setInput('');setQuery('');setPage(1);setStatus('');setNotice('');
   }
   if(orderId)return <OrderCard key={orderId} id={orderId} admin={admin} accountId={accountId} onBack={()=>{setOrderId(null);setRevision(n=>n+1)}}/>;
   const data=load?.data;
   return <section className="admin-sales">
     <header className="admin-head"><h1>{view==='orders'?'Заказы':view==='payments'?'Платежи':'Пользователи'}</h1></header>
+    {notice&&<p role="status">{notice}</p>}
     {view==='orders'&&admin&&<AdminTestOrder onCreated={setOrderId}/>}
     {customer&&<><button className="button secondary" onClick={()=>openCustomer(null)}>К пользователям</button>
       <h2>{customer.email}</h2><dl className="admin-facts"><dt>ID аккаунта</dt><dd>{customer.id}</dd>
-      <dt>Создан</dt><dd>{when(customer.createdAt)}</dd><dt>Почта подтверждена</dt><dd>{customer.verifiedAt?when(customer.verifiedAt):'Нет'}</dd></dl><h3>Покупки клиента</h3></>}
+      <dt>Создан</dt><dd>{when(customer.createdAt)}</dd><dt>Почта подтверждена</dt><dd>{customer.verifiedAt?when(customer.verifiedAt):'Нет'}</dd></dl>
+      {admin&&<AdminAccountControls key={customer.id} id={customer.id} self={customer.id===accountId} onDeleted={()=>{
+        openCustomer(null);setNotice('Аккаунт удалён.');setRevision(n=>n+1);
+      }}/>}<h3>Покупки клиента</h3></>}
     <form className="admin-toolbar" onSubmit={event=>{event.preventDefault();setPage(1);setQuery(input.trim());setRevision(n=>n+1)}}>
       <label>{users?'Поиск пользователя':'Поиск заказа'}
         <input type="search" maxLength={200} value={input} placeholder={users?'Email или ID аккаунта':'Email, номер заказа или платежа'} onChange={e=>setInput(e.target.value)}/>

@@ -1,6 +1,7 @@
 import {checkLimit} from '../../../lib/criterion/rate-limit';
 import {reportSuppressed} from '../../../lib/criterion/api-observability';
 import {env} from '../../../lib/runtime';
+import {insertCredentialSession} from '../../../lib/credential-session.mjs';
 import {mailReady} from '../../../lib/criterion/mail';
 import {mailConfig,issueEmail,mailRequest,skipMail} from '../../../lib/criterion/email-tokens';
 import {z} from 'zod';
@@ -21,7 +22,7 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
  const ip=clientAddress(request);
  await checkLimit('ip:'+ip,'auth_address',40,900000,now,ip!=='unknown');
  await checkLimit('email:'+email,'auth_recipient',10,900000,now,ip!=='unknown');
- let account=await env.DB!.prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<{id:string,email:string,password_hash:string,salt:string,recovery_hash:string}>();
+ let account=await env.DB!.prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<{id:string,email:string,password_hash:string,salt:string,recovery_hash:string,status:'active'|'blocked'|'archived',management_version:number}>();
  let recoveryCode:string|undefined;
  if(data.action==='register'){
   if(data.password.length<12)throw new HttpError(400,'Пароль должен содержать не менее 12 символов.');
@@ -32,17 +33,24 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
   const salt=randomToken();recoveryCode=randomToken();const hash=await passwordHash(data.password,salt);
   const result=await env.DB!.prepare('INSERT OR IGNORE INTO accounts (id,email,password_hash,salt,recovery_hash,created_at) VALUES (?,?,?,?,?,?)').bind(id,email,hash,salt,await digest(recoveryCode),now).run('auth.create_account');
   if(result.meta.changes!==1)throw new HttpError(409,'Аккаунт уже зарегистрирован. Войдите.');
-  account={id,email,password_hash:hash,salt,recovery_hash:await digest(recoveryCode)};
+  account={id,email,password_hash:hash,salt,recovery_hash:await digest(recoveryCode),status:'active',management_version:0};
  }else if(data.action==='recover'){
-  const valid=equal(await digest(data.recoveryCode||''),account?.recovery_hash||'0'.repeat(64));if(!account||!valid)throw new HttpError(401,'Email или код восстановления неверен.');
+  const valid=equal(await digest(data.recoveryCode||''),account?.recovery_hash||'0'.repeat(64));if(!account||account.status!=='active'||!valid)throw new HttpError(401,'Email или код восстановления неверен.');
   if(data.password.length<12)throw new HttpError(400,'Пароль должен содержать не менее 12 символов.');
   const salt=randomToken();recoveryCode=randomToken();const hash=await passwordHash(data.password,salt);
-  const results=await env.DB!.batch([env.DB!.prepare('UPDATE accounts SET password_hash=?,salt=?,recovery_hash=? WHERE id=? AND recovery_hash=?').bind(hash,salt,await digest(recoveryCode),account.id,account.recovery_hash),env.DB!.prepare('DELETE FROM sessions WHERE account_id=?').bind(account.id)]);
-  if(results[0].meta.changes!==1)throw new HttpError(401,'Код уже использован.');
+  const current=account, nextRecoveryHash=await digest(recoveryCode);
+  env.DB.writeTransaction(()=>{
+    const saved=env.DB.prepare("UPDATE accounts SET password_hash=?,salt=?,recovery_hash=? WHERE id=? AND recovery_hash=? AND management_version=? AND status='active'")
+      .bind(hash,salt,nextRecoveryHash,current.id,current.recovery_hash,current.management_version).run();
+    if(saved.meta.changes!==1)throw new HttpError(401,'Код уже использован.');
+    env.DB.prepare('DELETE FROM sessions WHERE account_id=?').bind(current.id).run();
+  });
+  account={...current,password_hash:hash,salt,recovery_hash:nextRecoveryHash};
  }else{
-  const hash=await passwordHash(data.password,account?.salt||'0'.repeat(64));if(!account||!equal(hash,account.password_hash))throw new HttpError(401,'Неверный email или пароль.');
+  const hash=await passwordHash(data.password,account?.salt||'0'.repeat(64));if(!account||account.status!=='active'||!equal(hash,account.password_hash))throw new HttpError(401,'Неверный email или пароль.');
  }
- const token=randomToken();await env.DB!.prepare('INSERT INTO sessions (token_hash,account_id,expires_at) VALUES (?,?,?)').bind(await digest(token),account!.id,now+14*86400000).run();
+ const token=randomToken();
+ if(!insertCredentialSession(env.DB,account,await digest(token),now+14*86400000))throw new HttpError(401,'Не удалось начать сеанс. Войдите ещё раз.');
  await env.DB!.batch([env.DB!.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(now),env.DB!.prepare('DELETE FROM auth_limits WHERE expires_at<=?').bind(now)]);
  let verificationSent=false;
  if(data.action==='register') await mailRequest('verify',async () => {

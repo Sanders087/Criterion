@@ -57,8 +57,14 @@ function checkRequired(status:number, cause?:unknown) {
 async function latestOrder(id:string,owner:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE document_id=? AND owner=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).bind(id,owner).first<Order>()}
 async function orderById(id:string){return database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE id=? AND is_test=0`).bind(id).first<Order>()}
 
+// Capture the specific rejected attempt before a GetState read. An older response cannot release a newer intent.
+export function rejectedCommandToVerify(orderId:string) {
+  return database().prepare(`SELECT request_id AS id FROM admin_bank_commands
+    WHERE order_id=? AND outcome='pending' AND rejection_reported=1`).bind(orderId).first<{id:string}>()?.id;
+}
+
 /** Called only after token verification or a direct authenticated bank API response. */
-export async function applyBankState(data:BankData, source:'bank_response'|'notification'='bank_response'){
+export async function applyBankState(data:BankData, source:'bank_response'|'notification'='bank_response', rejectedCommand?:string){
   const started = performance.now();
   const order = typeof data.OrderId === 'string' ? await orderById(data.OrderId) : null;
   if (!order) {
@@ -131,6 +137,17 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         // Keep recovery scheduled until a verified final state is fully applied.
         if (refund || status==='CONFIRMED' || FAILED_BANK_STATUSES.includes(status))
           db.prepare('UPDATE payment_orders SET notification_failed_at=0 WHERE id=? AND notification_failed_at<>0').bind(current.id).run();
+        const closed=status==='REFUNDED'||FAILED_BANK_STATUSES.includes(status);
+        const stillPayable=['NEW','FORM_SHOWED','CONFIRMED'].includes(status);
+        if(closed || (!notification && stillPayable && rejectedCommand)) {
+          // A provider refusal only becomes final after a separate current bank state agrees.
+          const decision=closed?'completed':'declined';
+          const result=db.prepare(`UPDATE admin_bank_commands SET outcome=? WHERE order_id=? AND outcome='pending'
+            AND (?=1 OR (rejection_reported=1 AND request_id=?)) RETURNING actor`)
+            .bind(decision,current.id,Number(closed),rejectedCommand??null).first<{actor:string}>();
+          if(result) db.prepare('INSERT INTO admin_events(id,actor,action,target,created_at) VALUES(?,?,?,?,?)')
+            .bind(crypto.randomUUID(),result.actor,'payment.command_'+decision,current.id,Date.now()).run();
+        }
         return {kind:'applied',previousStatus:current.status,changed,duplicate:added===0,granted};
       }, source === 'notification' ? 'payment.apply_notification' : 'payment.apply_bank_state');
       if (outcome.kind === 'mismatch') return reject('payment_mismatch','Платёж не соответствует заказу.');
@@ -206,11 +223,12 @@ async function reconcile(order:Order, deadline:number, now:number, allowCancel:b
     paymentId=bankId((result.Payments[0] as BankData)?.PaymentId);
     if(!paymentId)throw checkRequired(502);
   }
+  const rejectedCommand=rejectedCommandToVerify(order.id);
   const result=await request('GetState',{PaymentId:paymentId});
   if(!successfulBankResponse(result))throw new PaymentError(502,'Не удалось проверить оплату в банке. Повторите проверку позже.',{code:'BANK_REQUEST_REJECTED',stage:'bank_request'});
   // Validate the exact ID requested as well as the immutable order/amount.
   if(result.OrderId!==order.id||bankId(result.PaymentId)!==paymentId)throw new PaymentError(502,'Ответ банка не соответствует платежу.');
-  await applyBankState(result);
+  await applyBankState(result,'bank_response',rejectedCommand);
   if (!allowCancel) return;
   // If Init's response was lost, the customer never received a payment link.
   // Only an untouched NEW payment may be cancelled automatically. A new order
@@ -218,7 +236,8 @@ async function reconcile(order:Order, deadline:number, now:number, allowCancel:b
   const current=await orderById(order.id);
   if(current&&!current.payment_url&&current.status==='NEW'&&current.created_at<now-30000){
     const reserved = database().prepare(`UPDATE payment_orders SET cancel_requested_at=?
-      WHERE id=? AND status='NEW' AND cancel_requested_at=0 AND payment_url IS NULL AND payment_id=?`)
+      WHERE id=? AND status='NEW' AND cancel_requested_at=0 AND payment_url IS NULL AND payment_id=?
+        AND NOT EXISTS (SELECT 1 FROM admin_bank_commands c WHERE c.order_id=payment_orders.id AND c.outcome='pending')`)
       .bind(Date.now(),order.id,paymentId).run().meta.changes;
     if (!reserved) return;
     const cancelled=await request('Cancel',{PaymentId:paymentId});

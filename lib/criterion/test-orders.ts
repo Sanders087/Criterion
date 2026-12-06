@@ -42,8 +42,9 @@ export function createTestOrder(actor: string, requestId: string, packageId: Pac
         throw new HttpError(409, 'Такой запрос уже обработан с другими параметрами.');
       return {documentId:previous.documentId,orderId:requestId};
     }
-    if (!db.prepare('SELECT 1 FROM accounts WHERE id=?').bind(owner).first())
-      throw new HttpError(404, 'Аккаунт с таким ID не найден.');
+    const recipient=db.prepare('SELECT status FROM accounts WHERE id=?').bind(owner).first<{status:string}>();
+    if (!recipient) throw new HttpError(404, 'Аккаунт с таким ID не найден.');
+    if (recipient.status!=='active') throw new HttpError(409, 'Для тестового заказа нужен действующий аккаунт.');
 
     const doc = demoContract();
     doc.id = crypto.randomUUID();

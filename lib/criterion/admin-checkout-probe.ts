@@ -18,6 +18,8 @@ export async function runCheckoutProbe(actorId:string):Promise<StepResult[]> {
       db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at,email_verified_at) VALUES(?,?,?,?,?,?,?)')
         .bind(id,email,'fixture','fixture','fixture',Date.now(),Date.now()).run();
     }
+    // The real request is already authorized. Create its synthetic operator in the probe database too.
+    db.prepare("INSERT INTO staff_roles(account_id,role) VALUES(?,'admin')").bind(actorId).run();
     publishSales(actorId,{version:0,videoEnabled:true,consultationEnabled:false,signatureTerms:'Тестовая подпись',
       videoTerms:'Тестовая выдача видео',consultationTerms:''});
     const file = await readFile(join(process.cwd(),'tests','fixtures','order-video.webm'));

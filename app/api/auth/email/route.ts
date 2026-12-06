@@ -44,7 +44,7 @@ async function handle(request:Request,data:z.infer<typeof inputSchema>){
  }
  if(data.action==='request-reset'){
   if(!email)throw new HttpError(400,'Введите email.');
-  const account=await db.prepare('SELECT id,email_verified_at FROM accounts WHERE email=?').bind(email).first<{id:string,email_verified_at:number|null}>();
+  const account=await db.prepare("SELECT id,email_verified_at FROM accounts WHERE email=? AND status='active'").bind(email).first<{id:string,email_verified_at:number|null}>();
   if(account?.email_verified_at){try{await issueEmail(account.id,'reset')}catch(cause){reportSuppressed(cause);}}else{skipMail('reset')}
   return json({ok:true,message:generic});
  }
@@ -52,7 +52,7 @@ async function handle(request:Request,data:z.infer<typeof inputSchema>){
  const tokenHash=await digest(data.token);
  if(data.action==='verify'){
   const results=await db.batch([
-   db.prepare("UPDATE accounts SET email_verified_at=? WHERE id=? AND EXISTS (SELECT 1 FROM email_tokens t WHERE t.token_hash=? AND t.purpose='verify' AND t.account_id=accounts.id AND t.email=accounts.email AND t.expires_at>? AND t.claim IS NULL)").bind(now,user!.userId,tokenHash,now),
+   db.prepare("UPDATE accounts SET email_verified_at=? WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM email_tokens t WHERE t.token_hash=? AND t.purpose='verify' AND t.account_id=accounts.id AND t.email=accounts.email AND t.expires_at>? AND t.claim IS NULL)").bind(now,user!.userId,tokenHash,now),
    db.prepare("DELETE FROM email_tokens WHERE token_hash=? AND purpose='verify' AND account_id=?").bind(tokenHash,user!.userId)
   ]);if(results[0].meta.changes!==1)throw new HttpError(400,'Ссылка истекла, уже использована или относится к другому аккаунту.');
   return json({ok:true,message:'Email подтверждён. Теперь можно восстанавливать пароль по почте.'});
@@ -60,7 +60,7 @@ async function handle(request:Request,data:z.infer<typeof inputSchema>){
  if(!data.password)throw new HttpError(400,'Введите новый пароль.');
  const salt=randomToken(),hash=await passwordHash(data.password,salt),recoveryCode=randomToken(),claim=randomToken();
  const results=await db.batch([
-  db.prepare("UPDATE email_tokens SET claim=? WHERE token_hash=? AND purpose='reset' AND expires_at>? AND claim IS NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=email_tokens.account_id AND a.email=email_tokens.email AND a.email_verified_at IS NOT NULL AND a.password_hash=email_tokens.credential_hash)").bind(claim,tokenHash,now),
+  db.prepare("UPDATE email_tokens SET claim=? WHERE token_hash=? AND purpose='reset' AND expires_at>? AND claim IS NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=email_tokens.account_id AND a.status='active' AND a.email=email_tokens.email AND a.email_verified_at IS NOT NULL AND a.password_hash=email_tokens.credential_hash)").bind(claim,tokenHash,now),
   db.prepare('UPDATE accounts SET password_hash=?,salt=?,recovery_hash=? WHERE id IN (SELECT account_id FROM email_tokens WHERE token_hash=? AND claim=?)').bind(hash,salt,await digest(recoveryCode),tokenHash,claim),
   db.prepare('DELETE FROM sessions WHERE account_id IN (SELECT account_id FROM email_tokens WHERE token_hash=? AND claim=?)').bind(tokenHash,claim)
  ]);

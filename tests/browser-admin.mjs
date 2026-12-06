@@ -52,6 +52,70 @@ async function tab(page,name) {
   await nav(page).getByRole('link',{name,exact:true}).click();
   await nav(page).locator('a[aria-current="page"]').filter({hasText:name}).waitFor();
 }
+async function checkAccountManagement(page) {
+  await tab(page,'Пользователи');
+  await page.getByLabel('Поиск пользователя').fill(email('managed'));
+  await page.getByRole('button',{name:'Найти',exact:true}).click();
+  await page.getByRole('button',{name:email('managed'),exact:true}).click();
+  const controls=page.getByRole('region',{name:'Управление аккаунтом'});
+  const action=async (name,commit)=>{
+    await controls.getByRole('button',{name,exact:true}).click();
+    const dialog=page.getByRole('dialog',{name,exact:true});
+    assert.equal(await dialog.getByRole('button',{name,exact:true}).isEnabled(),false);
+    if(!commit){await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});return;}
+    await dialog.getByRole('combobox',{name:'Основание'}).selectOption('test_cleanup');
+    await dialog.getByRole('button',{name,exact:true}).click();
+    await dialog.waitFor({state:'hidden'});
+  };
+  await action('Заблокировать вход',false);
+  await controls.getByText('Действует',{exact:true}).waitFor();
+  await action('Заблокировать вход',true);
+  await controls.getByText('Вход заблокирован',{exact:true}).waitFor();
+  await action('Разблокировать вход',true);
+  await controls.getByText('Действует',{exact:true}).waitFor();
+  await action('Архивировать аккаунт',true);
+  await controls.getByText('В архиве',{exact:true}).waitFor();
+  await action('Восстановить из архива',true);
+  await controls.getByText('Действует',{exact:true}).waitFor();
+  await action('Архивировать аккаунт',true);
+  await action('Удалить аккаунт навсегда',true);
+  await page.getByText('Аккаунт удалён.',{exact:true}).waitFor();
+  assert.equal((await read(page,'/api/admin/users/managed')).status,404);
+}
+
+// Verify the production confirmation UI against a simulated bank order; no provider call is possible.
+async function checkPaymentConfirmation(page) {
+  const orderPath='/api/admin/orders/'+videoOrder;
+  const fixture=(await read(page,orderPath)).body;
+  const detailUrl=app.origin+orderPath;
+  let command, pending=false;
+  const detail=()=>({...fixture,paymentManagement:{pending,actions:pending?[]:['refund']}});
+  await page.route(detailUrl,route=>route.fulfill({json:detail()}));
+  await page.route(detailUrl+'/manage',route=>{
+    command=route.request().postDataJSON();pending=true;
+    return route.fulfill({status:202,json:detail()});
+  });
+  try {
+    await tab(page,'Платежи');
+    await page.getByLabel('Поиск заказа').fill(videoOrder);
+    await page.getByRole('button',{name:'Найти',exact:true}).click();
+    await page.getByRole('button',{name:packageName,exact:true}).click();
+    const controls=page.getByRole('region',{name:'Управление платежом'});
+    const button=controls.getByRole('button',{name:'Вернуть оплату полностью'});
+    await button.click();
+    const dialog=page.getByRole('dialog',{name:'Вернуть оплату полностью'});
+    await dialog.getByText(videoOrder,{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'Назад',exact:true}).click();
+    assert.equal(command,undefined);
+    await button.click();
+    await dialog.getByRole('button',{name:'Подтвердить полный возврат'}).click();
+    await controls.getByText(/Банк уточняет результат предыдущей операции/).waitFor();
+    assert.equal(await button.count(),0);
+    assert.equal(command.action,'refund');assert.equal(command.confirmed,true);
+    assert.equal(command.expectedAmount,fixture.amount);assert.equal(command.expectedStatus,fixture.status);
+    assert.match(command.requestId,/^[a-f0-9-]{36}$/);
+  } finally {await page.unroute(detailUrl+'/manage');await page.unroute(detailUrl);}
+}
 async function testVideoPurchase(admin,customer,fixture) {
   const bankRequests=[];
   customer.on('request',req=>{
@@ -136,7 +200,7 @@ try {
     CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
   }});
   const db=app.database(),now=Date.now();
-  for(const role of ['customer','support','operator','admin']){
+  for(const role of ['customer','support','operator','admin','managed']){
     const salt=randomBytes(32).toString('hex'), hash=pbkdf2Sync(password,salt,100000,32,'sha256').toString('hex');
     db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at,email_verified_at) VALUES(?,?,?,?,?,?,?)')
       .bind(role,email(role),hash,salt,'fixture',now,now).run();
@@ -337,6 +401,7 @@ try {
   await sp.getByRole('button',{name:'Найти',exact:true}).click();
   await sp.getByRole('button',{name:email('customer')}).click();
   await sp.getByRole('heading',{name:'Покупки клиента'}).waitFor();
+  assert.equal(await sp.getByRole('region',{name:'Управление аккаунтом'}).count(),0);
   await sp.getByRole('button',{name:packageName}).waitFor();
   assert.equal((await read(sp,'/api/admin/tasks')).status,403);
   await support.context.close();
@@ -363,6 +428,19 @@ try {
   await person.getByLabel('Поддержка',{exact:true}).click();
   await person.getByRole('checkbox',{name:'Поддержка',checked:false}).waitFor();
   assert.equal((await read(customer.page,'/api/admin/orders')).status,403);
+  const adminRole=person.getByRole('checkbox',{name:'Администратор',exact:true});
+  await adminRole.click();
+  const grant=page.getByRole('dialog',{name:'Назначить администратором'});
+  await grant.getByRole('button',{name:'Назад'}).click();
+  assert.equal(await adminRole.isChecked(),false);
+  await adminRole.click();
+  await grant.getByRole('button',{name:'Назначить администратором'}).click();
+  await person.getByRole('checkbox',{name:'Администратор',checked:true}).waitFor();
+  await adminRole.click();
+  await page.getByRole('dialog',{name:'Отозвать права администратора'}).getByRole('button',{name:'Отозвать права'}).click();
+  await person.getByRole('checkbox',{name:'Администратор',checked:false}).waitFor();
+  await checkAccountManagement(page);
+  await checkPaymentConfirmation(page);
   await testVideoPurchase(page,customer.page,fixture);
   await customer.context.close();
   await tab(page,'Шаблоны и качество');
@@ -388,12 +466,13 @@ try {
   await tab(page,'Журнал действий');
   await page.getByText('Опубликованы условия пакетов',{exact:true}).waitFor();
   await page.getByText('Опубликован шаблон',{exact:true}).waitFor();
-  await page.getByText('Назначена роль',{exact:true}).waitFor();
+  await page.getByText('Назначена роль',{exact:true}).first().waitFor();
+  await page.getByRole('row').filter({hasText:'Аккаунт удалён'}).getByText('Основание: Удаление тестовых данных',{exact:true}).waitFor();
   await fits(page);
   await admin.context.close();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Admin browser checks passed for guest, customer, operator, support and admin. Verified test-order creation, cancellation, package changes, customer confirmation, PDF and video delivery, playback, the full-cycle system report and zero bank requests from the test checkout.');
+  console.log('Admin browser checks passed for guest, customer, operator, support and admin. Verified administrator delegation, account lifecycle, audit reasons, bank confirmation UI with a simulated response, test checkout, PDF/video delivery and the full-cycle system report.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }
