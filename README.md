@@ -165,6 +165,12 @@ node tests/container-e2e.mjs
 
 Справка Amvera: [Docker](https://docs.amvera.ru/applications/configuration/docker.html), [постоянная SQLite](https://docs.amvera.ru/databases/sqlite.html), [дополнительный Git remote](https://docs.amvera.ru/applications/git/secondary-origin.html), [пробы](https://docs.amvera.ru/general/k8sprobe.html).
 
+## Яндекс Метрика
+
+Счётчик `114907959` регистрирует просмотр публичной главной страницы основного сайта гостем. Для проверки откройте [главную с отладчиком Метрики](https://criterion.andreyvitko.com/?_ym_debug=2) в окне без входа в аккаунт. В инструментах разработчика откройте **Сеть / Network**, введите `watch/114907959` в фильтр и обновите страницу. Успешный запрос просмотра подтверждает отправку события. Переменные Amvera для счётчика не требуются.
+
+Локальная браузерная проверка запускается командой `node tests/browser-metrika.mjs` после `pnpm build` с теми же настройками Playwright, что и у остальных браузерных тестов. Она проверяет отправку одного просмотра и отключение счётчика при переходе к приватным экранам.
+
 ## Поддержка и эксплуатация
 
 [Диагностика и приёмка релиза](docs/diagnostics.md) · [Ошибки и действия поддержки](docs/troubleshooting.md) · [Метрики и оповещения](docs/monitoring.md) · [Резервное копирование и восстановление](docs/backup-restore.md)

@@ -13,6 +13,7 @@ import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {Onboarding} from '../components/criterion-onboarding';
+import {useLandingMetrika} from '../hooks/use-landing-metrika';
 import {nextGuidance, type PackagePhase} from '../lib/criterion/guidance';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
@@ -70,6 +71,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  }
  const [authRequired,setAuthRequired]=useState(false);
  const [authOpen,setAuthOpen]=useState(false);
+ useLandingMetrika(initialView==='home' && view==='home' && state?.user===null && !authOpen && !newKind && !doc);
  const [choosingPackageFor,setChoosingPackageFor]=useState<string|null>(null);
  const currentStep=doc?(doc.sections.length?(locked?1:doc.stage==='final'?3:2):0):null;
  const interviewReady=doc?.mode==='ai'&&doc.stage==='ready'&&!doc.sections.length;
