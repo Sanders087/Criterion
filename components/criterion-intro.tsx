@@ -8,7 +8,8 @@ export function CriterionIntro(){
  const [preview,setPreview]=useState(false);
  const close=()=>{document.documentElement.dataset.criterionIntro='done';setVisible(false);};
  useEffect(()=>{
-  if(location.pathname!=='/'||new URLSearchParams(location.search).has('document')||matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.dataset.criterionIntro='done';return;}
+  const search=new URLSearchParams(location.search);
+  if(location.pathname!=='/'||search.has('document')||search.has('screen')||matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.dataset.criterionIntro='done';return;}
   document.documentElement.dataset.criterionIntro='pending';
   const firstFrame = requestAnimationFrame(() => {
     setPreview(process.env.NODE_ENV==='development' && new URLSearchParams(location.search).get('intro')==='preview');

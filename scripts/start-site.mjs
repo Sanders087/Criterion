@@ -6,6 +6,24 @@ import { backupBeforeMigration } from './backup-before-migration.mjs';
 import { startStorageMonitor } from '../lib/storage-monitor.mjs';
 import { getDatabase } from '../db/sqlite.mjs';
 import { diagnostic, safeErrorCode, storageSnapshot, integrationConfiguration } from '../lib/diagnostics.mjs';
+import { flushMetrikaPurchases } from '../lib/metrika-purchases.mjs';
+
+// Schedule the next batch after this one settles, including after a transport failure.
+function startPurchaseReporting() {
+  async function run() {
+    try {
+      const result = await flushMetrikaPurchases({ db: getDatabase(), token: process.env.METRIKA_MEASUREMENT_TOKEN });
+      if (result.sent || result.retried || result.dropped) {
+        diagnostic('metrika.purchases_batch', result, result.retried || result.dropped ? 'warn' : 'info');
+      }
+    } catch {
+      diagnostic('metrika.purchases_worker_failed', {}, 'error');
+    } finally {
+      setTimeout(run, 15_000).unref();
+    }
+  }
+  void run();
+}
 
 let phase = 'configuration';
 try {
@@ -40,6 +58,7 @@ try {
   phase = 'site_start';
   diagnostic('site.starting');
   await import(pathToFileURL(resolve(process.argv[2] || '.next/standalone/server.js')).href);
+  if (url.origin === 'https://criterion.andreyvitko.com') startPurchaseReporting();
 } catch (error) {
   const databaseCode = ['database_open_and_migrations', 'backup_before_migrations'].includes(phase)
     ? databaseFailure(error)?.errorCode : undefined;

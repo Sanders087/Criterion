@@ -117,6 +117,22 @@ test('0008 preserves roles, payments and video bytes in the pre-migration snapsh
   } finally { writer.close(); }
 });
 
+test('upgrade from 0011 snapshots production data without reporting historical purchases', t => {
+  const fixture118 = fixture(t, 11);
+  const existing = seed(fixture118.path, fixture118.migrationsDir);
+  try {
+    const expected = readState(fixture118.path, true);
+    const firstBoot = boot(fixture118, resolve('drizzle'));
+    assert.equal(firstBoot.status, 0, firstBoot.stderr);
+    assert.deepEqual(readState(verifiedSnapshot(fixture118), true), expected);
+    assert.deepEqual(readState(fixture118.path, true), expected);
+    assert.equal(existing.prepare('SELECT COUNT(*) AS n FROM metrika_purchases').first().n, 0);
+    const secondBoot = boot(fixture118, resolve('drizzle'));
+    assert.equal(secondBoot.status, 0, secondBoot.stderr);
+    assert.doesNotMatch(secondBoot.stdout, /pre-migration database backup verified/);
+  } finally { existing.close(); }
+});
+
 test('backup failure stops startup before a pending migration; incompatible histories never create copies', async t => {
   const f = fixture(t, 5);
   seed(f.path, f.migrationsDir).close();

@@ -2,6 +2,7 @@ import {env} from '../runtime';
 import {diagnostic} from '../diagnostics.mjs';
 import {SITE_MS} from '../payment-network.mjs';
 import {claimPaymentCheck,releasePaymentCheck} from '../payment-reconciliation.mjs';
+import {canAttributePurchase} from '../metrika-purchases.mjs';
 import {and,eq} from 'drizzle-orm';
 import {getDb} from '../../db';
 import {documents} from '../../db/schema';
@@ -113,6 +114,12 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         const eventId=crypto.randomUUID();
         const added = db.prepare('INSERT OR IGNORE INTO payment_events (id,order_id,status,amount,created_at) VALUES (?,?,?,?,?)')
           .bind(eventId,current.id,status,amount,Date.now()).run().meta.changes;
+        if (changed && status === 'CONFIRMED') {
+          db.prepare('UPDATE metrika_purchases SET confirmed_at=? WHERE order_id=? AND confirmed_at IS NULL')
+            .bind(Date.now(),current.id).run();
+        } else if (refund || FAILED_BANK_STATUSES.includes(status)) {
+          db.prepare('DELETE FROM metrika_purchases WHERE order_id=?').bind(current.id).run();
+        }
         let granted = false;
         if (status === 'CONFIRMED' || status === 'PARTIAL_REFUNDED') {
           grantPhase = true;
@@ -275,7 +282,7 @@ export async function backgroundPaymentCheck(id:string,claimedAt:number) {
   if (order) await checkOrder(order,performance.now()+SITE_MS,claimedAt);
 }
 
-export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string){
+export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string,clientId?:string){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
   if(row.isTest)throw new PaymentError(409,'Для тестового заказа используйте тестовое подтверждение.');
@@ -312,10 +319,11 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   }
   const id=crypto.randomUUID();
   if (existingOrderId) throw new PaymentError(409,'Предыдущий платёж закрыт. Проверьте текущие условия перед новой оплатой.');
-  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline));
+  const attribution = canAttributePurchase(env,config) ? clientId : undefined;
+  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,attribution));
 }
 
-async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number){
+async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,clientId?:string){
   const now=Date.now();
   // Prepare parameters before reserving the order, so bad receipt config cannot strand it.
   diagnostic('payment.checkout_started');
@@ -335,6 +343,8 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
     const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
       .bind(id,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
+    if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
+      .bind(id,clientId,crypto.randomUUID(),now).run();
     return offer;
   });
   if (snapshot instanceof Error) throw snapshot;

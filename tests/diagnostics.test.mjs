@@ -145,12 +145,13 @@ test('Configured external services are not reported as tested, and credential va
   t.mock.method(console, 'log', line => lines.push(line));
   integrationConfiguration({ OPENAI_API_KEY: 'secret-model-value', RESEND_API_KEY: 'secret-mail-value',
     EMAIL_FROM: 'private-fixture@example.test', TBANK_ENABLED: 'true', TBANK_TERMINAL_KEY: 'secret-terminal-value',
-    TBANK_PASSWORD_BASE64: 'secret-bank-value' });
+    TBANK_PASSWORD_BASE64: 'secret-bank-value', METRIKA_MEASUREMENT_TOKEN: 'secret-metrika-value' });
   const data = JSON.parse(lines[0]);
   assert.equal(data.providerAvailability, 'not_checked');
   assert.equal(data.modelKeyConfigured, true);
   assert.equal(data.mailConfigured, true);
   assert.equal(data.bankCredentialsConfigured, true);
+  assert.equal(data.metrikaMeasurementConfigured, true);
   assert.doesNotMatch(lines.join(''), /secret-|private-fixture/);
   assert.equal(safeErrorCode({ code: 'EACCES', message: 'secret-error-value' }), 'EACCES');
   assert.equal(safeErrorCode({ code: 'secret-error-value' }), 'UNKNOWN');

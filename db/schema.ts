@@ -70,6 +70,16 @@ export const paymentEvents = sqliteTable('payment_events', {
   id: text('id').primaryKey(), orderId: text('order_id').notNull(), status: text('status').notNull(), amount: integer('amount').notNull(), createdAt: integer('created_at').notNull(),
 }, t => [uniqueIndex('payment_events_once').on(t.orderId,t.status,t.amount)]);
 
+export const metrikaPurchases = sqliteTable('metrika_purchases', {
+  orderId: text('order_id').primaryKey().references(() => paymentOrders.id, {onDelete:'cascade'}),
+  clientId: text('client_id').notNull(),
+  transactionId: text('transaction_id').notNull().unique(),
+  createdAt: integer('created_at').notNull(),
+  confirmedAt: integer('confirmed_at'),
+  nextAt: integer('next_at').notNull().default(0),
+  attempts: integer('attempts').notNull().default(0),
+}, t => [index('metrika_purchases_due').on(t.nextAt).where(sql`confirmed_at IS NOT NULL`)]);
+
 // Delivery attempts outlive single-use tokens and never store recipients or token hashes.
 export const mailAttempts = sqliteTable('mail_attempts', {
   operationId: text('operation_id').primaryKey(),

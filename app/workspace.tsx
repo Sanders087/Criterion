@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import { useEffect,useEffectEvent,useState,useRef,Fragment } from 'react';
+import { useCallback,useEffect,useEffectEvent,useState,useRef,Fragment } from 'react';
 import { ArrowUpRight,ArrowRight,ArrowLeft,Plus,FileText,FolderOpen,House,Settings2,MessageSquare,Check,CheckCheck,ChevronRight,Download,X,ShieldCheck,BriefcaseBusiness,Package,KeyRound,Hammer,Shield,Menu,Sparkles,LoaderCircle,Send,History,Pencil,RefreshCw,Trash2,LogOut,Printer,Info,CheckCircle2,ExternalLink,LockKeyhole } from 'lucide-react';
 import { KINDS,fields,demoContract,review,snapshot,type Contract,type Kind,type Section,type Materials } from '../lib/criterion/domain';
 import { sectionHeading,textRuns } from '../lib/criterion/format';
@@ -13,7 +13,7 @@ import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {Onboarding} from '../components/criterion-onboarding';
-import {useLandingMetrika} from '../hooks/use-landing-metrika';
+import {isPublicLandingEntry,useLandingMetrika} from '../hooks/use-landing-metrika';
 import {nextGuidance, type PackagePhase} from '../lib/criterion/guidance';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
@@ -43,7 +43,7 @@ function checkoutTime(id:string) {
  try { const value=Number(sessionStorage.getItem('criterion.checkout-pending.'+id)); return Number.isFinite(value)&&value>0 ? value : 0; }
  catch { return 0; }
 }
-export default function Workspace({initialView='home'}:{initialView?:'home'|'documents'}){
+export default function Workspace({initialView='home',guestEntry=false}:{initialView?:'home'|'documents';guestEntry?:boolean}){
  const [state,setState]=useState<State|null>(null),[view,setView]=useState<string>(initialView),[doc,setDoc]=useState<Contract|null>(null),[newKind,setNewKind]=useState<Kind|null>(null),[newTitle,setNewTitle]=useState(''),[newMode,setNewMode]=useState<'form'|'ai'>('form'),[busy,setBusy]=useState(''),[error,setError]=useState<ApiError|null>(null),[toast,setToast]=useState(''),[mobile,setMobile]=useState(false),[tab,setTab]=useState<'review'|'history'|'context'>('review'),[edit,setEdit]=useState(false),[editSections,setEditSections]=useState<Section[]>([]),[formStep,setFormStep]=useState(0),[message,setMessage]=useState(''),[facts,setFacts]=useState<Record<string,string>>({}),[context,setContext]=useState(''),[confirm,setConfirm]=useState<'finalize'|'delete'|null>(null),[previewVersion,setPreviewVersion]=useState<number|null>(null),[saved,setSaved]=useState(true);
  const router=useRouter();
  const scrollRef=useRef<HTMLDivElement>(null);const initialOpen=useRef(false);const requestActive=useRef(false);
@@ -71,14 +71,45 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  }
  const [authRequired,setAuthRequired]=useState(false);
  const [authOpen,setAuthOpen]=useState(false);
- useLandingMetrika(initialView==='home' && view==='home' && state?.user===null && !authOpen && !newKind && !doc);
+ const landingDocument=useRef<boolean|null>(null);
+ const [publicReady,setPublicReady]=useState(false);
+ const publicGuestDocument=useCallback(()=>{
+   return landingDocument.current??=(guestEntry && initialView==='home' && isPublicLandingEntry());
+ },[guestEntry,initialView]);
+ useLandingMetrika(publicReady);
  const [choosingPackageFor,setChoosingPackageFor]=useState<string|null>(null);
  const currentStep=doc?(doc.sections.length?(locked?1:doc.stage==='final'?3:2):0):null;
  const interviewReady=doc?.mode==='ai'&&doc.stage==='ready'&&!doc.sections.length;
- function openAuth(){setMobile(false);setAuthOpen(true)}
+ // A recorder loaded into one document cannot observe forms in its replacement.
+ function enterPrivateScreen(screen:'auth'|'settings'|'example'|'new',kind?:Kind){
+   if(!publicGuestDocument())return false;
+   const destination=new URL('/',location.origin);
+   destination.searchParams.set('screen',screen);
+   if(kind)destination.searchParams.set('kind',kind);
+   location.assign(destination.href);
+   return true;
+ }
+ function openAuth(){
+   if(enterPrivateScreen('auth'))return;
+   setMobile(false);setAuthOpen(true)
+ }
+ function chooseKind(kind:Kind){
+   if(enterPrivateScreen('new',kind))return;
+   setNewKind(kind);setNewMode(state?.ai?'ai':'form');
+ }
  async function load(){const s=await api<State>('/api/workspace','workspace');setState(s);return s}
  const openInitialDocument=useEffectEvent(async (state:State)=>{
   const query=new URLSearchParams(location.search),id=query.get('document');
+  if(!id&&!initialOpen.current&&initialView==='home'&&query.has('screen')){
+    initialOpen.current=true;
+    switch(query.get('screen')){
+      case 'auth': setAuthOpen(true);break;
+      case 'settings': setView('settings');break;
+      case 'example': await openDocument('example');break;
+      case 'new': setNewKind(KINDS.find(kind=>kind.id===query.get('kind'))?.id??'other');setNewMode(state.ai?'ai':'form');break;
+    }
+    return;
+  }
   if(!id||initialOpen.current)return;
   initialOpen.current=true;
   if(!state.user){location.replace(signInPath(location.pathname+location.search));return}
@@ -88,9 +119,15 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  useEffect(()=>{
    let active=true;
    function refresh(){
-     api<State>('/api/workspace','workspace').then(state=>{
+     const guest=publicGuestDocument();
+     const workspace=guest
+       ? requestJson<State>('/api/workspace',{cache:'no-store',credentials:'omit'},'workspace')
+       : api<State>('/api/workspace','workspace');
+     workspace.then(state=>{
        if(!active)return;
+       if(guest&&state.user!==null){location.replace('/?screen=home');return}
        if(initialView==='documents'&&!state.user){location.replace(signInPath('/documents'));return}
+       setPublicReady(guest);
        setState(state);return openInitialDocument(state);
      }).catch(cause=>{if(active)setError(asClientError(cause,'workspace'))});
    }
@@ -98,7 +135,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    refresh();
    window.addEventListener('pageshow',restorePage);
    return ()=>{active=false;window.removeEventListener('pageshow',restorePage)};
- },[initialView]);
+ },[initialView,publicGuestDocument]);
  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),4500);return()=>clearTimeout(t)},[toast]);
  useEffect(()=>{scrollRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'})},[doc?.messages.length]);
  useEffect(()=>{const onUnload=(e:BeforeUnloadEvent)=>{if(!saved||edit){e.preventDefault();e.returnValue=''}};window.addEventListener('beforeunload',onUnload);return()=>window.removeEventListener('beforeunload',onUnload)},[saved,edit]);
@@ -142,6 +179,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  async function run(label:string,fn:()=>Promise<void>){if(requestActive.current)return;requestActive.current=true;setBusy(label);setError(null);try{await fn();setAuthRequired(false)}catch(e){setAuthRequired(e instanceof ApiError&&e.status===401);setError(asClientError(e,'ui'))}finally{requestActive.current=false;setBusy('')}}
  async function saveForm(){if(!doc)return;if(demo){sync({...doc,facts,context});return}const next=await api(`/api/documents/${doc.id}`,'save','PATCH',{action:'save',revision:doc.revision,facts,context});sync(next)}
  async function navigate(next:string){
+  if(next==='settings'&&enterPrivateScreen('settings'))return;
   await run('Сохраняем',async()=>{
    if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();
    if(edit)throw new ApiError(0,'Сохраните правки договора или нажмите «Отменить» перед переходом.','UNSAVED_CHANGES','save');
@@ -161,6 +199,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   event.preventDefault();void navigate(next);
  }
  async function openDocument(id:string){
+  if(id==='example'&&enterPrivateScreen('example'))return;
   setChoosingPackageFor(null);setPaymentNotice('');
   const result:{document?:Contract}={};
   await run('Открываем документ',async()=>{
@@ -282,8 +321,8 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  <Onboarding ready={Boolean(state)} welcomeAllowed={view==='home'||view==='documents'} paused={Boolean(busy||error||authRequired||authOpen||confirm||mobile)} step={guideStep}/>
  <aside className={`sidebar ${mobile?'show':''}`}>
   <button className="brand" onClick={()=>navigate('home')}><Mark/><span>criterion<span className="brand-dot">.</span></span></button>
-  <div className="workspace-label"><span>ЛИЧНОЕ ПРОСТРАНСТВО</span><span className="tiny-pill">v1.17</span></div>
-  <button data-guide="new-contract" className="button primary newdoc" onClick={()=>{setNewKind('other');setNewMode(state?.ai?'ai':'form')}}><Plus size={18}/>Новый договор</button>
+  <div className="workspace-label"><span>ЛИЧНОЕ ПРОСТРАНСТВО</span><span className="tiny-pill">v1.18</span></div>
+  <button data-guide="new-contract" className="button primary newdoc" onClick={()=>chooseKind('other')}><Plus size={18}/>Новый договор</button>
   <nav>{state?.staffPanel&&<a href="/admin" className="button secondary" target="_blank" rel="noopener noreferrer"><ShieldCheck size={18}/>Панель управления</a>}{state?.orderOperator&&<button className={view==='orders'?'selected':''} onClick={()=>navigate('orders')}><BriefcaseBusiness size={18}/>Заказы</button>}
    <Link prefetch={false} className={'workspace-nav-link'+(view==='documents'?' selected':'')} aria-current={view==='documents'?'page':undefined} href="/documents" onClick={event=>navigateLink(event,'documents')}><FolderOpen size={18}/>Мои документы{state?.user&&<span className="nav-count">{state.documents.length}</span>}</Link>
    <Link prefetch={false} className={'workspace-nav-link'+(view==='home'?' selected':'')} aria-current={view==='home'?'page':undefined} href="/" onClick={event=>navigateLink(event,'home')}><House size={18}/>Главная</Link>
@@ -300,19 +339,19 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   {authRequired&&<div className="session-notice" role="status"><p>Войдите в новой вкладке, затем вернитесь сюда и повторите действие. Несохранённые правки остаются в этой вкладке.</p><a className="button secondary" href={signInPath(doc&&!demo?`/?document=${doc.id}`:'/documents')} target="_blank" rel="noopener noreferrer">Войти в аккаунт<ExternalLink size={16}/></a></div>}
   {!state&&!error&&<div className="loading"><LoaderCircle className="spin"/>Открываем пространство…</div>}
   {view==='orders'&&state?.orderOperator&&<ServiceAdmin/>}
-  {view==='documents'&&state?.user&&<CustomerDocuments documents={state.documents} onCreate={()=>{setNewKind('other');setNewMode(state.ai?'ai':'form')}}/>}
+  {view==='documents'&&state?.user&&<CustomerDocuments documents={state.documents} onCreate={()=>chooseKind('other')}/>}
   {view==='home'&&<div className="page dashboard">
    <div className="eyebrow">МЕНЬШЕ ФОРМАЛЬНОСТЕЙ. БОЛЬШЕ ЯСНОСТИ.</div>
    <div className="page-heading"><h1>Ваши договорённости.<br/><em>Всё на своих местах.</em></h1><p>От первых условий до готового документа.<br/>Один понятный процесс — под вашим контролем.</p></div>
-   <section className="hero-card"><div className="hero-copy"><div className="tag"><span/>CRITERION · СОЗДАНИЕ ДОГОВОРОВ</div><h2>Начните с того,<br/>о чём договорились.</h2><p>Соберите условия, проверьте детали<br/>и сохраните договор в удобном формате.</p><div className="hero-actions"><button data-guide="new-contract" className="button dark" onClick={()=>{setNewKind('other');setNewMode(state?.ai?'ai':'form')}}>Создать договор<ArrowUpRight size={18}/></button><button className="text-button" onClick={()=>openDocument('example')}>Посмотреть пример<ArrowRight size={16}/></button></div></div><div className="hero-art" aria-hidden="true"><div className="art-orbit orbit-a"/><div className="art-orbit orbit-b"/><div className="paper-back"/><div className="art-paper"><div className="paper-top"><Mark small/><span>CRITERION</span></div><div className="paper-title">Договор<br/>оказания услуг</div><div className="paper-sub">Условия, в которых всё понятно.</div><div className="paper-lines"><i/><i/><i/><i/><i/><i/><i/></div><div className="paper-sign"><svg viewBox="0 0 100 30"><path d="M5 23Q36-7 28 20T50 5Q45 24 69 15L90 17" fill="none" stroke="currentColor" strokeWidth="1.7"/></svg><span>Подпись</span></div></div><div className="art-note"><CheckCircle2 size={17}/><span>Каждая деталь на месте</span></div><div className="art-spark">✳</div></div></section>
+   <section className="hero-card"><div className="hero-copy"><div className="tag"><span/>CRITERION · СОЗДАНИЕ ДОГОВОРОВ</div><h2>Начните с того,<br/>о чём договорились.</h2><p>Соберите условия, проверьте детали<br/>и сохраните договор в удобном формате.</p><div className="hero-actions"><button data-guide="new-contract" className="button dark" onClick={()=>chooseKind('other')}>Создать договор<ArrowUpRight size={18}/></button><button className="text-button" onClick={()=>openDocument('example')}>Посмотреть пример<ArrowRight size={16}/></button></div></div><div className="hero-art" aria-hidden="true"><div className="art-orbit orbit-a"/><div className="art-orbit orbit-b"/><div className="paper-back"/><div className="art-paper"><div className="paper-top"><Mark small/><span>CRITERION</span></div><div className="paper-title">Договор<br/>оказания услуг</div><div className="paper-sub">Условия, в которых всё понятно.</div><div className="paper-lines"><i/><i/><i/><i/><i/><i/><i/></div><div className="paper-sign"><svg viewBox="0 0 100 30"><path d="M5 23Q36-7 28 20T50 5Q45 24 69 15L90 17" fill="none" stroke="currentColor" strokeWidth="1.7"/></svg><span>Подпись</span></div></div><div className="art-note"><CheckCircle2 size={17}/><span>Каждая деталь на месте</span></div><div className="art-spark">✳</div></div></section>
    <section className="legal-expertise" aria-labelledby="expertise-title">
     <div className="expertise-copy"><span className="eyebrow">ЮРИДИЧЕСКАЯ ЭКСПЕРТИЗА В ОСНОВЕ</span><h2 id="expertise-title">Создано юристами.<br/>Продумано для ваших договоров.</h2><p>В основе Criterion — опыт юридической практики Андрея Витько с 2019 года: сопровождение бизнеса, IT-проектов и защита интеллектуальных прав. Этот опыт помогает выстроить работу с договором вокруг того, что важно в сделке: обязательств сторон, сроков, оплаты и ответственности.</p><a className="expertise-link" href="https://andreyvitko.com/" target="_blank" rel="noopener noreferrer">Об образовании и практике Андрея<ArrowUpRight size={17}/></a></div>
     <div className="expertise-credentials"><h3>Андрей Витько</h3><p>Юрист · бизнес, IT и интеллектуальные права</p><dl><div><dt>МГУ · 2013</dt><dd>Юридический факультет</dd></div><div><dt>Hofstra University · 2016</dt><dd>Juris Doctor — профессиональная степень в области права, США</dd></div><div><dt>Юридическая практика с 2019 года</dt><dd>Собственная практика и сопровождение юридических проектов</dd></div></dl></div>
    </section>
    <section className="criterion-benefits" aria-labelledby="benefits-title"><div className="benefits-heading"><span className="eyebrow">ОТ ДИАЛОГА К ДОКУМЕНТУ</span><h2 id="benefits-title">Почему Criterion, а не просто чат?</h2><p>Вы описываете свою договорённость обычными словами. Criterion помогает уточнить условия, подготовить связный текст и проверить детали перед согласованием.</p></div><div className="benefits-grid"><article><MessageSquare size={20}/><h3>Вопросы по делу</h3><p>Кто и что должен сделать, в какой срок и за какую сумму? Сервис последовательно уточняет условия вашей сделки. Вам достаточно отвечать на вопросы.</p></article><article><CheckCheck size={20}/><h3>Договор под ваши условия</h3><p>Ответы становятся основой текста: предмет, обязанности, расчёты и ответственность сторон. Проверка помогает заметить пробелы и противоречия до согласования.</p></article><article><History size={20}/><h3>Правки и готовый файл</h3><p>Уточняйте формулировки, сравнивайте версии и сохраняйте договор в Word. От первого ответа до документа для согласования — в одном месте.</p></article></div></section>
-   <PackagesOverview availability={state?.packages} onStart={()=>{setNewKind('other');setNewMode(state?.ai?'ai':'form')}}/>
-   <section className="types-section"><div className="section-heading"><h2>Что оформляем?</h2><span>Выберите подходящий тип договора</span></div><div className="type-grid">{KINDS.slice(0,5).map(k=>{const Icon=kindIcon[k.id];return <button key={k.id} onClick={()=>{setNewKind(k.id);setNewMode(state?.ai?'ai':'form')}} className="type-card"><Icon size={21}/><span>{k.short}</span><ArrowUpRight size={15}/></button>})}</div></section>
-   <div className="bottom-line"><Mark small/><span>Ясные условия — основа хороших отношений.</span><span>Criterion 1.17</span></div>
+   <PackagesOverview availability={state?.packages} onStart={()=>chooseKind('other')}/>
+   <section className="types-section"><div className="section-heading"><h2>Что оформляем?</h2><span>Выберите подходящий тип договора</span></div><div className="type-grid">{KINDS.slice(0,5).map(k=>{const Icon=kindIcon[k.id];return <button key={k.id} onClick={()=>chooseKind(k.id)} className="type-card"><Icon size={21}/><span>{k.short}</span><ArrowUpRight size={15}/></button>})}</div></section>
+   <div className="bottom-line"><Mark small/><span>Ясные условия — основа хороших отношений.</span><span>Criterion 1.18</span></div>
   </div>}
   {view==='document'&&doc&&<div className="document-workspace">
    <div className="document-top"><div><button className="back-link" onClick={()=>navigate(state?.user?'documents':'home')}><ArrowLeft size={15}/>К документам</button><h1>{doc.title}</h1><div className="document-meta"><span className={`status ${doc.stage}`}>{locked?'Ожидает оплаты':stages[doc.stage]}</span><span>{demo?'Пример · вымышленные данные':saved?<><CheckCheck size={14}/>Сохранено</>:'Есть несохранённые изменения'}</span>{doc.versions.length>0&&<span>Версия {doc.versions.at(-1)?.number}</span>}</div></div><div className="doc-actions">{doc.sections.length>0&&!locked&&<><button data-guide="download-document" className="button secondary" onClick={()=>exportDoc('docx')} disabled={!!busy||docDirty}><Download size={16}/>Word</button><button className="icon-button bordered" aria-label="Печать или сохранить в PDF" title="Печать / PDF" onClick={()=>window.print()} disabled={docDirty}><Printer size={18}/></button></>}<button className="icon-button bordered" aria-label="Удалить документ" onClick={()=>setConfirm('delete')} disabled={!!busy}><Trash2 size={17}/></button></div></div>

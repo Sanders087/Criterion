@@ -11,14 +11,29 @@ declare global {
   interface Window { ym?: Metrika }
 }
 
-function publicLanding() {
-  const url = new URL(window.location.href);
+function publicLanding(url: URL) {
   if (url.origin + url.pathname !== home || url.hash) return false;
   for (const [key, value] of url.searchParams) {
     if (key === '_ym_debug' && ['0','1','2'].includes(value)) continue;
     if (!['utm_source','utm_medium','utm_campaign','utm_term','utm_content','yclid'].includes(key)) return false;
   }
   return true;
+}
+
+// A soft navigation can change the address while retaining a private document.
+// Only a browser navigation that originally opened the public landing is eligible.
+export function isPublicLandingEntry() {
+  const entry = performance.getEntriesByType('navigation')[0];
+  return Boolean(entry && publicLanding(new URL(entry.name)) && publicLanding(new URL(location.href)));
+}
+
+function canRecordLanding() {
+  const referrer = document.referrer ? new URL(document.referrer) : null;
+  const entry = performance.getEntriesByType('navigation')[0];
+  const clean = (url: URL) => [...url.searchParams.keys()].every(key => key === '_ym_debug');
+  // Session Replay can inspect the original document URL independently of hit().
+  return Boolean(entry && clean(new URL(entry.name)) && clean(new URL(location.href)) &&
+    (!referrer || (referrer.pathname === '/' && !referrer.search && !referrer.hash)));
 }
 
 let library: Promise<void> | undefined;
@@ -44,20 +59,21 @@ function loadLibrary() {
 export function useLandingMetrika(visible: boolean) {
   const reported = useRef(false);
   useEffect(() => {
-    if (!visible || !publicLanding()) return;
+    if (!visible || !isPublicLandingEntry()) return;
     let active = true;
     let initialized = false;
     void loadLibrary().then(() => {
-      if (!active || !publicLanding() || !window.ym) return;
+      if (!active || !isPublicLandingEntry() || !window.ym) return;
       const sourceOrigin = document.referrer ? new URL(document.referrer).origin + '/' : '';
+      const record = canRecordLanding();
       // The SDK uses different spellings for initialization and a page view.
       window.ym(counterId, 'init', {
         defer: true,
         url: home,
         referrer: sourceOrigin,
         sendTitle: false,
-        webvisor: false,
-        clickmap: false,
+        webvisor: record,
+        clickmap: record,
         trackLinks: false,
         trackHash: false,
         accurateTrackBounce: false,
