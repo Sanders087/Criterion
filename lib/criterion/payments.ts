@@ -1,3 +1,4 @@
+import {rememberMetrikaPayment} from '../metrika-payments.mjs';
 import {env} from '../runtime';
 import {diagnostic} from '../diagnostics.mjs';
 import {SITE_MS} from '../payment-network.mjs';
@@ -275,7 +276,7 @@ export async function backgroundPaymentCheck(id:string,claimedAt:number) {
   if (order) await checkOrder(order,performance.now()+SITE_MS,claimedAt);
 }
 
-export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string){
+export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string,metricClientId?:string){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
   if(row.isTest)throw new PaymentError(409,'Для тестового заказа используйте тестовое подтверждение.');
@@ -312,10 +313,10 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   }
   const id=crypto.randomUUID();
   if (existingOrderId) throw new PaymentError(409,'Предыдущий платёж закрыт. Проверьте текущие условия перед новой оплатой.');
-  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline));
+  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,metricClientId));
 }
 
-async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number){
+async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,metricClientId?:string){
   const now=Date.now();
   // Prepare parameters before reserving the order, so bad receipt config cannot strand it.
   diagnostic('payment.checkout_started');
@@ -335,6 +336,7 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
     const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
       .bind(id,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
+    rememberMetrikaPayment(db,id,metricClientId);
     return offer;
   });
   if (snapshot instanceof Error) throw snapshot;

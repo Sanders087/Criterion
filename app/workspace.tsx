@@ -13,7 +13,8 @@ import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {Onboarding} from '../components/criterion-onboarding';
-import {useLandingMetrika} from '../hooks/use-landing-metrika';
+import {metricGoal,stopMetrikaRecording} from '../lib/criterion/metrika-client';
+import {useMetrika} from '../hooks/use-landing-metrika';
 import {nextGuidance, type PackagePhase} from '../lib/criterion/guidance';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
@@ -71,11 +72,12 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
  }
  const [authRequired,setAuthRequired]=useState(false);
  const [authOpen,setAuthOpen]=useState(false);
- useLandingMetrika(initialView==='home' && view==='home' && state?.user===null && !authOpen && !newKind && !doc);
+ const publicLanding=initialView==='home'&&view==='home'&&state?.user===null&&!authOpen&&!newKind&&!doc&&typeof location!=='undefined'&&!location.hash&&!location.search;
+ useMetrika(authOpen?'auth':doc?(doc.sections.length?(locked?'packages':'editor'):'interview'):view==='documents'?'documents':view==='home'?'home':'document',publicLanding,state!==null);
  const [choosingPackageFor,setChoosingPackageFor]=useState<string|null>(null);
  const currentStep=doc?(doc.sections.length?(locked?1:doc.stage==='final'?3:2):0):null;
  const interviewReady=doc?.mode==='ai'&&doc.stage==='ready'&&!doc.sections.length;
- function openAuth(){setMobile(false);setAuthOpen(true)}
+ function openAuth(){stopMetrikaRecording();setMobile(false);setAuthOpen(true)}
  async function load(){const s=await api<State>('/api/workspace','workspace');setState(s);return s}
  const openInitialDocument=useEffectEvent(async (state:State)=>{
   const query=new URLSearchParams(location.search),id=query.get('document');
@@ -172,7 +174,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
   });
   return result.document;
  }
- async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
+ async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});await metricGoal('contract_created',d.id);if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
  async function action(name:string,extra:Record<string,unknown>={}){if(!doc)return;await run(name==='generate'?'Составляем и проверяем договор':name==='revise'?'Вносим правки':name==='message'?'Criterion отвечает':'Сохраняем изменения',async()=>{
   let d:Contract;
   if(demo){d=structuredClone(doc);if(name==='edit'){d.sections=extra.sections as Section[];d.issues=review(d);d.versions.push(snapshot(d,'Ручные правки'))}if(name==='review')d.issues=review(d);if(name==='finalize'){d.stage='final';d.versions.push(snapshot(d,'Итоговая версия'))}if(name==='reopen')d.stage='review';if(name==='restore'){const v=d.versions.find(v=>v.number===extra.version)!;d.sections=v.sections;d.issues=review(d);d.stage='review';d.versions.push(snapshot(d,'Восстановленная версия'))}if(name==='delete'){setDoc(null);setView('home');setConfirm(null);return}d.revision++;}
@@ -210,7 +212,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
     throw cause;
    }
    clearPending(id);sync(result.document);
-   if(result.paymentUrl)window.location.assign(result.paymentUrl);
+   if(result.paymentUrl){await metricGoal('checkout_started',result.paymentUrl);window.location.assign(result.paymentUrl);}
    else if(result.document.billing?.state==='paid')setPaymentNotice('Оплата подтверждена. Договор открыт.');
   });
  }
@@ -278,7 +280,7 @@ export default function Workspace({initialView='home'}:{initialView?:'home'|'doc
    formStep,packagePhase,paymentPending:Boolean(doc && pendingId===doc.id),userSignedIn:Boolean(state?.user),
  });
  const accountId=view!=='home'?state?.user?.id:undefined;
- return <div className="shell">
+ return <div className={publicLanding?"shell":"shell ym-hide-content"}>
  <Onboarding ready={Boolean(state)} welcomeAllowed={view==='home'||view==='documents'} paused={Boolean(busy||error||authRequired||authOpen||confirm||mobile)} step={guideStep}/>
  <aside className={`sidebar ${mobile?'show':''}`}>
   <button className="brand" onClick={()=>navigate('home')}><Mark/><span>criterion<span className="brand-dot">.</span></span></button>

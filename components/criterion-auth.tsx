@@ -4,11 +4,15 @@ import {Eye,EyeOff,X} from 'lucide-react';
 import './criterion-auth.css';
 import Link from 'next/link';
 import {ApiError,asClientError,requestJson,workspaceReturnPath,type ClientOperation} from '../lib/criterion/client-session';
+import {useMetrika} from '../hooks/use-landing-metrika';
+import {metricGoal} from '../lib/criterion/metrika-client';
 import {CriterionError} from './criterion-error';
 type Mode='login'|'register'|'recover'|'forgot'|'reset'|'verify';
 type AuthState={mailReady:boolean;user:{email:string;emailVerified:boolean}|null};
 type AuthProps={embedded?:boolean;onClose?:()=>void;onAuthenticated?:()=>void|Promise<void>;onDismissLockedChange?:(locked:boolean)=>void};
 export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLockedChange}:AuthProps={}){
+ useMetrika('auth');
+ const verificationRequested=useRef(false);
  const [showPassword,setShowPassword]=useState(false);
  const tabsId=useId();
  const [mode,setMode]=useState<Mode>('login');
@@ -28,9 +32,10 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
     setReturnTo(workspaceReturnPath(params.get('return_to')??'/documents'));
     const fragment = new URLSearchParams(location.hash.slice(1)), action = fragment.get('action');
     if (action === 'reset' || action === 'verify') {
+      verificationRequested.current=action==='verify';
       setMode(action);
       setToken(fragment.get('token') || '');
-      history.replaceState(null,'',location.pathname + location.search);
+      if(action==='reset')history.replaceState(null,'',location.pathname + location.search);
     }
   });
   void requestJson<AuthState>('/api/auth',{cache:'no-store',signal:controller.signal},'auth')
@@ -38,6 +43,7 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
     .catch(cause => { if (!controller.signal.aborted) setError(asClientError(cause,'auth')); });
   return () => controller.abort();
  },[embedded]);
+ useEffect(()=>{if(mode==='verify'&&state&&!state.user){setMode('login');setNotice('Войдите в аккаунт Criterion, для которого пришло письмо. После входа адрес подтвердится автоматически.')}},[mode,state]);
  async function finish(){if(embedded&&onAuthenticated)await onAuthenticated();else location.assign(returnTo)}
  async function finishAfterRecoveryCode() {
   if (mode === 'reset') { setSavedCode(''); setAck(false); changeMode('login'); return; }
@@ -65,15 +71,21 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
    else if (mode === 'verify') body = {action:'verify',token};
    else body = {action:mode,email,password,...(mode === 'recover' ? {recoveryCode:code} : {})};
    const d = await call(isMail ? '/api/auth/email' : '/api/auth',body,operation);
+   if(mode==='register'&&!logout)await metricGoal('registration_complete',email.toLowerCase());
+   if(mode==='login'&&token&&verificationRequested.current&&!logout){
+    setState(await requestJson<AuthState>('/api/auth',{cache:'no-store'},'auth'));setMode('verify');
+    const verified=await call('/api/auth/email',{action:'verify',token},'verify');
+    setNotice(verified.message||'Email подтверждён.');setCompleted(true);setToken('');history.replaceState(null,'',location.pathname+location.search);return;
+   }
    if(d.recoveryCode){setSavedCode(d.recoveryCode);setPassword('');setCode('');setNotice(d.verificationSent?'Письмо для подтверждения адреса передано почтовому сервису.':d.message||'');if(mode==='register')setState(s=>s?{...s,user:{email,emailVerified:false}}:s)}
-   else if(isMail){setNotice(d.message||'Готово.');if(mode==='verify')setCompleted(true)}
+   else if(isMail){setNotice(d.message||'Готово.');if(mode==='verify'){setCompleted(true);setToken('');history.replaceState(null,'',location.pathname+location.search)}}
    else if(logout)location.assign('/');else await finish();
   }catch(e){setError(asClientError(e,operation))}finally{setBusy(false)}
  }
  function changeMode(value:Mode){setShowPassword(false);setMode(value);setError(null);setNotice('');setPassword('');setCode('');setCompleted(false)}
  const title=logout?'Выйти из аккаунта?':({login:'С возвращением',register:'Создать аккаунт',recover:'Резервный код',forgot:'Забыли пароль?',reset:'Новый пароль',verify:'Подтвердить email'} as const)[mode];
- const description=logout?'Документы останутся в вашем аккаунте.':({login:'Войдите, чтобы продолжить работу с договорами.',register:'Зарегистрируйтесь по email и паролю.',recover:'Введите сохранённый код восстановления и новый пароль.',forgot:'Отправим одноразовую ссылку на подтверждённый адрес вашего аккаунта.',reset:'Задайте новый пароль. Все прежние сеансы будут завершены.',verify:'Подтвердите адрес в браузере, где вы вошли в этот аккаунт. Если вход не выполнен, войдите и снова откройте ссылку из письма.'} as const)[mode];
- return <div className={embedded?"auth-embedded":"auth-page"}>{!embedded&&<Link href="/" className="auth-brand">Criterion<span>Договорённости обретают форму</span></Link>}<section className="auth-card">
+ const description=logout?'Документы останутся в вашем аккаунте.':({login:'Войдите, чтобы продолжить работу с договорами.',register:'Зарегистрируйтесь по email и паролю.',recover:'Введите сохранённый код восстановления и новый пароль.',forgot:'Отправим одноразовую ссылку на подтверждённый адрес вашего аккаунта.',reset:'Задайте новый пароль. Все прежние сеансы будут завершены.',verify:'Для подтверждения нужен вход в соответствующий аккаунт Criterion. Вход в Gmail, Яндекс.Почту или профиль браузера не требуется.'} as const)[mode];
+ return <div className={embedded?"auth-embedded ym-hide-content":"auth-page ym-hide-content"}>{!embedded&&<Link href="/" className="auth-brand">Criterion<span>Договорённости обретают форму</span></Link>}<section className="auth-card">
  {embedded&&<button type="button" className="icon-button auth-dialog-close" aria-label="Закрыть вход и регистрацию" disabled={dismissLocked} onClick={onClose}><X size={20}/></button>}
  {savedCode?<><div className="eyebrow">РЕЗЕРВНЫЙ ДОСТУП</div><h1>Сохраните резервный код</h1><p>Этот одноразовый код поможет восстановить доступ, если вы потеряете пароль или доступ к почте. Храните его в менеджере паролей и никому не передавайте.</p>{notice&&<p role="status">{notice}</p>}<code className="recovery-code">{savedCode}</code><button type="button" className="button secondary full" onClick={()=>{const a=document.createElement('a');const url=URL.createObjectURL(new Blob([`Criterion\nEmail: ${email}\nКод восстановления: ${savedCode}\nХраните в безопасном месте.\n`],{type:'text/plain'}));a.href=url;a.download='criterion-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}}>Скачать код</button><p className="muted">{state?.mailReady?'Для восстановления по почте сначала подтвердите email. Резервный код — дополнительный способ доступа.':'Отправка писем ещё не настроена. Пока для восстановления нужен этот код.'}</p>{mode==='register'&&state?.mailReady&&<button className="text-button" disabled={busy} onClick={sendVerification}>Повторить письмо подтверждения</button>}<CriterionError error={error} as="p"/><label className="auth-check"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>Я сохранил код в безопасном месте</label><button className="button primary full" disabled={!ack||busy} onClick={finishAfterRecoveryCode}>{mode==='reset'?'Войти с новым паролем':'Перейти к документам'}</button></>:<>
  <div className="eyebrow">ЛИЧНОЕ ПРОСТРАНСТВО</div><h1 id={tabsId+"-heading"}>{title}</h1><p>{description}</p>{!logout&&returnTo!=='/'&&returnTo!=='/documents'&&<p role="status">{returnTo==='/admin'?'После входа откроется панель управления.':'После входа откроется ваш договор. Статус оплаты сохранён.'}</p>}
@@ -86,6 +98,7 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
  {mode==='register'&&<><p className="muted">{state?.mailReady?'После регистрации отправим письмо для подтверждения email. Вы также получите резервный код восстановления.':'Почтовая отправка ещё не настроена. После регистрации вы получите резервный код восстановления.'}</p></>}
  {mode==='forgot'&&!state?.mailReady&&<p>Отправка писем пока недоступна. Используйте резервный код ниже.</p>}
  </>}<CriterionError error={error}/>{notice&&<p role="status">{notice}</p>}<button className="button primary full" type="submit" disabled={busy||completed||(!logout&&mode==='forgot'&&!state?.mailReady)}>{busy?'Подождите…':logout?'Выйти':({login:'Войти',register:'Создать аккаунт',recover:'Задать новый пароль',forgot:'Отправить ссылку',reset:'Сохранить новый пароль',verify:completed?'Email подтверждён':'Подтвердить email'} as const)[mode]}</button></form>
+ {mode==='verify'&&!completed&&<button type="button" className="text-button" disabled={busy} onClick={async()=>{setBusy(true);try{await call('/api/auth',{action:'logout'},'logout');setState(s=>s?{...s,user:null}:s);changeMode('login');setNotice('Войдите в аккаунт Criterion, для которого пришло письмо.')}catch(e){setError(asClientError(e,'logout'))}finally{setBusy(false)}}}>Войти в другой аккаунт Criterion</button>}
  {!logout&&<>{mode==='login'?<button className="text-button" onClick={()=>changeMode('forgot')}>Забыли пароль?</button>:!['register','verify'].includes(mode)?<button className="text-button" onClick={()=>changeMode('login')}>Вернуться ко входу</button>:null}{mode==='forgot'&&<button className="text-button" onClick={()=>changeMode('recover')}>Использовать резервный код</button>}
  </>}
  </>}{!embedded&&<Link href="/" className="auth-back">← На главную</Link>}</section>{!embedded&&<p className="auth-footer">Ваши документы доступны только вашему аккаунту.</p>}</div>
