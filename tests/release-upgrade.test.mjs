@@ -71,6 +71,24 @@ function verifiedSnapshot(f) {
   return join(f.backups, backups[0], 'criterion.sqlite');
 }
 
+test('1.19 preserves the released 1.18 purchase queue and adds an empty goal queue', t => {
+  const f = fixture(t, 12);
+  const existing = seed(f.path, f.migrationsDir);
+  try {
+    existing.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
+      .bind('order-pending','1710232430899999999','analytics-transaction',Date.now()).run();
+    const purchases = existing.prepare('SELECT * FROM metrika_purchases').all().results;
+    const before = readState(f.path);
+    const result = boot(f, resolve('drizzle'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readState(verifiedSnapshot(f)), before);
+    assert.deepEqual(readState(f.path), before);
+    assert.deepEqual(existing.prepare('SELECT * FROM metrika_purchases').all().results, purchases);
+    assert.equal(existing.prepare('SELECT count(*) AS n FROM metrika_payments').first().n, 0);
+    assert.equal(boot(f, resolve('drizzle')).status, 0);
+  } finally { existing.close(); }
+});
+
 test('startup backs up Amvera 0005 and migrates paid and unresolved orders as real orders', async t => {
   const f = fixture(t, 5);
   const writer = seed(f.path, f.migrationsDir);

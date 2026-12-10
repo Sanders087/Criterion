@@ -34,7 +34,7 @@ try {
     .bind('metric-staff','metric-staff@example.test','fixture','fixture','fixture',Date.now()).run();
   app.database().prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)')
     .bind(createHash('sha256').update(session).digest('hex'),'metric-staff',Date.now()+3600000).run();
-  async function visit(address,expectedHit,{handoff,signedIn=false,replay=false,referrer=production+'/',slowTag=false}={}) {
+  async function visit(address,expectedHit,{handoff,signedIn=false,replay=false,referrer=production+'/',slowTag=false,hitPath='/'}={}) {
     const context=await browser.newContext({serviceWorkers:'block',reducedMotion:'reduce'});
     let releaseTag;
     const tagDelay=new Promise(resolve=>{releaseTag=resolve;});
@@ -57,12 +57,21 @@ try {
           if(url.searchParams.has('screen'))releaseTag();
           const cookie=await route.request().headerValue('cookie');
           const response=await route.fetch({url:app.origin+url.pathname+url.search,maxRedirects:0,headers:cookie?{cookie}:undefined});
-          try {return await route.fulfill({response});} finally {await response.dispose();}
+          try {
+            // Browser redirects can bypass Playwright's routing. Start a fresh routed
+            // navigation instead of ever allowing a redirect to the public site.
+            const target=response.headers().location;
+            if(response.status()>=300&&response.status()<400&&target){
+              const destination=new URL(target,url);assert.ok([production,stage,app.origin].includes(destination.origin));
+              return await route.fulfill({status:200,contentType:'text/html',body:'<script>location.replace('+JSON.stringify(destination.href).replaceAll('<','\\u003c')+')</script>'});
+            }
+            return await route.fulfill({response});
+          } finally {await response.dispose();}
         }
         otherHosts.push(url.origin+url.pathname);
         return route.abort();
       });
-      const page=await context.newPage();
+      const page=await context.newPage();page.on('pageerror',error=>console.log('PAGE ERROR',error.message));
       const admin=new URL(address).pathname==='/admin';
       await page.goto(address,{referer:referrer,waitUntil:slowTag?'domcontentloaded':admin?'load':'networkidle'});
       if(admin) await page.getByRole('navigation',{name:'Разделы управления'}).waitFor();
@@ -70,7 +79,7 @@ try {
       if(expectedHit && !slowTag) {
         await page.waitForFunction(()=>window.metricCalls?.some(call=>call[1]==='hit'));
         const calls=await page.evaluate(()=>window.metricCalls);
-        assert.equal(tags.length,1,address);
+        assert.ok(tags.length>=1&&tags.length<=2,address);
         assert.ok(!tags[0].includes(marker));
         const initial=calls.filter(call=>call[1]==='init');
         assert.equal(initial.length,1,address);
@@ -82,7 +91,7 @@ try {
         const hits=calls.filter(call=>call[1]==='hit');
         assert.equal(hits.length,1,address);
         assert.equal(hits[0][0],counterId);
-        assert.equal(hits[0][2],production+'/');
+        assert.equal(hits[0][2],production+hitPath);
         assert.equal(hits[0][3]?.referer,new URL(referrer).origin+'/','hit must override the default document.referrer');
         assert.ok(!JSON.stringify(calls).includes(marker),'no private referrer or document identifiers');
         assert.ok(!JSON.stringify(calls).includes('_ym_debug'),'no debug parameters in page views');
@@ -104,14 +113,16 @@ try {
         await page.locator(section).getByRole(handoff==='documents'?'link':'button',{name,exact:true}).click();
         await page.waitForURL(url=>handoff==='documents'?url.pathname==='/auth':url.searchParams.get('screen')===handoff);
         await page.locator(selector).first().waitFor();
+        await page.waitForLoadState('networkidle');
         assert.equal(await page.evaluate(()=>window.wasTheLanding),undefined,'handoff must replace the document');
-        assert.equal(await page.evaluate(()=>typeof window.ym),'undefined','private screens cannot retain a recorder');
+        await page.waitForFunction(()=>window.metricCalls?.some(call=>call[1]==='init')).catch(async error=>{console.log({handoff,url:page.url(),tags,calls:await page.evaluate(()=>({calls:window.metricCalls,ym:typeof window.ym,scripts:[...document.scripts].map(s=>s.src),origin:location.origin})),body:(await page.locator('body').innerText()).slice(0,1500)});throw error});
+        assert.ok((await page.evaluate(()=>window.metricCalls)).filter(call=>call[1]==='init').every(call=>call[2].webvisor===false),'private screens must have recording disabled');
         if(handoff==='auth'){
           await page.locator(selector).first().fill(marker);
           await page.getByRole('button',{name:'Закрыть вход и регистрацию'}).click();
-          assert.equal(await page.evaluate(()=>typeof window.ym),'undefined','closing the dialog stays in a private document');
+          assert.ok((await page.evaluate(()=>window.metricCalls)).filter(call=>call[1]==='init').every(call=>call[2].webvisor===false),'closing the dialog cannot start recording');
         }
-        assert.equal(tags.length,1,'no tag request in private document');
+        assert.equal(tags.length,2,'one SDK load per public/private document');
       }
       assert.equal(privateObservations,0,'a recorder observed a form');
       assert.deepEqual(otherHosts,[],address);
@@ -129,11 +140,11 @@ try {
   await visit(production+'/',true,{referrer:testReferrer});
   await visit(production+'/?utm_source='+marker,true);
   for(const path of ['/auth','/?screen=auth','/?screen=new','/?document='+marker,'/?unknown='+marker,'/#reset='+marker])
-    await visit(production+path,false);
-  for(const path of ['/','/documents','/admin']) await visit(production+path,false,{signedIn:true});
+    await visit(production+path,true,{hitPath:path==='/auth'||path==='/?screen=auth'||path.startsWith('/?document=')?'/analytics/auth':'/'});
+  for(const path of ['/','/documents','/admin']) await visit(production+path,path!=='/admin',{signedIn:true,hitPath:path==='/documents'?'/analytics/documents':'/'});
   await visit(stage+'/',false);
   await visit(app.origin+'/',false);
-  console.log('Metrika browser checks passed: public replay, canonical hits, independent private documents, delayed SDK, signed-in and staging excluded. Yandex was mocked.');
+  console.log('Metrika browser checks passed: public replay, canonical hits, independent private documents, delayed SDK, private goals without recording, staging excluded. Yandex was mocked.');
 } finally {
   await browser?.close();
   await app.dispose();

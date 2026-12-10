@@ -106,9 +106,12 @@ try {
   assert.equal(pending(refunded),null);
   // Wait for the actual startup worker to deliver HTTP requests through our provider mock.
   const deadline=Date.now()+35_000;
-  while (Date.now()<deadline && hits.length<3) await new Promise(resolve=>setTimeout(resolve,100));
-  assert.equal(hits.length,3,app.logs());
-  const packages=new Map(hits.map(hit=>[hit.pr1id,hit]));
+  while (Date.now()<deadline && (hits.filter(hit=>hit.pa==='purchase').length<3||hits.filter(hit=>hit.ea==='payment_success').length<3)) await new Promise(resolve=>setTimeout(resolve,100));
+  assert.equal(hits.length,6,app.logs());
+  const goals=hits.filter(hit=>hit.ea==='payment_success');
+  assert.equal(goals.length,3);assert.ok(goals.every(hit=>!hit.pa&&!hit.tr&&hit.cid==='1710232430899999999'));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM metrika_payments WHERE state='sent'").first().n,3);
+  const packages=new Map(hits.filter(hit=>hit.pa==='purchase').map(hit=>[hit.pr1id,hit]));
   assert.equal(packages.get('video')?.ti,signedTransaction);
   assert.equal(packages.get('consultation')?.ti,statusTransaction);
   for (const [id,amount] of [['contract','199.00'],['video','999.00'],['consultation','3999.00']]) {

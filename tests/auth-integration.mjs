@@ -25,7 +25,7 @@ try{
  // Clear test-only rate counter before checking credential rotation independently.
  await db.prepare('DELETE FROM auth_limits').run();
  await req('/api/auth',{action:'login',email,password},'',401);
- await req('/api/auth',{action:'logout'},reset.cookie);assert.equal((await req('/api/workspace',null,reset.cookie)).data.user,null);
+ const loggedOut=await req('/api/auth',{action:'logout',email:'',password:''},reset.cookie);assert.match(loggedOut.headers.get('set-cookie'),/Max-Age=0/);await req('/api/auth',{action:'logout'},reset.cookie);await req('/api/auth',{action:'logout'},'',403,{Origin:'https://evil.test'});assert.equal((await req('/api/workspace',null,reset.cookie)).data.user,null);
  await req('/api/auth',{action:'register',email:'missing@example.com',password,linkLegacy:true},'',401);
  const legacyHeaders={'oai-authenticated-user-id':'legacy-owner','oai-authenticated-user-email':'legacy@example.com'};
  await db.prepare('INSERT INTO materials (owner,body,updated_at) VALUES (?,?,?)').bind('legacy-owner',JSON.stringify({prompt:'Legacy private material',template:'',sources:''}),new Date().toISOString()).run();

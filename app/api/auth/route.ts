@@ -14,7 +14,9 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
  if(!sameOrigin(request)||request.headers.get('sec-fetch-site')==='cross-site')throw new HttpError(403,'Запрос должен исходить из этого приложения.');
  if(!request.headers.get('content-type')?.includes('application/json'))throw new HttpError(415,'Ожидается JSON.');
  const raw=await request.text();if(raw.length>4096)throw new HttpError(413,'Слишком большой запрос.');
- const data=z.object({action:z.enum(['register','login','logout','recover']),email:z.string().trim().email().max(254).optional(),password:z.string().max(256).optional(),recoveryCode:z.string().max(100).optional(),linkLegacy:z.boolean().optional()}).parse(parseBodyJson(raw));
+ const body=parseBodyJson(raw);
+ const intent=z.object({action:z.enum(['register','login','logout','recover'])}).parse(body);
+ const data=z.object({action:z.enum(['register','login','logout','recover']),email:z.string().trim().email().max(254).optional(),password:z.string().max(256).optional(),recoveryCode:z.string().max(100).optional(),linkLegacy:z.boolean().optional()}).parse(intent.action==='logout'?{action:'logout'}:body);
  const now=Date.now();
  if(data.action==='logout'){const token=sessionToken(request.headers);if(token)await env.DB!.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(token)).run();return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0),'Cache-Control':'no-store'}})}
  const email=data.email?.toLowerCase();if(!email||!data.password)throw new HttpError(400,'Введите email и пароль.');

@@ -1,16 +1,7 @@
 'use client';
-
-import {useEffect, useRef} from 'react';
-
-const counterId = 114907959;
-const home = 'https://criterion.andreyvitko.com/';
-const tagUrl = 'https://mc.yandex.ru/metrika/tag.js';
-
-type Metrika = (id: number, method: 'init' | 'hit' | 'destruct', ...args: unknown[]) => void;
-declare global {
-  interface Window { ym?: Metrika }
-}
-
+import {useLayoutEffect} from 'react';
+import {metricPage,stopMetrikaRecording,type MetricPage} from '../lib/criterion/metrika-client';
+const home='https://criterion.andreyvitko.com/';
 function publicLanding(url: URL) {
   if (url.origin + url.pathname !== home || url.hash) return false;
   for (const [key, value] of url.searchParams) {
@@ -36,58 +27,12 @@ function canRecordLanding() {
     (!referrer || (referrer.pathname === '/' && !referrer.search && !referrer.hash)));
 }
 
-let library: Promise<void> | undefined;
-function loadLibrary() {
-  if (!library) {
-    library = new Promise<void>((resolve, reject) => {
-      if (!window.ym) {
-        const queue: unknown[][] = [];
-        window.ym = Object.assign((...args: unknown[]) => { queue.push(args); }, {a:queue, l:Date.now()});
-      }
-      const script = document.createElement('script');
-      script.async = true;
-      script.src = tagUrl;
-      script.referrerPolicy = 'no-referrer';
-      script.onload = () => resolve();
-      script.onerror = () => { library = undefined; script.remove(); reject(new Error('Metrika unavailable')); };
-      document.head.append(script);
-    });
-  }
-  return library;
-}
 
-export function useLandingMetrika(visible: boolean) {
-  const reported = useRef(false);
-  useEffect(() => {
-    if (!visible || !isPublicLandingEntry()) return;
-    let active = true;
-    let initialized = false;
-    void loadLibrary().then(() => {
-      if (!active || !isPublicLandingEntry() || !window.ym) return;
-      const sourceOrigin = document.referrer ? new URL(document.referrer).origin + '/' : '';
-      const record = canRecordLanding();
-      // The SDK uses different spellings for initialization and a page view.
-      window.ym(counterId, 'init', {
-        defer: true,
-        url: home,
-        referrer: sourceOrigin,
-        sendTitle: false,
-        webvisor: record,
-        clickmap: record,
-        trackLinks: false,
-        trackHash: false,
-        accurateTrackBounce: false,
-        disableYtm: true,
-      });
-      initialized = true;
-      if (!reported.current) {
-        window.ym(counterId, 'hit', home, {referer: sourceOrigin, title: 'Criterion'});
-        reported.current = true;
-      }
-    }).catch(() => { /* The landing page also works with tracking protection enabled. */ });
-    return () => {
-      active = false;
-      if (initialized) window.ym?.(counterId,'destruct');
-    };
-  }, [visible]);
+export function useLandingMetrika(visible:boolean){
+ useLayoutEffect(()=>{if(!visible||!isPublicLandingEntry())return;let active=true;
+ void metricPage('home',canRecordLanding(),()=>active&&isPublicLandingEntry());
+ return()=>{active=false;stopMetrikaRecording()};},[visible]);
+}
+export function useMetrika(page:MetricPage,publicLanding=false,ready=true){
+ useLayoutEffect(()=>{if(!ready)return;let active=true;void metricPage(page,publicLanding,()=>active);return()=>{active=false;stopMetrikaRecording()};},[page,publicLanding,ready]);
 }

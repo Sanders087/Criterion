@@ -1,3 +1,4 @@
+import {rememberMetrikaPayment} from '../metrika-payments.mjs';
 import {env} from '../runtime';
 import {diagnostic} from '../diagnostics.mjs';
 import {SITE_MS} from '../payment-network.mjs';
@@ -345,6 +346,7 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
     if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
       .bind(id,clientId,crypto.randomUUID(),now).run();
+    rememberMetrikaPayment(db,id,clientId);
     return offer;
   });
   if (snapshot instanceof Error) throw snapshot;
