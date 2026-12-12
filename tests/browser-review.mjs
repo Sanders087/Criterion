@@ -38,7 +38,7 @@ try{
  await page.goto(origin+'/?document='+created.id);
  await page.getByRole('button',{name:'Редактировать',exact:true}).waitFor();
  const welcome=page.getByRole('button',{name:'Разберусь самостоятельно',exact:true});if(await welcome.isVisible())await welcome.click();
- assert.match(await page.title(),/Criterion 1\.19/);
+ assert.match(await page.title(),/Criterion 1\.20/);
  assert.equal(await page.getByText('Рабочее пространство',{exact:true}).count(),0);
  assert.equal(await page.getByRole('navigation',{name:'Навигация по страницам'}).getByRole('link',{name:'Мои документы'}).getAttribute('href'),'/documents');
  await page.getByRole('button',{name:'Редактировать',exact:true}).click();
