@@ -77,6 +77,12 @@ try {
   const benchmark=JSON.parse(run('docker',[...base,check,'scripts/privacy-benchmark.mjs']));
   assert.ok(benchmark.allChecksPassed && benchmark.typescriptRoundTrips===340 &&
     benchmark.metrics.fullyCoveredSpans===818 && benchmark.metrics.damagedKeepSpans===0);
+  progress('additional contract examples and dialog prefixes');
+  const extraLog=run('docker',[...base,check,'tests/privacy-holdout.mjs','--embedded-python']);
+  const extra=extraLog.split(/\r?\n/).filter(line=>line.startsWith('HOLDOUT_SUMMARY '));
+  assert.equal(extra.length,1);
+  const holdout=JSON.parse(extra[0].slice('HOLDOUT_SUMMARY '.length));
+  assert.ok(holdout.examples===36 && holdout.requests===45 && holdout.leaks===0 && holdout.changedTerms===0);
   const command=[...base,check,'tests/privacy-corpus.mjs','--embedded-python'];
   progress('negative control');
   run('docker',[...command,'--reject-control'],{status:42,marker:'SYNTHETIC_LEAK_REJECTED'});
@@ -92,7 +98,7 @@ try {
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
     benchmarkCases:benchmark.typescriptRoundTrips,profile:'ru-contract-v2',
     weightsManifest:digest('services/pii/integrity.py'),dependencies:digest('services/pii/requirements.lock.txt'),
-    nodeDependencies:digest('pnpm-lock.yaml'),...counts};
+    nodeDependencies:digest('pnpm-lock.yaml'),holdout,...counts};
   save(summary);
   console.log(JSON.stringify(summary));
 } catch {
