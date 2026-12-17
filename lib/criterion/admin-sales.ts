@@ -113,8 +113,8 @@ export async function staffPaymentCheck(id:string, actor:string) {
   const db=env.DB;
   const now=Date.now();
   const outcome=db.writeTransaction(() => {
-    const row=db.prepare('SELECT status,created_at,active_document,notification_failed_at,is_test FROM payment_orders WHERE id=?')
-      .bind(id).first<{status:string;created_at:number;active_document:string|null;notification_failed_at:number;is_test:number}>();
+    const row=db.prepare('SELECT operation_id,status,created_at,active_document,notification_failed_at,is_test FROM payment_orders WHERE id=?')
+      .bind(id).first<{operation_id:string;status:string;created_at:number;active_document:string|null;notification_failed_at:number;is_test:number}>();
     if (!row) return 'missing';
     if (row.is_test) return 'test';
     const awaitingCommand=db.prepare("SELECT 1 FROM admin_bank_commands WHERE order_id=? AND outcome='pending'").bind(id).first();
@@ -124,14 +124,14 @@ export async function staffPaymentCheck(id:string, actor:string) {
       .bind(actor,now-60000).first<{n:number}>();
     if ((recent?.n ?? 0)>=12 || !claimPaymentCheck(db,id,now)) return 'busy';
     recordAdminAction(actor,'payment.reconcile_requested',id);
-    return 'claimed';
+    return {operationId:row.operation_id};
   });
   if (outcome==='missing') throw new HttpError(404,'Заказ не найден.');
   if (outcome==='test') throw new HttpError(409,'Тестовый заказ обрабатывается в Criterion без сверки с банком.');
   if (outcome==='closed') throw new HttpError(409,'Проверка закрытого платежа недоступна.');
   if (outcome==='busy') throw new HttpError(429,'Проверка уже выполняется или недавно выполнялась. Повторите позже.');
   try {
-    await withPaymentOrder(id,()=>backgroundPaymentCheck(id,now));
+    await withPaymentOrder(outcome.operationId,()=>backgroundPaymentCheck(id,now));
     recordAdminAction(actor,'payment.reconcile_checked',id);
   } catch (error) {
     recordAdminAction(actor,'payment.reconcile_failed',id);

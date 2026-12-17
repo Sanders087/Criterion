@@ -5,7 +5,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { diagnostic } from '../../lib/diagnostics.mjs';
 import { isTechnicalErrorCode } from '../../lib/diagnostic-schema.mjs';
 import { runTrustedContext, validRequestId, validOperationId } from '../../lib/request-context.mjs';
-import { BANK_MS, CONNECT_MS, networkCode, retryableRead, traceInput, validBankEnvelope } from '../../lib/payment-network.mjs';
+import { BANK_MS, CONNECT_MS, networkCode, retryableRead, traceInput, validBankEnvelope, notificationPath, validInitDestinations } from '../../lib/payment-network.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +13,8 @@ const METHODS = new Set(['Init', 'GetState', 'CheckOrder', 'Cancel']);
 const BODY_LIMIT = 32768;
 const RESPONSE_LIMIT = 1048576;
 const WINDOW_SECONDS = 90;
-const LIVE_SITE = 'https://criterion-publish-diagnostic-20261113.serenewisteria2.chatgpt.site';
+const LIVE_SITE = 'https://criterion.andreyvitko.com';
+const DEMO_SITE = 'https://criterion-stage-matveygu.msk1.amvera.tech';
 
 export function configuration(env = process.env) {
   const secret = env.CRITERION_GATEWAY_SECRET || '';
@@ -23,17 +24,18 @@ export function configuration(env = process.env) {
   if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('A 256-bit gateway secret is required');
   if (!['demo', 'live'].includes(mode) || !(mode === 'live' ? /^\d{5,24}$/ : /^\d{5,24}DEMO$/).test(terminal)) throw new Error('Explicit matching payment mode and terminal required');
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid local port');
-  const siteToken = env.CRITERION_SITE_TOKEN || '';
-  if (mode === 'live' && (!/^[A-Za-z0-9._~-]{32,4096}$/.test(siteToken) || env.CRITERION_SITE_ORIGIN !== LIVE_SITE)) throw new Error('Private Site notification access required');
-  return { secret, terminal, port, mode, siteToken, siteOrigin: mode === 'live' ? LIVE_SITE : undefined };
+  const siteOrigin = mode === 'live' ? LIVE_SITE : DEMO_SITE;
+  if ((mode === 'live' || env.CRITERION_SITE_ORIGIN) && env.CRITERION_SITE_ORIGIN !== siteOrigin)
+    throw new Error('Unexpected Criterion site origin');
+  return { secret, terminal, port, mode, siteOrigin };
 }
 
 export function notificationTransport(config, send = fetch) {
-  if (config.mode !== 'live' || config.siteOrigin !== LIVE_SITE || !config.siteToken) throw new Error('Notification forwarding is not configured');
+  if (config.mode !== 'live' || config.siteOrigin !== LIVE_SITE) throw new Error('Notification forwarding is not configured');
   return async body => {
-    const result = await send(LIVE_SITE + '/api/payments/tbank/notification', {
+    const result = await send(LIVE_SITE + notificationPath, {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000), body,
-      headers: { 'Content-Type': 'application/json', 'OAI-Sites-Authorization': `Bearer ${config.siteToken}` },
+      headers: { 'Content-Type': 'application/json' },
     });
     if (result.status !== 200) { await result.body?.cancel(); return result.status === 400 || result.status === 404 ? 400 : 502; }
     const reader = result.body?.getReader();
@@ -207,8 +209,11 @@ export function createGateway(config, forward = bankTransport(), now = () => Dat
         let payload; try { payload = JSON.parse(body); } catch { send(400, { error: 'Invalid JSON' }); return; }
         if (size > 16000 || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.TerminalKey !== config.terminal ||
             typeof payload.Token !== 'string' || !/^[a-f0-9]{64}$/i.test(payload.Token) || Object.hasOwn(payload, 'Password')) { send(400, { error: 'Invalid notification' }); return; }
-        // The private Site verifies the bank signature and exact order/amount before applying anything.
-        const status = await notify(body);
+        // Historical notifications still arrive here. The site validates the
+        // bank signature and order. Only root scalar fields enter that signature.
+        const signed = Object.fromEntries(Object.entries(payload)
+          .filter(([,v]) => ['string','number','boolean'].includes(typeof v)));
+        const status = await notify(JSON.stringify(signed));
         if (status !== 200) { send(status, { error: 'Notification not accepted' }); return; }
         response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', Connection: 'close' });
         response.end('OK'); return;
@@ -227,7 +232,8 @@ export function createGateway(config, forward = bankTransport(), now = () => Dat
       let payload; try { payload = JSON.parse(body); } catch { send(400, { error: 'Invalid JSON' }); return; }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.TerminalKey !== config.terminal ||
           typeof payload.Token !== 'string' || !/^[a-f0-9]{64}$/i.test(payload.Token) || Object.hasOwn(payload, 'Password') ||
-          (method === 'Init' && ![19900,99900,399900].includes(payload.Amount))) { send(400, { error: 'Invalid payment' }); return; }
+          (method === 'Init' && (![19900,99900,399900].includes(payload.Amount) ||
+            !validInitDestinations(payload,config.siteOrigin)))) { send(400, { error: 'Invalid payment' }); return; }
       seen.set(nonce, now() + WINDOW_SECONDS * 2000);
       const context = traceContext(request.headers,actual,config.secret);
       await runTrustedContext(context, async () => {

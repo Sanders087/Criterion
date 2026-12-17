@@ -1,3 +1,5 @@
+import { recordServerGoal } from '../../../lib/server/metrika-goals';
+import { metrikaClientId } from '../../../lib/metrika-purchases.mjs';
 import { requireAiContent } from '../../../lib/criterion/ai-policy';
 import { z } from 'zod';
 import { getDatabase } from '../../../db/sqlite.mjs';
@@ -11,6 +13,7 @@ export const POST = apiRoute('/api/documents', async (req:Request) => {
  if(data.mode==='ai') requireAiContent(runtime());
  const doc=makeContract(data.kind,data.mode,data.title);doc.templateVersion=publishedVersion(doc.kind);const row={id:doc.id,owner:user.userId,title:doc.title,kind:doc.kind,stage:doc.stage,body:JSON.stringify(doc),revision:0,createdAt:doc.createdAt,updatedAt:doc.updatedAt,billingState:'unpaid',aiOperationsUsed:0};
  if (!insertDocumentForActiveOwner(getDatabase(),row)) throw new HttpError(401,'Войдите в аккаунт, чтобы создать договор.');
+ void recordServerGoal('contract_created',metrikaClientId(req.headers.get('cookie')));
  return json(presentContract(row),201);
 });
 

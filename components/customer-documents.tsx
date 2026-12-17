@@ -92,7 +92,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
         const titleId=prefix+'-'+index;
         const pack=packageFor(doc);
         const kind=KINDS.find(item=>item.id===doc.kind);
-        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} className="cdoc-row" aria-labelledby={titleId}
+        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId}
           onClick={()=>remember(doc.id)}>
           <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
             <strong id={titleId}>{doc.title}</strong>

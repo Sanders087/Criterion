@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { AppError, normalizeError } from './app-error.ts';
 import { diagnostic } from '../diagnostics.mjs';
 import { getRequestContext, runOperation } from '../request-context.mjs';
-import { SITE_MS, networkCode, retryableRead, traceInput, isBankCode, validBankEnvelope } from '../payment-network.mjs';
+import { SITE_MS, networkCode, retryableRead, traceInput, isBankCode, validBankEnvelope, notificationPath, validInitDestinations } from '../payment-network.mjs';
 import {packageById,type PackageId} from './packages.ts';
 
 export type TBankEnv = {
@@ -11,7 +11,7 @@ export type TBankEnv = {
   TBANK_PUBLIC_URL?:string; TBANK_API_URL?:string; TBANK_RECEIPT_MODE?:string;
   TBANK_TAXATION?:string; TBANK_TAX?:string; TBANK_PAYMENT_METHOD?:string; TBANK_PAYMENT_OBJECT?:string;
   TBANK_GATEWAY_URL?:string; TBANK_GATEWAY_SECRET?:string; TBANK_MODE?:string;
-  TBANK_NOTIFICATION_URL?:string; TBANK_TRANSPORT?:string;
+  TBANK_NOTIFICATION_URL?:string; TBANK_TRANSPORT?:string; AUTH_PUBLIC_URL?:string;
 };
 type PaymentDetails = { code?:string; stage?:string; cause?:unknown; retryable?:boolean; upstreamStatus?:number };
 export class PaymentError extends AppError {
@@ -20,11 +20,11 @@ export class PaymentError extends AppError {
     super({ ...details, status, code, publicMessage:message, service:'payments', stage:details.stage ?? 'payment' });
   }
 }
-export function withPaymentOrder<T>(orderId:string, work:() => Promise<T>):Promise<T> {
+export function withPaymentOrder<T>(operationId:string, work:() => Promise<T>):Promise<T> {
   return runOperation(async () => {
     try { return await work(); }
     catch (cause) { throw normalizeError(cause); }
-  }, 'o_' + orderId);
+  }, operationId);
 }
 
 export type BankData = Record<string,unknown>;
@@ -52,12 +52,12 @@ export function bankConfig(env:TBankEnv){
   if(env.TBANK_TRANSPORT && !['direct','gateway'].includes(env.TBANK_TRANSPORT))throw new PaymentError(503,'Invalid bank transport');
   const direct=env.TBANK_TRANSPORT==='direct';
   let gatewayUrl:string|undefined;
-  if(!direct&&(env.TBANK_GATEWAY_URL||env.TBANK_GATEWAY_SECRET)){
+  if(!direct&&(env.TBANK_TRANSPORT==='gateway'||env.TBANK_GATEWAY_URL||env.TBANK_GATEWAY_SECRET)){
     try{
       const url=new URL(env.TBANK_GATEWAY_URL||'');
       const demo=terminalKey.endsWith('DEMO')&&env.TBANK_MODE!=='live'&&url.pathname==='/criterion-tbank/';
       const live=env.TBANK_MODE==='live'&&/^\d{5,24}$/.test(terminalKey)&&url.pathname==='/criterion-tbank-live/';
-      if(url.origin!=='https://srv678677.hstgr.cloud'||(!demo&&!live)||url.username||url.password||url.search||url.hash||!env.TBANK_GATEWAY_SECRET?.match(/^[a-f0-9]{64}$/)||apiUrl!==API_URLS[0])throw new Error('Invalid gateway');
+      if(url.origin!=='https://srv678677.hstgr.cloud'||(!demo&&!live)||env.TBANK_GATEWAY_URL!==url.origin+url.pathname||!env.TBANK_GATEWAY_SECRET?.match(/^[a-f0-9]{64}$/)||apiUrl!==API_URLS[0])throw new Error('Invalid gateway');
       gatewayUrl=url.href;
     }catch(cause){throw new PaymentError(503,'Оплата пока недоступна. Соединение с банком ещё не настроено.',{cause})}
   }
@@ -66,11 +66,21 @@ export function bankConfig(env:TBankEnv){
 export function checkoutConfig(env:TBankEnv){
   const config=bankConfig(env);
   let origin:URL;try{origin=new URL(env.TBANK_PUBLIC_URL||'')}catch(cause){throw new PaymentError(503,'Оплата пока недоступна. Адрес магазина не настроен.',{cause})}
-  if(env.TBANK_ENABLED!=='true'||origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new PaymentError(503,'Оплата пока недоступна. Подключение магазина ещё не завершено.');
+  // Browser tests use loopback and a reserved .test merchant on the DEMO API.
+  const localDemo=config.terminalKey.endsWith('DEMO') && config.apiUrl===API_URLS[1] &&
+    /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?$/.test(env.AUTH_PUBLIC_URL||'') && origin.hostname.endsWith('.test');
+  const matches=(value?:string)=>value===origin.origin || value===origin.origin+'/';
+  if(env.TBANK_ENABLED!=='true'||origin.protocol!=='https:'||origin.port||origin.hostname.endsWith('.chatgpt.site')||
+      !matches(env.TBANK_PUBLIC_URL)||(!matches(env.AUTH_PUBLIC_URL)&&!localDemo))
+    throw new PaymentError(503,'Оплата пока недоступна. Подключение магазина ещё не завершено.');
   if(!['bank','external'].includes(env.TBANK_RECEIPT_MODE||''))throw new PaymentError(503,'Оплата пока недоступна. Формирование чеков ещё не настроено.');
   if(env.TBANK_RECEIPT_MODE==='bank'&&(!taxation.includes(env.TBANK_TAXATION||'')||!taxes.includes(env.TBANK_TAX||'')||!['full_payment','full_prepayment'].includes(env.TBANK_PAYMENT_METHOD||'')||!['service','intellectual_activity','property_rights'].includes(env.TBANK_PAYMENT_OBJECT||'')))throw new PaymentError(503,'Оплата пока недоступна. Параметры чека ещё не настроены.');
-  const notificationUrl=config.direct ? origin.origin+'/api/payments/tbank/notification' : env.TBANK_NOTIFICATION_URL||origin.origin+'/api/payments/tbank/notification';
-  if(!config.direct&&env.TBANK_NOTIFICATION_URL&&(config.gatewayUrl!=='https://srv678677.hstgr.cloud/criterion-tbank-live/'||env.TBANK_MODE!=='live'||notificationUrl!==config.gatewayUrl+'notification'))throw new PaymentError(503,'Подтверждение оплаты ещё не настроено.');
+  const notificationUrl=origin.origin+notificationPath;
+  // A known legacy setting may still exist while old orders settle. New orders
+  // always point to this site, even when bank calls use the optional gateway.
+  const legacy=config.gatewayUrl && env.TBANK_MODE==='live' && env.TBANK_NOTIFICATION_URL===config.gatewayUrl+'notification';
+  if(!config.direct && env.TBANK_NOTIFICATION_URL && env.TBANK_NOTIFICATION_URL!==notificationUrl && !legacy)
+    throw new PaymentError(503,'Подтверждение оплаты ещё не настроено.');
   return {...config,origin:origin.origin,notificationUrl};
 }
 export function checkoutReady(env:TBankEnv){try{checkoutConfig(env);return true}catch{return false}}
@@ -86,12 +96,14 @@ export async function verifyBankToken(data:BankData,password:string){
   for(let i=0;i<64;i++)diff|=actual.charCodeAt(i)^expected.charCodeAt(i);return diff===0;
 }
 export function paymentUrl(value:unknown){
-  if(typeof value!=='string')return null;
+  if(typeof value!=='string'||!/^https:\/\/[^/@?#\\\s]+(?:[/?#]|$)/i.test(value)||/[\s\\\p{Cc}]/u.test(value))return null;
   try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&PAYMENT_HOSTS.includes(url.hostname)?url.href:null}catch{return null}
 }
 export async function bankRequest(env:TBankEnv,method:'Init'|'GetState'|'CheckOrder'|'Cancel',params:BankData, deadline = performance.now()+SITE_MS, logTransport = diagnostic):Promise<BankData>{
   const config=bankConfig(env);const payload={...params,TerminalKey:config.terminalKey};
   const body=JSON.stringify({...payload,Token:await bankToken(payload,config.password)});
+  if(method==='Init' && !validInitDestinations(JSON.parse(body),checkoutConfig(env).origin))
+    throw new PaymentError(503,'Не удалось подготовить безопасную ссылку для оплаты.');
   const headers:Record<string,string>={'Content-Type':'application/json'};
   let url=config.apiUrl+method;
   if(config.gatewayUrl){

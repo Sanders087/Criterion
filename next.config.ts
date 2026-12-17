@@ -8,7 +8,7 @@ const config: NextConfig = {
   experimental: { cpus: 2 },
   async headers() {
     return [
-      {source:'/',headers:[{key:'Referrer-Policy',value:'strict-origin'}]},
+      {source:'/:path*',headers:[{key:'Referrer-Policy',value:'no-referrer'}]},
       {source:'/admin/:path*',headers:[
       {key:'Content-Security-Policy',value:"frame-ancestors 'none'"},
       {key:'X-Frame-Options',value:'DENY'},

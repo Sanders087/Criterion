@@ -151,6 +151,32 @@ test('upgrade from 0011 snapshots production data without reporting historical p
   } finally { existing.close(); }
 });
 
+test('0014 gives old payments independent traces without changing their order IDs, links or statuses', t => {
+  const f = fixture(t,13);
+  const writer = seed(f.path,f.migrationsDir);
+  try {
+    writer.prepare("UPDATE payment_orders SET payment_url='https://securepay.tinkoff.ru/fixture', payment_id='9191' WHERE id='order-pending'").run();
+    const before = readState(f.path,true);
+    const first = boot(f,resolve('drizzle'));
+    assert.equal(first.status,0,first.stderr);
+    assert.deepEqual(readState(verifiedSnapshot(f),true),before);
+    assert.deepEqual(readState(f.path,true),before);
+    const read = () => writer.prepare('SELECT id,operation_id,payment_url,payment_id FROM payment_orders ORDER BY id').all().results;
+    const records=read();
+    assert.equal(records.length,2);
+    assert.equal(records[1].payment_url,'https://securepay.tinkoff.ru/fixture');
+    assert.equal(records[1].payment_id,'9191');
+    assert.notEqual(records[0].operation_id,records[1].operation_id);
+    for (const row of records) {
+      assert.match(row.operation_id,/^o_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+      assert.ok(!row.operation_id.includes(row.id));
+    }
+    const restarted=boot(f,resolve('drizzle'));
+    assert.equal(restarted.status,0,restarted.stderr);
+    assert.deepEqual(read(),records);
+  } finally { writer.close(); }
+});
+
 test('backup failure stops startup before a pending migration; incompatible histories never create copies', async t => {
   const f = fixture(t, 5);
   seed(f.path, f.migrationsDir).close();

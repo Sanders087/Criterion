@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {PaymentError,withPaymentOrder,bankToken,verifyBankToken,initParameters,checkoutReady,paymentUrl,bankRequest,bankConfig} from '../lib/criterion/tbank.ts';
 import {presentContract} from '../lib/criterion/billing.ts';
 import {demoContract} from '../lib/criterion/domain.ts';
-const env={TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:'fixtureDEMO',TBANK_PASSWORD:'fixture-password',TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'};
+const env={AUTH_PUBLIC_URL:'https://criterion.test',TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:'fixtureDEMO',TBANK_PASSWORD:'fixture-password',TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'};
 test('Base64 bank password preserves special characters and signs requests with the original value',async(t)=>{
   const password='!fixture-Ж$" with spaces ';
   const encoded=Buffer.from(password,'utf8').toString('base64');
@@ -52,7 +52,7 @@ test('Invalid or conflicting Base64 bank settings block requests without exposin
 test('live gateway requires explicit mode and exact notification destination',()=>{
   const live={...env,TBANK_MODE:'live',TBANK_TERMINAL_KEY:'123456789',TBANK_GATEWAY_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/',TBANK_GATEWAY_SECRET:'d'.repeat(64),TBANK_NOTIFICATION_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/notification'};
   assert.equal(checkoutReady(live),true);
-  assert.equal(initParameters(live,'order','document','receipt@customer.ru').NotificationURL,live.TBANK_NOTIFICATION_URL);
+  assert.equal(initParameters(live,'order','document','receipt@customer.ru').NotificationURL,live.TBANK_PUBLIC_URL+'/api/payments/tbank/notification');
   for(const changes of [{TBANK_MODE:undefined},{TBANK_TERMINAL_KEY:'123456789DEMO'},{TBANK_GATEWAY_URL:'https://srv678677.hstgr.cloud/criterion-tbank/'},{TBANK_NOTIFICATION_URL:'https://evil.test/notification'},{TBANK_NOTIFICATION_URL:live.TBANK_NOTIFICATION_URL+'?next=evil'}])assert.equal(checkoutReady({...live,...changes}),false);
   for(const email of ['test@example.com','test@sub.example.org','qa@example.test','invalid',''])assert.throws(()=>initParameters(live,'order','document',email));
 });
@@ -71,22 +71,23 @@ test('VPS transport signs the exact body without disclosing the bank password',a
   assert.deepEqual(await bankRequest(gateway,'CheckOrder',{OrderId:'fixture'}),{Success:true,ErrorCode:'0'});
   for(const changes of [{TBANK_GATEWAY_URL:'https://example.com/criterion-tbank/'},{TBANK_GATEWAY_SECRET:'short'},{TBANK_TERMINAL_KEY:'123456'},{TBANK_API_URL:'https://rest-api-test.tinkoff.ru/v2/'}])assert.throws(()=>bankConfig({...gateway,...changes}));
 });
-test('payment order error retains the original SQLite failure and order ID after its async scope ends',async()=>{
-  const orderId=randomUUID(),db=new DatabaseSync(':memory:');
+test('payment order error retains the original SQLite failure and independent trace after its async scope ends',async()=>{
+  const orderId=randomUUID(),traceId='o_'+randomUUID(),db=new DatabaseSync(':memory:');
   let original:unknown;
   try {
-    await assert.rejects(withPaymentOrder(orderId,async()=>{
+    await assert.rejects(withPaymentOrder(traceId,async()=>{
       try { db.prepare('SELECT * FROM missing_fixture_table').get(); }
       catch(cause){ original=cause; throw cause; }
     }),error=>{
       assert.ok(error instanceof Error);
       assert.equal((error as {code?:string}).code,'DATABASE_ERROR');
-      assert.equal((error as {operationId?:string}).operationId,'o_'+orderId);
+      assert.equal((error as {operationId?:string}).operationId,traceId);
+      assert.notEqual(traceId,'o_'+orderId);
       assert.equal(error.cause,original);
       return true;
     });
     let typed:PaymentError|undefined;
-    await assert.rejects(withPaymentOrder(orderId,async()=>{
+    await assert.rejects(withPaymentOrder(traceId,async()=>{
       typed=new PaymentError(409,'Уточняется статус оплаты.');
       throw typed;
     }),error=>error===typed);
@@ -133,6 +134,7 @@ test('bank envelopes distinguish a documented error code from an ambiguous Init 
 
 test('site classifies gateway failures, preserves nested cause and never retries Init', async t => {
   const gateway={...env,TBANK_GATEWAY_URL:'https://srv678677.hstgr.cloud/criterion-tbank/',TBANK_GATEWAY_SECRET:'c'.repeat(64)};
+  const params=initParameters(gateway,randomUUID(),randomUUID(),'receipt@example.test');
   let reply:Response|undefined, thrown:Error = new Error();
   let calls = 0;
   t.mock.method(globalThis,'fetch',async()=>{ calls++; if (reply) return reply; throw thrown; });
@@ -142,7 +144,7 @@ test('site classifies gateway failures, preserves nested cause and never retries
     ['UND_ERR_HEADERS_TIMEOUT','GATEWAY_TIMEOUT'],['unrecognized','GATEWAY_NETWORK_ERROR'],
   ]) {
     thrown=new TypeError('fixture site error',{cause:Object.assign(new Error('secret-fixture'),{code:low})});
-    await assert.rejects(bankRequest(gateway,'Init',{}),error=>{
+    await assert.rejects(bankRequest(gateway,'Init',params),error=>{
       assert.equal((error as {code:string}).code,code);
       assert.equal((error as Error).cause,thrown);
       assert.equal((error as {retryable:boolean}).retryable,false);
@@ -156,7 +158,7 @@ test('site classifies gateway failures, preserves nested cause and never retries
     [Response.json({}), 'GATEWAY_RESPONSE_INVALID'],
   ] as const) {
     reply=response;
-    await assert.rejects(bankRequest(gateway,'Init',{}),{code,retryable:false});
+    await assert.rejects(bankRequest(gateway,'Init',params),{code,retryable:false});
   }
   const before=calls;
   await assert.rejects(bankRequest(gateway,'Cancel',{},performance.now()-5),{code:'GATEWAY_TIMEOUT',retryable:false});
@@ -187,6 +189,31 @@ test('Price/receipt/redirects are server controlled and checkout fails closed wi
   assert.equal(paymentUrl('https://pay.tbank-online.com/fixture'),'https://pay.tbank-online.com/fixture');
   for(const url of ['https://pay.tbank-online.com.evil.test/fixture','http://pay.tbank-online.com/fixture','https://user@pay.tbank-online.com/fixture','https://pay.tbank-online.com:444/fixture'])assert.equal(paymentUrl(url),null);
   for(const url of ['http://securepay.tinkoff.ru/new/fixture','https://securepay.tinkoff.ru.evil.test','https://evil.test','https://user@securepay.tinkoff.ru/'])assert.equal(paymentUrl(url),null);
+});
+
+test('Init targets only this application and rejects ambiguous or altered return links before transport', async t=>{
+  const calls=t.mock.method(globalThis,'fetch',async()=>{throw new Error('Forbidden network call')});
+  const params=initParameters(env,randomUUID(),randomUUID(),'receipt@example.test');
+  for(const origin of ['https://criterion-stage-matveygu.msk1.amvera.tech','https://criterion.andreyvitko.com/']){
+    const config={...env,AUTH_PUBLIC_URL:origin,TBANK_PUBLIC_URL:origin};
+    assert.ok(checkoutReady(config));
+    assert.equal(initParameters(config,randomUUID(),randomUUID(),'a@example.test').NotificationURL,
+      new URL(origin).origin+'/api/payments/tbank/notification');
+  }
+  for(const merchant of ['https://unrelated.test','https://criterion.test/?','https://criterion.test/#',
+    'https://criterion.test:443','https://criterion.test/../','https://user:pass@criterion.test']){
+    assert.equal(checkoutReady({...env,TBANK_PUBLIC_URL:merchant}),false);
+  }
+  const oldSite='https://obsolete.chatgpt.site';
+  assert.equal(checkoutReady({...env,TBANK_PUBLIC_URL:oldSite,AUTH_PUBLIC_URL:oldSite}),false);
+  assert.equal(checkoutReady({...env,TBANK_TRANSPORT:'gateway'}),false);
+  for(const changed of [{NotificationURL:'https://other.test/api/payments/tbank/notification'},
+    {SuccessURL:String(params.SuccessURL)+'&more=true'}, {FailURL:String(params.FailURL)+'#private'},
+    {FailURL:initParameters(env,randomUUID(),randomUUID(),'a@example.test').FailURL},
+    {SuccessURL:'https://criterion.test.evil.test/?document='+randomUUID()+'&payment=success'}]){
+    await assert.rejects(bankRequest(env,'Init',{...params,...changed}),PaymentError);
+  }
+  assert.equal(calls.mock.callCount(),0);
 });
 test('Locked presentation has no generated content or version/review copies',()=>{
   const doc=demoContract();doc.sections[0].content='PRIVATE GENERATED TEXT';doc.versions[0].sections[0].content='PRIVATE VERSION';doc.issues=[{id:'x',severity:'high',title:'PRIVATE TITLE',detail:'PRIVATE EXCERPT'}];

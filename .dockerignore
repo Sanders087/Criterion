@@ -6,6 +6,7 @@
 !.npmrc
 !instrumentation.ts
 !next.config.ts
+!proxy.ts
 !tsconfig.json
 !postcss.config.mjs
 !app/

@@ -1,56 +1,42 @@
-# Criterion T-Bank payment gateway
+# Отдельный шлюз Т-Банка
 
-Prepared for the user's existing Hostinger VPS `srv678677.hstgr.cloud` (`145.223.100.227`), account `avlegal.finance@gmail.com`. On 2026-11-13 the panel confirmed: running Debian 12, KVM 1, 1 CPU, 4 GB RAM, 50 GB disk, paid until 2026-12-26; automatic renewal enabled. Nginx, Apache and MariaDB already run there. Do not reinstall the OS or replace their existing configuration.
+Для текущего приложения в Amvera предпочтителен [прямой режим](../../docs/payments-direct-amvera.md). Шлюз используется отдельно, если команда выбрала `TBANK_TRANSPORT=gateway` или если у ранее созданных платежей остался адрес уведомлений старого шлюза.
 
-The DEMO gateway was deployed on 2026-11-13. A separate live service was subsequently enabled with the owner's approval. As of 2026-11-14 (Asia/Bangkok), two live orders of 199 RUB have been confirmed, including notification delivery to the private Site. The DEMO instructions below remain for the separate test service; see **Private live service** for the active payment path.
+## Переход на актуальный сайт
 
-## Purpose and limits
+1. Установите, какие терминалы и заказы использовали прежний адрес `/criterion-tbank-live/notification`. Проверьте владельца назначения, сохранность соответствующих заказов в текущей БД и доступность исходного терминала. Сохраните возможность сверки по `CheckOrder` и `GetState`.
+2. В отдельной службе live задайте `CRITERION_SITE_ORIGIN=https://criterion.andreyvitko.com`. Удалите прежний `CRITERION_SITE_TOKEN`. Служба отвергает неизвестный адрес и никогда не отправляет токен Sites. Проверьте, что при необходимости перенесена БД исторических заказов. Уведомление о неизвестном заказе не будет подтверждено.
+3. Для новых заказов задайте на сайте одинаковые `AUTH_PUBLIC_URL` и `TBANK_PUBLIC_URL` текущего приложения. Удалите `TBANK_NOTIFICATION_URL`. Старая точная настройка для live-шлюза допускается при переходе, но в новых запросах `Init` используется исключительно обработчик текущего сайта `/api/payments/tbank/notification`. Адрес возврата после оплаты остаётся совместимым с существующим клиентом.
+4. Если предыдущая служба принимала уведомления, сохраните её до завершения сверки. Отключение шлюза или переключение приложения в прямой режим само по себе не изменяет URL в уже выданной банковской ссылке.
 
-Sites runs on Cloudflare Workers, which cannot add the bank's private CA to its outbound TLS trust. Direct requests currently fail with HTTP 526. This separate Node process uses the certificates linked by [T-Bank](https://status.tbank-online.com/certificates/) ONLY for `securepay.tinkoff.ru`. It does not alter the machine's trust store or disable certificate verification.
+## Разделение окружений
 
-The default service accepts only DEMO terminals. The separate live service requires CRITERION_MODE=live and one exact numeric terminal; both enforce the existing 19900 kopeck price. Allowed bank methods: Init, GetState, CheckOrder, Cancel. No arbitrary target URLs, redirects, or bank passwords are accepted. Sites signs the bank payload itself; the bank password stays in Sites. Gateway requests additionally use HMAC-SHA256 over timestamp, nonce, method and the full JSON body. The gateway checks freshness and rejects replayed nonces. Logs omit payment data and signatures.
+| Параметр | Демо | Рабочая служба |
+| --- | --- | --- |
+| `CRITERION_MODE` | `demo` | `live` |
+| Терминал | `CRITERION_DEMO_TERMINAL`, от 5 до 24 цифр и суффикс DEMO | `CRITERION_LIVE_TERMINAL`, от 5 до 24 цифр |
+| `CRITERION_SITE_ORIGIN` | `https://criterion-stage-matveygu.msk1.amvera.tech` по умолчанию | Обязательно `https://criterion.andreyvitko.com` |
+| `PORT` | `8788` | `8789` |
+| `TBANK_GATEWAY_URL` на сайте | `https://srv678677.hstgr.cloud/criterion-tbank/` | `https://srv678677.hstgr.cloud/criterion-tbank-live/` |
 
-The Node process listens only on `127.0.0.1:8788`. A separate Caddy service exposes it at `https://srv678677.hstgr.cloud/criterion-tbank/`, stripping `/criterion-tbank` before forwarding, with a 32 KB body limit and short timeouts. The gateway limits simultaneous requests to eight. Caddy uses port 443 and TLS-ALPN certificate renewal; HTTP redirects and the HTTP ACME challenge are disabled. Existing Nginx on port 80 and Apache on port 8080 remain active. The local Node port is not public.
+Для каждого окружения используют отдельный случайный 256-битный секрет в виде 64 строчных шестнадцатеричных знаков. На шлюзе это `CRITERION_GATEWAY_SECRET`, на сайте — `TBANK_GATEWAY_SECRET`. Пароль банка нужен только сайту. Для прямого режима задействованы настройки сайта, переменные шлюза игнорируются. Для согласованной смены домена шлюза потребуются изменения списка допустимых адресов в коде и повторные проверки.
 
-Environment on the gateway (root-readable file loaded by systemd):
+## Границы обмена
 
+- Caddy завершает TLS и передаёт запросы на соответствующий порт 127.0.0.1. Лимит запроса 32 КиБ, до восьми одновременных запросов. Методы банка ограничены `Init`, `CheckOrder`, `GetState` и `Cancel` на `https://securepay.tinkoff.ru/v2/`. Дополнительные доверенные сертификаты используются только в клиенте этого банка. HTTP-перенаправления не выполняются.
+- Шлюз проверяет HMAC-SHA256 тела, метода, времени и одноразового идентификатора. Для `Init` дополнительно проверяет сумму, точный адрес уведомления, две ссылки возврата и совпадение ID документа. Новые платежи не направляют уведомления через шлюз.
+- Для уже созданных заказов live-шлюз принимает JSON до 16 000 байт на `/notification`. Подпись банка зависит от скалярных полей верхнего уровня. Шлюз передаёт эти поля и токен банка только закреплённому обработчику сайта. Неподписанные вложенные поля, включая данные чека, и произвольные HTTP-заголовки клиента отбрасываются. Сайт проверяет подпись, терминал, заказ, сумму и банковский ID. Успех подтверждается только при ответе HTTP 200 с телом `OK`.
+- Сроки запросов составляют 15 секунд на стороне сайта, 12 секунд между шлюзом и банком и 8 секунд на пересылку старого уведомления. После потери ответа `Init` или `Cancel` требуется сверка состояния. Ответ `/health` подтверждает только работоспособность процесса.
+- Диагностическая подпись версии 2 защищает `requestId` и отдельный случайный `operationId`. При несовпадении версии или подписи шлюз создаёт новые локальные метки. Платёжная подпись проверяется независимо. Названия заголовков и платёжные данные в журналы не передаются.
+
+## Состав отдельного развёртывания
+
+Сценарии `install.sh` и `install-live.sh` предназначены для первичной установки systemd-служб на отдельных узлах. Перед использованием проверьте состояние узла, пути, порты и настройки Caddy. Для уже работающей службы обновляйте код и конфигурацию согласованно, сохраняя изолированные секреты для каждого окружения.
+
+В каталоге подготовки нужны `server.mjs`, файлы службы, соответствующий Caddyfile, сертификаты и каталог `lib/` с модулями `diagnostics`, `diagnostic-schema`, `diagnostic-ai`, `diagnostic-mail`, `diagnostic-payment`, `diagnostic-storage`, `diagnostic-integrations`, `diagnostic-metrics`, `request-context` и `payment-network` из этой версии проекта. Файлы секретов хранятся отдельно, вне Git. Обновляйте и проверяйте сертификаты по [источнику Т-Банка](https://status.tbank-online.com/certificates/).
+
+Локальные проверки из корня проекта в Node.js 24 с установленными зависимостями выполняются на имитации банка.
+
+```sh
+node --experimental-strip-types --test services/tbank-gateway/server.test.mjs tests/bank-direct.test.mjs tests/billing.test.ts tests/reconciliation.test.mjs tests/release-upgrade.test.mjs
 ```
-CRITERION_GATEWAY_SECRET=<random 32 bytes, lowercase hex>
-CRITERION_DEMO_TERMINAL=1794211361391DEMO
-PORT=8788
-```
-
-Environment in Sites:
-
-```
-TBANK_GATEWAY_URL=https://srv678677.hstgr.cloud/criterion-tbank/
-TBANK_GATEWAY_SECRET=<same secret, stored as a secret>
-```
-
-For the DEMO service, keep `TBANK_API_URL=https://securepay.tinkoff.ru/v2/` and the DEMO terminal, and use server-side reconciliation. The private Site's public URL cannot directly receive unauthenticated bank callbacks. The live service described below provides the approved notification path and authenticates to the private Site; the Site then verifies the original bank signature and payment details.
-
-## Packaging and tracing (P0)
-
-For the systemd deployment, include the repository's `lib/{diagnostics,diagnostic-schema,diagnostic-ai,diagnostic-mail,diagnostic-payment,diagnostic-storage,diagnostic-integrations,diagnostic-metrics,request-context,payment-network}.mjs` files under `lib/` in the staging directory, alongside the existing `server.mjs`, certificates and unit files. The installers lay out `services/tbank-gateway/server.mjs` and `lib/` under the service directory. For an existing installation, package these files together and use the updated unit. The original single-file package remains the rollback artifact.
-
-Trusted site calls carry a second HMAC over the original signature and both trace IDs. An old gateway still validates the original signature. A new gateway receiving a legacy call or invalid trace metadata assigns independent IDs. Trace headers end at the gateway.
-
-The site allows 15 s across all bank calls in a checkout/status request. The gateway allows 12 s per upstream call, including 3 s for establishing TLS. The notification forwarder allows 8 s. Caddy's local dial and response-header deadlines remain 3 s and 15 s. A lost Init or Cancel response requires the existing reconciliation path. A successful health endpoint only confirms the gateway process.
-
-## Runtime and checks
-
-Node 24 LTS. Official Linux x64 runtime verified during preparation: `node-v24.22.3-linux-x64.tar.xz`, SHA256 `4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb` from `https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt`.
-
-Caddy 2.11.9 is installed separately under `/opt/criterion-tbank` from the official release, verified against SHA256 `5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb`. Both services use separate non-login accounts; their executable files are owned by root. The gateway secret is kept in `/etc/criterion-tbank/gateway.env`, readable by root only. No bank password is stored on this server.
-
-Run `node --test services/tbank-gateway/server.test.mjs tests/billing.test.ts` in the repository. The gateway transport was also checked against the real bank using deliberately invalid, non-customer credentials: TLS verification succeeded and the bank returned JSON error 501, as expected. No payment was attempted by this probe.
-
-Three public RSA certificates are included under `certs/`. Their origin is preserved in `download-ca.mjs`. The root SHA256 is `D2:6D:2D:02:31:B7:C3:9F:92:CC:73:85:12:BA:54:10:35:19:E4:40:5D:68:B5:BD:70:3E:97:88:CA:8E:CF:31`. Certificates are not secrets. Review changed certificates against the official bank source before updating them. The oldest intermediate expires on 2027-03-06.
-
-## Private live service
-
-The live service uses `/opt/criterion-tbank-live`, a separate non-login user, port 8789 and `/criterion-tbank-live/`. `install-live.sh` preserves the DEMO service, shares only its Node runtime and public certificates, and keeps a Caddy rollback copy. Configuration is root-readable at `/etc/criterion-tbank-live/gateway.env`.
-
-Required configuration: `CRITERION_MODE=live`, exact `CRITERION_LIVE_TERMINAL`, fresh `CRITERION_GATEWAY_SECRET`, `PORT=8789`, `CRITERION_SITE_ORIGIN` pinned to the working private Site, and its `CRITERION_SITE_TOKEN`. The bank password remains only in Sites. The public `/notification` path forwards the original JSON only to that Site’s bank notification endpoint, with service access. It never follows redirects or forwards caller headers. The Site checks the bank signature, terminal, order, payment ID and amount; only an exact successful `OK` is acknowledged to the bank. Retries remain idempotent. Logs omit bodies and credentials.
-
-Sites live configuration requires `TBANK_MODE=live`, `TBANK_GATEWAY_URL=https://srv678677.hstgr.cloud/criterion-tbank-live/`, the matching HMAC secret, and `TBANK_NOTIFICATION_URL=https://srv678677.hstgr.cloud/criterion-tbank-live/notification`. Keep access owner-private. New live orders must not reuse DEMO orders.

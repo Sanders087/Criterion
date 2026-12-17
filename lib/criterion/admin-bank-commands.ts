@@ -17,14 +17,14 @@ export const bankCommandInput = z.object({
 type CommandInput = z.infer<typeof bankCommandInput>;
 type CommandAction = CommandInput['action'];
 type BankOrder = {
-  status:string; amount:number; terminalKey:string; paymentId:string|null; isTest:number;
+  operationId:string; status:string; amount:number; terminalKey:string; paymentId:string|null; isTest:number;
   activeDocument:string|null; hasLink:number; cancelRequestedAt:number;
 };
 type BankOutcome='pending'|'completed'|'declined';
 type StoredCommand = {orderId:string;action:string;expectedStatus:string;amount:number;actor:string;requestId:string;outcome:BankOutcome};
 
 function readOrder(id:string) {
-  const row=env.DB.prepare(`SELECT p.status,p.amount,p.terminal_key AS terminalKey,p.payment_id AS paymentId,
+  const row=env.DB.prepare(`SELECT p.operation_id AS operationId,p.status,p.amount,p.terminal_key AS terminalKey,p.payment_id AS paymentId,
     (p.is_test OR coalesce(d.is_test,0)) AS isTest,p.active_document AS activeDocument,
     (p.payment_url IS NOT NULL) AS hasLink,p.cancel_requested_at AS cancelRequestedAt
     FROM payment_orders p LEFT JOIN documents d ON d.id=p.document_id WHERE p.id=?`).bind(id).first<BankOrder>();
@@ -89,10 +89,10 @@ async function verifiedState(id:string,order:BankOrder,deadline:number) {
 }
 
 export async function manageBankOrder(id:string,actor:string,input:CommandInput) {
-  return withPaymentOrder(id,async()=>{
-    checkAdmin(actor);
-    if(isReplay(id,actor,input)) return;
-    const order=readOrder(id);
+  checkAdmin(actor);
+  if(isReplay(id,actor,input)) return;
+  const order=readOrder(id);
+  return withPaymentOrder(order.operationId,async()=>{
     checkSelection(order,input);
     const config=bankConfig(runtime());
     if(config.terminalKey!==order.terminalKey) throw new HttpError(409,'Для этого заказа нужен исходный терминал.');

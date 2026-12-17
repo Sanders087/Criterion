@@ -12,10 +12,9 @@ import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {Onboarding} from '../components/criterion-onboarding';
-import {metricGoal} from '../lib/criterion/metrika-client';
 import {ContractSections} from '../components/criterion-contract-sections';
 import {APP_VERSION} from '../lib/criterion/version';
-import {useMetrika,isPublicLandingEntry,useLandingMetrika} from '../hooks/use-landing-metrika';
+import {isPublicLandingEntry,useLandingMetrika} from '../hooks/use-landing-metrika';
 import {nextGuidance, type PackagePhase} from '../lib/criterion/guidance';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
@@ -80,7 +79,6 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
  },[guestEntry,initialView]);
  useLandingMetrika(publicReady);
  const publicLanding=publicReady;
- useMetrika(authOpen?'auth':doc?(doc.sections.length?(locked?'packages':'editor'):'interview'):view==='documents'?'documents':view==='home'?'home':'document',false,state!==null&&!publicGuestDocument());
  const [choosingPackageFor,setChoosingPackageFor]=useState<string|null>(null);
  const currentStep=doc?(doc.sections.length?(locked?1:doc.stage==='final'?3:2):0):null;
  const interviewReady=doc?.mode==='ai'&&doc.stage==='ready'&&!doc.sections.length;
@@ -215,7 +213,7 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   });
   return result.document;
  }
- async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});await metricGoal('contract_created',d.id);if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
+ async function create(){if(!newKind)return;await run('Создаём документ',async()=>{if(edit)throw new ApiError(0,'Сохраните правки текущего договора.','UNSAVED_CHANGES','save');if(!saved&&doc&&['interview','ready'].includes(doc.stage))await saveForm();const d=await api('/api/documents','create','POST',{kind:newKind,mode:newMode,title:newTitle||undefined});if(view==='documents'){router.push('/?document='+encodeURIComponent(d.id));return}sync(d);setNewKind(null);setNewTitle('');setView('document');setFormStep(0);await load()})}
  async function action(name:string,extra:Record<string,unknown>={}){if(!doc)return;if(name==='edit'&&editSections.some(section=>!section.title.trim())){setError(new ApiError(400,'Укажите название каждого раздела.'));return;}await run(name==='generate'?'Составляем и проверяем договор':name==='revise'?'Вносим правки':name==='message'?'Criterion отвечает':'Сохраняем изменения',async()=>{
   let d:Contract;
   if(demo){d=structuredClone(doc);if(name==='edit'){d.sections=extra.sections as Section[];d.issues=review(d);d.versions.push(snapshot(d,'Ручные правки'))}if(name==='review')d.issues=review(d);if(name==='finalize'){d.stage='final';d.versions.push(snapshot(d,'Итоговая версия'))}if(name==='reopen')d.stage='review';if(name==='restore'){const v=d.versions.find(v=>v.number===extra.version)!;d.sections=v.sections;d.issues=review(d);d.stage='review';d.versions.push(snapshot(d,'Восстановленная версия'))}if(name==='delete'){setDoc(null);setView('home');setConfirm(null);return}d.revision++;}
@@ -253,7 +251,7 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
     throw cause;
    }
    clearPending(id);sync(result.document);
-   if(result.paymentUrl){await metricGoal('checkout_started',result.paymentUrl);window.location.assign(result.paymentUrl);}
+   if(result.paymentUrl){window.location.assign(result.paymentUrl);}
    else if(result.document.billing?.state==='paid')setPaymentNotice('Оплата подтверждена. Договор открыт.');
   });
  }

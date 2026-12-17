@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { directBankFetch } from '../lib/bank-direct.mjs';
 import { bankConfig, checkoutConfig, paymentUrl } from '../lib/criterion/tbank.ts';
-const env = {TBANK_TERMINAL_KEY:'12345678',TBANK_PASSWORD:'test-only',TBANK_MODE:'live',TBANK_ENABLED:'true',TBANK_PUBLIC_URL:'https://criterion.andreyvitko.com/',TBANK_RECEIPT_MODE:'external',TBANK_GATEWAY_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/',TBANK_GATEWAY_SECRET:'a'.repeat(64),TBANK_NOTIFICATION_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/notification'};
+const env = {AUTH_PUBLIC_URL:'https://criterion.andreyvitko.com',TBANK_TERMINAL_KEY:'12345678',TBANK_PASSWORD:'test-only',TBANK_MODE:'live',TBANK_ENABLED:'true',TBANK_PUBLIC_URL:'https://criterion.andreyvitko.com/',TBANK_RECEIPT_MODE:'external',TBANK_GATEWAY_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/',TBANK_GATEWAY_SECRET:'a'.repeat(64),TBANK_NOTIFICATION_URL:'https://srv678677.hstgr.cloud/criterion-tbank-live/notification'};
 test('direct mode preserves old configuration but routes bank and callbacks directly', () => {
   const direct=checkoutConfig({...env,TBANK_TRANSPORT:'direct'});
   assert.equal(direct.gatewayUrl,undefined);
   assert.equal(direct.notificationUrl,'https://criterion.andreyvitko.com/api/payments/tbank/notification');
-  assert.equal(checkoutConfig(env).notificationUrl,env.TBANK_NOTIFICATION_URL);
+  assert.equal(checkoutConfig(env).notificationUrl,direct.notificationUrl);
   assert.equal(bankConfig(env).gatewayUrl,env.TBANK_GATEWAY_URL);
   assert.throws(()=>bankConfig({...env,TBANK_TRANSPORT:'typo'}));
 });
@@ -20,7 +20,7 @@ function mockRequest(status,body,inspect=()=>{}) {
     inspect(url,options);
     const req=new EventEmitter();
     req.destroy=error=>req.emit('error',error);
-    req.end=sent=>queueMicrotask(()=>{ const res=new EventEmitter();res.statusCode=status;callback(res);res.emit('data',Buffer.from(body));res.emit('end'); });
+    req.end=()=>queueMicrotask(()=>{ const res=new EventEmitter();res.statusCode=status;callback(res);res.emit('data',Buffer.from(body));res.emit('end'); });
     return req;
   };
 }

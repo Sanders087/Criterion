@@ -1,3 +1,4 @@
+import { recordServerGoal } from '../server/metrika-goals';
 import {rememberMetrikaPayment} from '../metrika-payments.mjs';
 import {env} from '../runtime';
 import {diagnostic} from '../diagnostics.mjs';
@@ -17,8 +18,8 @@ import {digest} from './auth';
 import {normalizeError} from './app-error';
 import {withPaymentOrder,bankConfig,checkoutConfig,bankRequest,initParameters,paymentUrl,PaymentError,bankId,bankAmount,BANK_RANK,FAILED_BANK_STATUSES,successfulBankResponse,type BankData} from './tbank';
 
-type Order={id:string;document_id:string;owner:string;active_document:string|null;amount:number;terminal_key:string;payment_id:string|null;payment_url:string|null;status:string;status_rank:number;created_at:number;checked_at:number;first_missing_at:number;cancel_requested_at:number;package_id:PackageId};
-const orderColumns = `id,document_id,owner,active_document,amount,terminal_key,payment_id,payment_url,
+type Order={id:string;operation_id:string;document_id:string;owner:string;active_document:string|null;amount:number;terminal_key:string;payment_id:string|null;payment_url:string|null;status:string;status_rank:number;created_at:number;checked_at:number;first_missing_at:number;cancel_requested_at:number;package_id:PackageId};
+const orderColumns = `id,operation_id,document_id,owner,active_document,amount,terminal_key,payment_id,payment_url,
   status,status_rank,created_at,checked_at,first_missing_at,cancel_requested_at,
   json_extract(package_snapshot,'$.id') AS package_id`;
 const database=()=>env.DB!;
@@ -73,7 +74,7 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
     if (source === 'notification') diagnostic('payment.notification_rejected',{reason:'unknown_order'},'warn');
     throw new PaymentError(404,'Заказ не найден.');
   }
-  return withPaymentOrder(order.id,async () => {
+  return withPaymentOrder(order.operation_id,async () => {
     const notification = source === 'notification';
     if (notification) diagnostic('payment.notification_received');
     const reject = (reason:string, message:string):never => {
@@ -295,7 +296,7 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   const config=checkoutConfig(runtime());
   const existing=await database().prepare(`SELECT ${orderColumns} FROM payment_orders WHERE active_document=? AND owner=?`).bind(documentId,owner).first<Order>();
   if(existing){
-    return withPaymentOrder(existing.id,async()=>{
+    return withPaymentOrder(existing.operation_id,async()=>{
       diagnostic('payment.checkout_started');
       if(existing.package_id!==packageId)throw new PaymentError(409,'Дождитесь закрытия предыдущей оплаты и проверьте её статус.');
       await checkOrder(existing,deadline);
@@ -321,10 +322,11 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   const id=crypto.randomUUID();
   if (existingOrderId) throw new PaymentError(409,'Предыдущий платёж закрыт. Проверьте текущие условия перед новой оплатой.');
   const attribution = canAttributePurchase(env,config) ? clientId : undefined;
-  return withPaymentOrder(id,()=>createPayment(id,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,attribution));
+  const operationId='o_'+crypto.randomUUID();
+  return withPaymentOrder(operationId,()=>createPayment(id,operationId,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,attribution));
 }
 
-async function createPayment(id:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,clientId?:string){
+async function createPayment(id:string,operationId:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,clientId?:string){
   const now=Date.now();
   // Prepare parameters before reserving the order, so bad receipt config cannot strand it.
   diagnostic('payment.checkout_started');
@@ -341,8 +343,8 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
   const snapshot=db.writeTransaction(() => {
     const offer=quotedPackage(packageId,offerKey);
     if (offer instanceof HttpError) return offer;
-    const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
-      .bind(id,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
+    const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,operation_id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
+      .bind(id,operationId,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
     if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
       .bind(id,clientId,crypto.randomUUID(),now).run();
@@ -387,7 +389,10 @@ async function createPayment(id:string,documentId:string,owner:string,email:stri
   if (hasAccess(current.billingState)) return {document:await presentPaymentDocument(current,owner),paymentUrl:null};
   if (current.selectedPackage!==packageId) throw new PaymentError(409,'Выбор пакета изменился. Проверьте заказ ещё раз.');
   if (!linked) throw checkRequired(409);
-  return {document:await presentPaymentDocument(current,owner),paymentUrl:paymentUrl(result.PaymentURL)};
+  const document=await presentPaymentDocument(current,owner);
+  const url=paymentUrl(result.PaymentURL);
+  if(url) void recordServerGoal('checkout_started',clientId);
+  return {document,paymentUrl:url};
 }
 export async function paymentStatus(documentId:string,owner:string){
   const deadline = performance.now()+SITE_MS;
@@ -395,7 +400,7 @@ export async function paymentStatus(documentId:string,owner:string){
   const order=await latestOrder(documentId,owner);
   if (row.isTest) return {document:await presentPaymentDocument(row,owner),status:order?.status ?? 'NOT_STARTED'};
   if(!order)return {document:await presentPaymentDocument(row,owner),status:'NOT_STARTED'};
-  return withPaymentOrder(order.id,async()=>{
+  return withPaymentOrder(order.operation_id,async()=>{
     if(order.status!=='INIT_FAILED')await checkOrder(order,deadline);
     const current=await ownedDocument(documentId,owner),updated=await orderById(order.id);
     return {document:await presentPaymentDocument(current,owner),status:updated?.status||'NOT_STARTED'};

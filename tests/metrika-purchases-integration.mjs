@@ -55,7 +55,7 @@ async function start(packageId='contract',cookie=attribution) {
   const choice={documentId:doc.id,packageId,offerKey:(await api('/api/workspace')).packages[packageId].offerKey};
   await api('/api/payments/package',{...choice,acknowledge:true},cookie);
   await api('/api/payments/checkout',choice,cookie);
-  return {doc:doc.id,payment:[...bank.values()].at(-1)};
+  return {doc:doc.id,choice,payment:[...bank.values()].at(-1)};
 }
 function pending(order) {
   return db.prepare('SELECT confirmed_at,transaction_id FROM metrika_purchases WHERE order_id=?').bind(order.OrderId).first();
@@ -72,7 +72,9 @@ try {
     .bind(id,id+'@example.test','fixture','fixture','fixture',Date.now()).run();
   db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)')
     .bind(createHash('sha256').update(sessionSecret).digest('hex'),'client',Date.now()+180000).run();
-  const signed=(await start('video')).payment;
+  const first=await start('video');
+  const signed=first.payment;
+  await api('/api/payments/checkout',{...first.choice,existingOrderId:signed.OrderId});
   assert.equal(pending(signed).confirmed_at,null);
   const signedTransaction=pending(signed).transaction_id;
   await notify(signed,'CONFIRMED',{},403,false);
@@ -107,7 +109,14 @@ try {
   // Wait for the actual startup worker to deliver HTTP requests through our provider mock.
   const deadline=Date.now()+35_000;
   while (Date.now()<deadline && (hits.filter(hit=>hit.pa==='purchase').length<3||hits.filter(hit=>hit.ea==='payment_success').length<3)) await new Promise(resolve=>setTimeout(resolve,100));
-  assert.equal(hits.length,6,app.logs());
+  const checkouts=hits.filter(hit=>hit.ea==='checkout_started');
+  assert.equal(checkouts.length,4,'Only newly issued attributable bank links count once');
+  for(const event of checkouts){
+    assert.deepEqual(Object.keys(event).sort(),['cid','dl','ea','et','ms','t','tid']);
+    assert.equal(event.dl,origin+'/');
+    assert.equal(event.cid,'1710232430899999999');
+  }
+  assert.equal(hits.length,10,app.logs());
   const goals=hits.filter(hit=>hit.ea==='payment_success');
   assert.equal(goals.length,3);assert.ok(goals.every(hit=>!hit.pa&&!hit.tr&&hit.cid==='1710232430899999999'));
   assert.equal(db.prepare("SELECT count(*) AS n FROM metrika_payments WHERE state='sent'").first().n,3);

@@ -19,6 +19,7 @@ export const emailTokens = sqliteTable('email_tokens', {tokenHash:text('token_ha
 export const paymentOrders = sqliteTable('payment_orders', {
   isTest: integer('is_test', {mode:'boolean'}).notNull().default(false),
   id: text('id').primaryKey(), documentId: text('document_id').notNull(), owner: text('owner').notNull(),
+  operationId: text('operation_id'),
   activeDocument: text('active_document'), amount: integer('amount').notNull(), terminalKey: text('terminal_key').notNull(),
   paymentId: text('payment_id'), paymentUrl: text('payment_url'), status: text('status').notNull(),
   statusRank: integer('status_rank').notNull().default(0), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
@@ -27,7 +28,7 @@ export const paymentOrders = sqliteTable('payment_orders', {
   firstMissingAt: integer('first_missing_at').notNull().default(0), cancelRequestedAt: integer('cancel_requested_at').notNull().default(0),
   reconcileAttempts: integer('reconcile_attempts').notNull().default(0), reconcileNextAt: integer('reconcile_next_at').notNull().default(0),
   reconcileLeaseUntil: integer('reconcile_lease_until').notNull().default(0), notificationFailedAt: integer('notification_failed_at').notNull().default(0),
-}, t => [uniqueIndex('payment_orders_active_document').on(t.activeDocument), uniqueIndex('payment_orders_payment_id').on(t.paymentId), index('payment_orders_document').on(t.documentId),
+}, t => [uniqueIndex('payment_orders_operation_id').on(t.operationId), uniqueIndex('payment_orders_active_document').on(t.activeDocument), uniqueIndex('payment_orders_payment_id').on(t.paymentId), index('payment_orders_document').on(t.documentId),
   index('payment_orders_reconcile_due').on(t.reconcileNextAt,t.updatedAt),
   index('payment_orders_fulfillment').on(t.createdAt,t.id)
     .where(sql`status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(package_snapshot,'$.signature')=1`)]);

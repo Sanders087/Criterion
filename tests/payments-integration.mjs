@@ -65,7 +65,11 @@ try{
   assert.ok(attempts.every(r=>[200,409].includes(r.status)));assert.ok(attempts.some(r=>r.status===200));assert.equal(initCount,before+1);assert.equal(receiptEmails.at(-1),"receipt@example.test");const initialized=await attempts.find(r=>r.status===200).json();assert.match(initialized.paymentUrl,/securepay/);checks++;
   const payment=[...bankPayments.values()].find(p=>p.OrderId===initialized.paymentUrl.split('/').at(-1));assert.ok(payment);
   const readEvents=()=>mf.logs().split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
-  const initEvent=readEvents().find(e=>e.event==='payment.transport_completed'&&e.bankMethod==='Init'&&e.operationId==='o_'+payment.OrderId);
+  const trace=db.prepare('SELECT operation_id FROM payment_orders WHERE id=?').bind(payment.OrderId).first().operation_id;
+  assert.match(trace,/^o_[0-9a-f-]{36}$/);
+  assert.notEqual(trace,'o_'+payment.OrderId);
+  assert.ok(!mf.logs().includes(payment.OrderId));
+  const initEvent=readEvents().find(e=>e.event==='payment.transport_completed'&&e.bankMethod==='Init'&&e.operationId===trace);
   assert.ok(initEvent?.requestId);
   await request(path,'PATCH',{action:'delete',revision:doc.revision},409);
   const bad={...payment,Status:'CONFIRMED',Token:'0'.repeat(64)};assert.equal((await mf.dispatchFetch('https://criterion.test/api/payments/tbank/notification',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(bad)})).status,403);checks++;

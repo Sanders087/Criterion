@@ -1,3 +1,5 @@
+import { recordServerGoal } from '../../../lib/server/metrika-goals';
+import { metrikaClientId } from '../../../lib/metrika-purchases.mjs';
 import {checkLimit} from '../../../lib/criterion/rate-limit';
 import {reportSuppressed} from '../../../lib/criterion/api-observability';
 import {env} from '../../../lib/runtime';
@@ -59,6 +61,7 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
   if(!mailReady(mailConfig())){skipMail('verify',true);return;}
   try{await issueEmail(account!.id,'verify');verificationSent=true}catch(cause){reportSuppressed(cause)}
  });
+ if(data.action==='register') void recordServerGoal('registration_complete',metrikaClientId(request.headers.get('cookie')));
  return Response.json({ok:true,verificationSent,...(recoveryCode?{recoveryCode}:{})},{headers:{'Set-Cookie':sessionCookie(token),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 });
 

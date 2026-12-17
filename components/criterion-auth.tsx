@@ -4,14 +4,11 @@ import {Eye,EyeOff,X} from 'lucide-react';
 import './criterion-auth.css';
 import Link from 'next/link';
 import {ApiError,asClientError,requestJson,workspaceReturnPath,type ClientOperation} from '../lib/criterion/client-session';
-import {useMetrika} from '../hooks/use-landing-metrika';
-import {metricGoal} from '../lib/criterion/metrika-client';
 import {CriterionError} from './criterion-error';
 type Mode='login'|'register'|'recover'|'forgot'|'reset'|'verify';
 type AuthState={mailReady:boolean;user:{email:string;emailVerified:boolean}|null};
 type AuthProps={embedded?:boolean;onClose?:()=>void;onAuthenticated?:()=>void|Promise<void>;onDismissLockedChange?:(locked:boolean)=>void};
 export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLockedChange}:AuthProps={}){
- useMetrika('auth');
  const verificationRequested=useRef(false);
  const [showPassword,setShowPassword]=useState(false);
  const tabsId=useId();
@@ -73,7 +70,6 @@ export function AuthScreen({embedded=false,onClose,onAuthenticated,onDismissLock
    else if (mode === 'verify') body = {action:'verify',token};
    else body = {action:mode,email,password,...(mode === 'recover' ? {recoveryCode:code} : {})};
    const d = await call(isMail ? '/api/auth/email' : '/api/auth',body,operation);
-   if(mode==='register'&&!logout)await metricGoal('registration_complete',email.toLowerCase());
    if(mode==='login'&&token&&verificationRequested.current&&!logout){
     setState(await requestJson<AuthState>('/api/auth',{cache:'no-store'},'auth'));setMode('verify');
     const verified=await call('/api/auth/email',{action:'verify',token},'verify');

@@ -4,6 +4,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { getRequestContext, validOperationId } from '../lib/request-context.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { openDatabase } from '../db/sqlite.mjs';
@@ -55,8 +56,12 @@ test('persistent attempts back off, survive restarts and become available for ma
   const clock={now:()=>now,delay:async()=>{}};
   try {
     seed(db,id,now);
+    const trace=db.prepare('SELECT operation_id FROM payment_orders WHERE id=?').bind(id).first().operation_id;
+    assert.ok(validOperationId(trace));
+    assert.notEqual(trace,'o_'+id);
+    const observed=[];
     for (let attempt=1;attempt<=6;attempt++) {
-      assert.equal(await runReconciliationBatch(db,options,()=>{calls++;throw Error('fixture');},clock),1);
+      assert.equal(await runReconciliationBatch(db,options,()=>{observed.push(getRequestContext().operationId);calls++;throw Error('fixture');},clock),1);
       const data=db.prepare('SELECT reconcile_attempts,reconcile_next_at,reconcile_lease_until FROM payment_orders WHERE id=?').bind(id).first();
       assert.equal(data.reconcile_lease_until,0);assert.equal(data.reconcile_attempts,attempt);
       assert.equal(data.reconcile_next_at-now,60000*(2**(attempt-1)));
@@ -72,7 +77,9 @@ test('persistent attempts back off, survive restarts and become available for ma
     const lines=execFileSync(process.execPath,['--no-warnings','scripts/payment-reconciliation-review.mjs'],{
       encoding:'utf8',env:{DATABASE_PATH:path,SystemRoot:process.env.SystemRoot??''},
     }).trim();
-    assert.deepEqual(JSON.parse(lines),{operationId:'o_'+id,attempts:6,lastCheckedAt:new Date(db.prepare('SELECT checked_at FROM payment_orders').first().checked_at).toISOString()});
+    assert.ok(!lines.includes(id));
+    assert.deepEqual(observed,Array(6).fill(trace));
+    assert.deepEqual(JSON.parse(lines),{operationId:trace,attempts:6,lastCheckedAt:new Date(db.prepare('SELECT checked_at FROM payment_orders').first().checked_at).toISOString()});
     assert.equal(claimPaymentCheck(db,id,now),true);releasePaymentCheck(db,id,now);
   } finally { db.close(); }
 });
