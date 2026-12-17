@@ -14,7 +14,26 @@ test('Interview response keeps facts typed and does not create a contract',async
 test('Generation rejects shortened document even when valid JSON',async()=>{await withFetch(async()=>completion({sections:SECTIONS.slice(0,3).map(s=>({...s,content:'Текст'})),issues:[]}),async()=>{await assert.rejects(()=>generate(runtime,makeContract('sale','ai'),EMPTY_MATERIALS),/структуру/)})});
 test('Full structured generation is accepted with all sections and review notes',async()=>{await withFetch(async()=>completion({sections:resolveTemplateTitles(templateSections(EMPTY_MATERIALS),'sale').map(s=>({...s,content:'Текст раздела <…>'})),issues:[{id:'missing',severity:'high',title:'Уточнить стороны',detail:'Нет реквизитов',sectionId:'parties'}]}),async()=>{const r=await generate(runtime,makeContract('sale','ai'),EMPTY_MATERIALS);assert.equal(r.sections.length,9);assert.equal(r.issues[0].severity,'high')})});
 
-test('User prompt and full Criterion template reach generation',async()=>{await withFetch(async(_url,options)=>{const req=JSON.parse(options?.body as string);const data=JSON.parse(req.messages[1].content);assert.ok(req.messages[0].content.includes(LAWYER_PROMPT));assert.equal(data.expectedSections.length,9);assert.match(data.expectedSections.find((s:{id:string;content:string;title:string})=>s.id==='payment').content,/4.4./);assert.equal(data.expectedSections.find((s:{id:string;content:string;title:string})=>s.id==='dutiesA').title,'ПРАВА И ОБЯЗАННОСТИ АРЕНДОДАТЕЛЯ');return completion({sections:data.expectedSections,issues:[]})},async()=>{await generate(runtime,makeContract('lease','ai'),EMPTY_MATERIALS)})});
+test('Both passes receive the nine template sections and drafting rules without Word spacer rows', async () => {
+  await withFetch(async (_url, options) => {
+    const req = JSON.parse(options?.body as string);
+    const data = JSON.parse(req.messages[1].content);
+    assert.ok(req.messages[0].content.includes('Верни ровно 9 непустых разделов'));
+    assert.doesNotMatch(JSON.stringify(req.messages), /каждая последующая чётная строка|одноколонной таблицы/);
+    const rules = LAWYER_PROMPT.split('\n').filter(line => /^(По Запросу|Бот не может|Если применимое право)/.test(line));
+    assert.equal(rules.length, 3);
+    for (const line of rules) {
+      assert.ok(req.messages[0].content.includes(line));
+      assert.ok(data.materialInstructions.includes(line));
+    }
+    assert.equal(data.expectedSections.length, 9);
+    assert.match(data.expectedSections.find((s:{id:string}) => s.id === 'payment').content, /4\.4\./);
+    assert.equal(data.expectedSections.find((s:{id:string}) => s.id === 'dutiesA').title, 'ПРАВА И ОБЯЗАННОСТИ АРЕНДОДАТЕЛЯ');
+    return completion({sections:data.expectedSections,issues:[]});
+  }, async () => {
+    await generate(runtime, makeContract('lease','ai'), {...EMPTY_MATERIALS, prompt:LAWYER_PROMPT});
+  });
+});
 test('Legal-services sample retains author terms without personal identifiers',()=>{const text=JSON.stringify(LEGAL_SERVICES_TEMPLATE);assert.match(text,/100/);assert.match(text,/20%/);assert.doesNotMatch(text,/Витько|4515|080990|772863791030|gmail|903/);assert.equal(LEGAL_SERVICES_TEMPLATE.length,9)});
 
 test('Model may explicitly return null for optional issue fields',async()=>{await withFetch(async(_url,options)=>{const data=JSON.parse(JSON.parse(options?.body as string).messages[1].content);return completion({sections:data.expectedSections,issues:[{id:'check',severity:'info',title:'Проверить',detail:'Текст',sectionId:null,source:null}]})},async()=>{const result=await generate(runtime,makeContract('services','ai'),EMPTY_MATERIALS);assert.equal(result.issues[0].sectionId,undefined)})});

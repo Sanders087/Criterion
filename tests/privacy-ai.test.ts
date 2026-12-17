@@ -16,7 +16,7 @@ const completion = (data: unknown) => Response.json({
   choices: [{ message: { content: JSON.stringify(data) }, finish_reason: 'stop' }],
 });
 
-type FixtureData = { facts: Record<string, string>; expectedSections: Section[]; sections: Section[]; requestedChange: string };
+type FixtureData = { messages: {text:string}[]; candidateDraft?: {sections: Section[]}; facts: Record<string, string>; expectedSections: Section[]; sections: Section[]; requestedChange: string };
 
 async function withGateway(
   respond: (data: FixtureData, providerBody: string, call: number) => Response,
@@ -101,6 +101,51 @@ test('Generation and its second audit both protect templates, materials and rest
   });
   assert.equal(calls.providerCalls, 2);
   assert.equal(calls.analyzerCalls, 2);
+});
+
+test('Both passes lose the interval and repeat restored contacts, but the audited draft and first result are complete', async () => {
+  const doc = document();
+  doc.facts.term = 'С 01.12.2026 по 31.05.2027';
+  doc.facts.detailsA = 'Телефон: ' + privateValues[3] + '.\nЭлектронная почта: ' + privateValues[1] + '.';
+  const before = structuredClone(doc);
+  const calls = await withGateway((data, body, call) => {
+    const rules = JSON.parse(body).messages[0].content;
+    assert.match(rules, /сохрани точную формулировку пользователя/);
+    assert.match(rules, /срок внесения аванса — <…>/);
+    if (call === 2) {
+      const candidate = data.candidateDraft!.sections;
+      assert.match(candidate.find(s => s.id === 'subject')!.content, /с 01\.12\.2026 по 31\.05\.2027/);
+      assert.doesNotMatch(candidate.find(s => s.id === 'details')!.content, /Контактный телефон|E-mail/);
+    }
+    const [, mail, , phone] = data.messages.at(-1)!.text.split('; ');
+    const sections = data.expectedSections.map(s => {
+      if (s.id === 'subject') return { ...s, content: '1.1. Обслуживание компьютеров.' };
+      if (s.id === 'parties') return { ...s, content: data.facts.partyA };
+      if (s.id === 'details') return { ...s, content: [data.facts.detailsA, 'Контактный телефон: ' + phone, 'E-mail: ' + mail, 'Подпись:'].join('\n') };
+      return s;
+    });
+    return completion({ sections, issues: [] });
+  }, async () => {
+    const { sections } = await generate(runtime, doc, EMPTY_MATERIALS);
+    assert.match(sections.find(s => s.id === 'subject')!.content, /1\.2\. Срок оказания услуг — с 01\.12\.2026 по 31\.05\.2027\./);
+    assert.equal(sections.find(s => s.id === 'details')!.content, doc.facts.detailsA + '\nПодпись:');
+    assert.deepEqual(doc, before);
+  });
+  assert.equal(calls.providerCalls, 2);
+});
+
+test('A conflicting term fails after audit but an explicit revision is allowed to change it', async () => {
+  const doc = makeContract('services', 'ai');
+  doc.facts.term = 'С 01.12.2026 по 31.05.2027';
+  const changed = 'Срок оказания услуг — с 01.12.2026 по 30.06.2027.';
+  await withGateway(data => completion({ sections: data.expectedSections.map(s =>
+    s.id === 'subject' ? { ...s, content: changed } : s), issues: [] }), async () => {
+    await assert.rejects(() => generate(runtime, doc, EMPTY_MATERIALS), /Срок исполнения/);
+    assert.equal(doc.sections.length, 0);
+    doc.sections = ['subject', 'price', 'payment'].map(id => ({ id, title: id, content: 'Текст' }));
+    const revised = await generate(runtime, doc, EMPTY_MATERIALS, 'Продлить до 30 июня 2027 г.');
+    assert.equal(revised.sections[0].content, changed);
+  });
 });
 
 test('Revision request and prior document are masked on both passes', async () => {
