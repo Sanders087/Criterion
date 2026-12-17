@@ -121,6 +121,18 @@ class DetectionTests(unittest.TestCase):
                 self.assertTrue(any(private in part for part in parts), parts)
                 self.assertFalse(any("45 000" in part or "01.03.2027" in part for part in parts))
 
+    def test_office_address_does_not_include_the_grammatical_cue(self):
+        for cue in ["Офис находится по адресу: ", "Услуги в офисе по адресу "]:
+            for address in ["г. Москва, ул. Учебная, д. 20, офис 305", "г. Учебный, офис 305"]:
+                text = "😀 " + cue + address + ". Цена 48 000 рублей."
+                spans = self.detector.detect([text])["spans"]
+                start = utf16_offset(text, text.index(address))
+                end = start + len(address)
+                self.assertEqual(min(s["start"] for s in spans), start)
+                self.assertEqual(max(s["end"] for s in spans), end)
+                covered = {i for s in spans for i in range(s["start"],s["end"])}
+                self.assertEqual(covered, set(range(start, end)))
+
     def test_email_does_not_consume_the_next_sentence(self):
         for separator in [". ", ".\n\n"]:
             text = "Почта user@example.test" + separator + "Срок до 01.03.2027."

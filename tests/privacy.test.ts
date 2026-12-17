@@ -58,6 +58,17 @@ test('False-positive NER cannot rename application schema or enum identifiers', 
   assert.deepEqual(result.restore(result.payload), input);
 });
 
+test('Built-in headings and section ids survive NER, while custom metadata remains masked', async()=>{
+  const sections=[{id:'dutiesA',title:'ПРЕАМБУЛА'},{id:'dutiesB',title:'Иванов'},{id:'other@example.test',title:'Иванов'}];
+  const input={instruction:'',data:{expectedSections:sections,candidateDraft:{sections}}};
+  const result=await protectRequest(input,find('dutiesA','dutiesB','ПРЕАМБУЛА','other@example.test','Иванов'));
+  const data=result.payload.data as typeof input.data;
+  assert.deepEqual(data.expectedSections[0],sections[0]);
+  assert.equal(data.candidateDraft.sections[1].id,'dutiesB');
+  assert.doesNotMatch(JSON.stringify(data),/Иванов|other@example/);
+  assert.deepEqual(result.restore(result.payload),input);
+});
+
 test('Overlapping spans are unioned without leaking tails; adjacent spans stay separate', async () => {
   const text = 'Иванов Иван Петрович;AB';
   const result = await protectRequest({ instruction: '', data: text }, async (texts) => ({

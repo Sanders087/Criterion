@@ -38,9 +38,15 @@ const SCHEMA_KEYS = new Set(['instruction', 'data', 'kind', 'allowedFields', 'fa
   'sections', 'issues', 'id', 'title', 'content', 'text', 'role', 'at', 'key', 'label',
   'placeholder', 'group', 'severity', 'detail', 'sectionId', 'source', 'reply', 'ready',
   ...FACT_KEYS]);
+const SECTION_IDS = new Set(['parties','subject','dutiesA','dutiesB','payment','price','liability','other','details']);
 function isProtocolValue(text: string, path: string[]) {
   const key = path.at(-1);
-  return (key === 'kind' && ['services', 'sale', 'lease', 'work', 'nda', 'other'].includes(text)) ||
+  // Protect unknown keys and custom titles normally. Only exact, built-in
+  // section identifiers are part of the application protocol.
+  const section = ['sections','expectedSections','originalTemplate'].includes(path.at(-3) ?? '');
+  return (section && key === 'id' && SECTION_IDS.has(text)) ||
+    (section && key === 'title' && text === 'ПРЕАМБУЛА') ||
+    (key === 'kind' && ['services', 'sale', 'lease', 'work', 'nda', 'other'].includes(text)) ||
     (key === 'role' && ['user', 'assistant'].includes(text)) ||
     (key === 'severity' && ['high', 'medium', 'info'].includes(text)) ||
     (key === 'key' && path.at(-3) === 'allowedFields' && FACT_KEYS.has(text));
