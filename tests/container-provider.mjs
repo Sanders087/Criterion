@@ -12,11 +12,16 @@ globalThis.fetch = async (input, init) => {
     return originalFetch(request);
   }
   if (request.url !== 'https://api.openai.com/v1/chat/completions') throw new Error('Unmocked external request');
-  const body = await request.json(), serialized = JSON.stringify(body);
+  const body = await request.json();
+  const serialized = JSON.stringify(body).replace(/\[\[CRITERION_PII_[A-Za-z0-9_]+\]\]/g,'');
   for (const span of fixture.sensitive) assert.ok(!serialized.includes(span.text), 'PII leaked into model request');
-  assert.match(serialized, /CRITERION_PII/);
+  for (const value of ['000000','00 64','874221','3 ноября 2006','ZZZAUDIT00X000837','coded873','0086','000286']) {
+    assert.ok(!serialized.includes(value),'Split identifier in model request');
+  }
+  assert.match(JSON.stringify(body), /CRITERION_PII/);
   calls++; writeFileSync('/tmp/fixture-model-calls', String(calls));
   const data = JSON.parse(body.messages[1].content);
+  for (const message of data.messages ?? []) assert.deepEqual(Object.keys(message).sort(),['role','text']);
   const source = data.messages?.find(item => item.role === 'user')?.text || data.sections?.[0]?.content || Object.values(data.facts || {}).join(' ');
   const value = body.messages[0].content.includes('Режим интервью') ? { reply: source, facts: {}, ready: true }
     : data.expectedSections ? { sections: data.expectedSections.map((section, index) => ({ ...section, content: index === 0 ? (source || 'Тестовое условие.') : 'Согласованное условие ' + section.id + '.' })), issues: [] }

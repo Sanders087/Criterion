@@ -7,7 +7,7 @@ import { PrivacyError, type PiiSpan } from '../lib/criterion/privacy.ts';
 const runtime = {
   AI_CONTENT_ENABLED: 'true',
   OPENAI_API_KEY: 'fixture-only-not-a-secret',
-  OPENAI_MODEL: 'fixture-model',
+  OPENAI_MODEL: 'gpt-4.1-mini',
   PII_ANALYZER_URL: 'https://pii.test/analyze',
   PII_ANALYZER_TOKEN: 'fixture-only-private-analyzer-token',
 };
@@ -105,8 +105,11 @@ test('Generation and its second audit both protect templates, materials and rest
 
 test('Revision request and prior document are masked on both passes', async () => {
   const doc = document();
+  doc.facts.privateMetadata = 'do-not-include';
   doc.sections = ['a', 'b', 'c'].map(id => ({ id, title: id, content: privateValues[0] }));
-  const calls = await withGateway(data => {
+  const calls = await withGateway((data,body) => {
+    assert.ok(!body.includes('do-not-include'));
+    assert.ok(!('previousDocument' in data));
     assert.doesNotMatch(data.requestedChange, /Иванов/);
     return completion({ sections: data.expectedSections, issues: [] });
   }, async () => {

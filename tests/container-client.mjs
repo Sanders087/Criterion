@@ -17,6 +17,12 @@ if (process.argv.includes('--persisted')) {
   const doc = await api('/api/documents/' + saved.id);
   assert.equal(doc.id, saved.id); assert.equal(doc.revision, saved.revision);
   assert.ok(doc.sections[0].content.includes(fixture.sensitive[0].text));
+  const path = '/api/documents/' + saved.split;
+  const prior = await api(path);
+  const updated = await api(path, 'PATCH', { action:'message', revision:prior.revision, text:'Номер 000286.' });
+  assert.ok(updated.messages.some(m=>m.text==='Серия паспорта 0086.'));
+  assert.ok(updated.messages.some(m=>m.text==='Номер 000286.'));
+  assert.equal(Number(readFileSync('/tmp/fixture-model-calls','utf8')),1);
   console.log('Fresh container on the same test volume: account, session, document and restored PII persisted.');
 } else {
   assert.equal((await api('/api/health')).status, 'ready');
@@ -56,10 +62,21 @@ if (process.argv.includes('--persisted')) {
   const exported = await fetch(base + path + '/export?format=docx', { headers: { cookie } });
   assert.equal(exported.status, 200); assert.equal(new DataView(await exported.arrayBuffer()).getUint32(0, true), 0x04034b50);
   assert.equal(Number(readFileSync('/tmp/fixture-model-calls', 'utf8')), 6);
+  // Each partial answer gets a real HTTP round trip. Reload it from SQLite
+  // between steps. The provider mock inspects every outbound request.
+  let split = await api('/api/documents','POST',{kind:'sale',mode:'ai'},201);
+  const splitPath = '/api/documents/' + split.id;
+  for (const text of ['Паспорт: 0000 № 000000.', 'Паспорт 00 64', '874221',
+    'от 3 ноября 2006 г.', 'VIN ZZZAUDIT00X000837. Почта coded873%40example.test.', 'Серия паспорта 0086.']) {
+    await api(splitPath, 'PATCH', {action:'message',revision:split.revision,text});
+    split = await api(splitPath);
+    assert.ok(split.messages.some(m=>m.role==='user' && m.text===text));
+  }
+  assert.equal(Number(readFileSync('/tmp/fixture-model-calls','utf8')),12);
   writeFileSync('/tmp/fixture-detector-failure', '1');
   await api(path, 'PATCH', { action: 'revise', revision: doc.revision, text: 'Ещё одно уточнение.' }, 500);
   assert.equal((await api(path)).revision, doc.revision);
-  assert.equal(Number(readFileSync('/tmp/fixture-model-calls', 'utf8')), 6);
-  writeFileSync('/data/fixture-session.json', JSON.stringify({ cookie, id: doc.id, revision: doc.revision }));
-  console.log('Container E2E passed: real site + SQLite + Python, 6 masked model calls, restoration, DOCX, fail-closed rollback.');
+  assert.equal(Number(readFileSync('/tmp/fixture-model-calls', 'utf8')), 12);
+  writeFileSync('/data/fixture-session.json', JSON.stringify({ cookie, id: doc.id, revision: doc.revision, split:split.id }));
+  console.log('Container E2E passed: real site + SQLite + Python, 12 masked model calls, restoration, DOCX, fail-closed rollback.');
 }

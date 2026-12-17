@@ -5,7 +5,7 @@ import { testPrivacySample } from '../criterion/privacy-sample';
 import type { PrivacyEnv } from '../criterion/privacy-detector';
 import { bankRequest, checkoutConfig, type TBankEnv } from '../criterion/tbank';
 import { env } from '../runtime';
-import { aiContentEnabled } from '../criterion/ai-policy';
+import { aiContentEnabled, approvedModel } from '../criterion/ai-policy';
 import { sqliteHealth, readProbeJson } from './health';
 
 type Service = Exclude<SystemTest,'all'>;
@@ -44,7 +44,7 @@ async function checkService(service: Service): Promise<Result> {
       if (!env.OPENAI_API_KEY?.trim()) return skipped('Ключ ИИ не настроен.');
       if (!aiContentEnabled({ AI_CONTENT_ENABLED:env.AI_CONTENT_ENABLED, OPENAI_API_KEY:env.OPENAI_API_KEY })) return skipped('Обработка договоров с ИИ приостановлена.');
       const model = env.OPENAI_MODEL || 'gpt-4.1';
-      if (!/^[\w.:-]{1,200}$/.test(model) || model==='.' || model==='..') return failed('Проверьте имя модели в настройках.');
+      if (!approvedModel(model)) return failed('Проверьте имя модели в настройках.');
       const reply = await providerRead('https://api.openai.com/v1/models/'+encodeURIComponent(model),env.OPENAI_API_KEY);
       if (reply.status===403) return skipped('API запретил чтение сведений о модели. Генерация этим тестом не проверяется.');
       return reply.status===200 && reply.data?.id===model && reply.data.object==='model'

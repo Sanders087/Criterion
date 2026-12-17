@@ -21,6 +21,23 @@ try {
     body:JSON.stringify({kind:'services',mode:'ai'})});
   assert.equal(created.status,201);
   const doc = await created.json();
+  // The fake detector returns a valid, empty v2 result. The request must not
+  // consume the single provider response reserved for the next operation.
+  const marker = 'egress-check-360@example.test';
+  const blocked = await site.dispatchFetch('https://criterion.test/api/documents/'+doc.id,{method:'PATCH',headers,
+    body:JSON.stringify({action:'message',revision:doc.revision,text:marker})});
+  assert.equal(blocked.status,500);
+  const denial = await blocked.json();
+  assert.equal(denial.code,'PII_RESIDUAL_DETECTED');
+  const preserved = db.prepare('SELECT revision,body,lock_token,ai_operations_used FROM documents WHERE id=?').bind(doc.id).first();
+  assert.equal(preserved.revision,doc.revision);
+  assert.equal(preserved.lock_token,null);
+  assert.equal(preserved.ai_operations_used,0);
+  assert.ok(!preserved.body.includes(marker) && !site.logs().includes(marker));
+  const blockedEvents = site.logs().split('\n').filter(line => line.startsWith('{')).map(line=>JSON.parse(line))
+    .filter(e=>e.requestId===denial.requestId);
+  assert.ok(blockedEvents.some(e=>e.event==='pii.stage_failed' && e.stage==='egress_validation'));
+  assert.ok(!blockedEvents.some(e=>e.event==='ai.request_started'));
   db.prepare("CREATE TRIGGER test_save_failure BEFORE UPDATE OF revision ON documents BEGIN SELECT RAISE(ABORT,'synthetic-save-failure'); END").run();
   const response = await site.dispatchFetch('https://criterion.test/api/documents/'+doc.id,{method:'PATCH',headers,
     body:JSON.stringify({action:'message',revision:doc.revision,text})});

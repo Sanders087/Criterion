@@ -83,6 +83,7 @@ try {
   assert.equal(synthetic.syntheticOnly, true);
   // Four-digit passport series alone can occur in random request IDs. Check them in context.
   const markers = [
+    'Паспорт: 0000 № 000000', 'Серия паспорта 0086', 'Номер 000286', 'ZZZAUDIT00X000837', 'coded873',
     'docker@example.test', 'Synthetic-Docker-Password-2026', env.PII_ANALYZER_TOKEN, env.MONITORING_TOKEN, 'CRITERION_PII',
     synthetic.text.split('\n')[0], ...synthetic.text.match(/серия \d+, номер \d+/gu),
     ...synthetic.sensitive.map(span => span.text).filter(value => !/^\d{1,8}$/.test(value)),

@@ -138,6 +138,11 @@ class DetectionTests(unittest.TestCase):
                      "Срок исполнения 5 дней, аванс 25%.", "Статья 779 ГК РФ."]:
             self.assertEqual(self.detector.detect([text])["spans"], [], text)
 
+    def test_section_titles_are_not_personal_names(self):
+        for title in ["ПРЕДМЕТ ДОГОВОРА", "ПОРЯДОК РАСЧЕТОВ", "РЕКВИЗИТЫ И ПОДПИСИ СТОРОН"]:
+            self.assertFalse(any(span["entityType"] == "NAME_PAIR"
+                                 for span in self.detector.detect([title])["spans"]))
+
     def test_split_replies_each_prefix_and_independent_requests(self):
         examples = [
             [("Паспорт покупателя", ""), ("00 83", "00 83"), ("192075", "192075"),

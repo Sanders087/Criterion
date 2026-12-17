@@ -22,7 +22,7 @@ Criterion помогает клиенту собрать условия сдел
    | `AUTH_PUBLIC_URL` | HTTPS-адрес текущего приложения без пути, например `https://criterion.andreyvitko.com` для основного сайта. Участвует в проверке Origin и формировании писем. |
    | `DATABASE_PATH`, `PORT` | Образ уже задаёт `/data/criterion.sqlite` и `3000`. Для новой версии существующего сайта сохранить прежний путь и том. |
    | `PII_ANALYZER_TOKEN` | **Секрет**. 32–256 печатных ASCII-символов без пробелов. Для подготовки можно использовать генератор паролей. Адрес внутреннего детектора выставляет супервизор. |
-   | `OPENAI_API_KEY`, `OPENAI_MODEL` | Для ИИ-интервью и генерации. Ключ — **секрет**, модель по умолчанию `gpt-4.1`. |
+   | `AI_CONTENT_ENABLED`, `OPENAI_API_KEY`, `OPENAI_MODEL` | По умолчанию внешняя обработка отключена. Для отправки нужны явное `AI_CONTENT_ENABLED=true` и секрет `OPENAI_API_KEY`. Модель по умолчанию `gpt-4.1`. См. [режимы и ограничения](docs/privacy/README.md). |
    | `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO` | Для подтверждения почты и восстановления пароля. Ключ — **секрет**. Задать верифицированный адрес отправителя. Адрес для ответа необязателен. |
    | `TBANK_ENABLED`, `TBANK_TRANSPORT`, `TBANK_PUBLIC_URL`, `TBANK_TERMINAL_KEY`, `TBANK_PASSWORD` или `TBANK_PASSWORD_BASE64` | Приём оплаты. Для прямого подключения задать `direct` и HTTPS-адрес магазина этого окружения. Пароль терминала в обеих формах — **секрет**. Остальные параметры терминала и чека — в разделе [«Почта и оплата»](#почта-и-оплата). |
    | `CRITERION_ADMIN_IDS`, `CRITERION_SUPPORT_IDS`, `CRITERION_ORDER_OPERATORS` | ID существующих сотрудников текущего приложения через запятую. Роли поддержки и оператора также можно назначить из панели. |
@@ -123,7 +123,7 @@ node scripts/run-with-pii.mjs --diagnostics
 
 ## Локальный Docker
 
-Установить Docker, скопировать `.env.example` в `.env`, заполнить `PII_ANALYZER_TOKEN`; для ИИ также `OPENAI_API_KEY`. `AUTH_PUBLIC_URL=http://localhost:3000` оставить для локального запуска.
+Установить Docker, скопировать `.env.example` в `.env`, заполнить `PII_ANALYZER_TOKEN`. Для локальных проверок оставить `AI_CONTENT_ENABLED=false`. Имитатору модели ключ не нужен. `AUTH_PUBLIC_URL=http://localhost:3000` оставить для локального запуска.
 
 ```sh
 docker build -t criterion:docker .
