@@ -51,6 +51,9 @@ try {
   progress('clean committed source');
   revision=cleanRevision();
   if(process.env.GITHUB_ACTIONS==='true')assert.equal(revision,process.env.GITHUB_SHA);
+  progress('local credentials outside version control');
+  git('check-ignore','--no-index','--quiet','--','.env.ai.local');
+  assert.equal(git('ls-files','--','.env.ai.local'),'');
   const archive=join(dir,'source.tar');
   mkdirSync(source);
   git('archive','--format=tar','--output='+archive,revision);
@@ -62,6 +65,10 @@ try {
   run('docker',[...rules,'check','rules','alerts.yml']);
   run('docker',[...rules,'test','rules','alerts.test.yml']);
   const test=build('test');
+  progress('local credentials outside build context');
+  assert.match(readFileSync(join(source,'.dockerignore'),'utf8'),/^(\*\*\/)?\.env\*\r?$/m);
+  run('docker',['run','--rm','--network=none','--pull=never','--entrypoint','node',test,
+    '-e',"if(require('node:fs').existsSync('/app/.env.ai.local')) process.exit(1)"]);
   progress('TypeScript');
   run('docker',['run','--rm','--network=none','--pull=never','--entrypoint','node',test,
     'node_modules/typescript/bin/tsc','--noEmit','--incremental','false']);
