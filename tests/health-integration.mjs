@@ -73,6 +73,11 @@ try {
     assert.equal(status.components.piiDetector.reachable,failure !== 'timeout');
     assert.equal(status.components.piiDetector.functional,false);
   }
+  const stats = await app.dispatchFetch('https://criterion.test/api/metrics',{headers:auth});
+  assert.equal(stats.status,200);
+  assert.match(await stats.text(),/^pii_profile_mismatches_total 1$/m);
+  assert.ok(app.logs().includes('PII_PROFILE_MISMATCH'));
+  assert.ok(!app.logs().includes('ru-contract-v1'));
   outcome = 'ready';
   const db = app.database();
   const last = db.prepare('SELECT name FROM _criterion_migrations ORDER BY name DESC LIMIT 1').first();

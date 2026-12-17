@@ -64,6 +64,52 @@ groups:
           severity: warning
         annotations:
           summary: "Участились ошибки обезличивания"
+      # increase() alone misses a nonzero first scrape. Also cover new series
+      # during their first five minutes and attempts with no approval series.
+      - alert: CriterionPrivacyTransportWithoutApproval
+        expr: |
+          increase(pii_unapproved_attempts_total{job="criterion"}[5m]) > 0
+          or (pii_unapproved_attempts_total{job="criterion"} > 0 unless pii_unapproved_attempts_total{job="criterion"} offset 5m)
+          or ai_transport_attempts_total{job="criterion"} > ignoring(decision) pii_egress_decisions_total{job="criterion",decision="approve"}
+          or (ai_transport_attempts_total{job="criterion"} > 0 unless ignoring(decision) pii_egress_decisions_total{job="criterion",decision="approve"})
+        labels:
+          severity: critical
+        annotations:
+          summary: "Есть попытка обращения к ИИ без подтверждённого допуска"
+          description: "Закройте исходящий маршрут и проверьте журнал pii.unapproved_attempt."
+      - alert: CriterionPrivacyProfileMismatch
+        expr: |
+          increase(pii_profile_mismatches_total{job="criterion"}[5m]) > 0
+          or (pii_profile_mismatches_total{job="criterion"} > 0 unless pii_profile_mismatches_total{job="criterion"} offset 5m)
+        labels:
+          severity: critical
+        annotations:
+          summary: "Версия детектора не совпадает с версией приложения"
+      - alert: CriterionPrivacySampleFailed
+        expr: |
+          increase(pii_sample_failures_total{job="criterion"}[5m]) > 0
+          or (pii_sample_failures_total{job="criterion"} > 0 unless pii_sample_failures_total{job="criterion"} offset 5m)
+        labels:
+          severity: critical
+        annotations:
+          summary: "Контрольная проверка маскирования или восстановления не пройдена"
+      # Provisional thresholds for the eight-second detector deadline.
+      - alert: CriterionPrivacyBlocksGrowing
+        expr: sum by (instance) (increase(pii_egress_decisions_total{job="criterion",decision="block"}[10m])) >= 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Участились блокировки остаточных данных перед запросом ИИ"
+      - alert: CriterionPrivacyDetectorSlow
+        expr: |
+          histogram_quantile(0.95, sum by (instance, le) (rate(pii_stage_duration_seconds_bucket{job="criterion",stage="detector_request"}[10m]))) > 5
+          and sum by (instance) (increase(pii_stage_duration_seconds_count{job="criterion",stage="detector_request"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Задержка распознавания ПДн приближается к таймауту"
       - alert: CriterionAiFailures
         expr: sum(increase(ai_requests_total{job="criterion",result="failure"}[10m])) >= 5
         for: 2m

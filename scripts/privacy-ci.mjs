@@ -55,6 +55,12 @@ try {
   mkdirSync(source);
   git('archive','--format=tar','--output='+archive,revision);
   run('tar',['-xf',archive]);
+  progress('offline monitoring rules and alert scenarios');
+  const promtool='prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996';
+  const rules=['run','--rm','--network=none','--read-only','--cap-drop=ALL','--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--entrypoint','/bin/promtool',
+    '--workdir','/rules','--mount','type=bind,source='+join(source,'deploy/monitoring')+',target=/rules,readonly',promtool];
+  run('docker',[...rules,'check','rules','alerts.yml']);
+  run('docker',[...rules,'test','rules','alerts.test.yml']);
   const test=build('test');
   progress('TypeScript');
   run('docker',['run','--rm','--network=none','--pull=never','--entrypoint','node',test,
@@ -96,6 +102,7 @@ try {
   assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0);
   assert.equal(cleanRevision(),revision);
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
+    monitoring:{promtool,rules:digest('deploy/monitoring/alerts.yml'),scenarios:digest('deploy/monitoring/alerts.test.yml')},
     benchmarkCases:benchmark.typescriptRoundTrips,profile:'ru-contract-v2',
     weightsManifest:digest('services/pii/integrity.py'),dependencies:digest('services/pii/requirements.lock.txt'),
     nodeDependencies:digest('pnpm-lock.yaml'),holdout,...counts};

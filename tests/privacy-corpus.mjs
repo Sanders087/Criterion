@@ -61,6 +61,7 @@ registerHooks({
   }
 });
 const {interview,generate} = await import(source('lib/criterion/ai.ts'));
+const {renderMetrics} = await import(source('lib/diagnostic-metrics.mjs'));
 const {makeContract,EMPTY_MATERIALS} = await import(source('lib/criterion/domain.ts'));
 const worker = embedded ?
   spawn('/opt/pii/bin/python',['-u','tests/privacy-corpus-detector.py'],{stdio:['pipe','pipe','inherit']}) :
@@ -214,6 +215,10 @@ try {
     console.table(Object.fromEntries(Object.entries({all:summary.all,negative:summary.negative,multi:summary.multi,
       sensitive:summary.sensitive,control:summary.control,...summary.byCategory})
       .map(([k,values])=>[k,Object.fromEntries(Object.entries(values).filter(([,value])=>typeof value==='number'))])));
+    const samples = new Set(renderMetrics().split('\n'));
+    assert.ok(samples.has('ai_transport_attempts_total '+totalProvider),'transport count mismatch');
+    assert.ok(samples.has('pii_egress_decisions_total{decision="approve"} '+totalProvider),'approval count mismatch');
+    assert.ok(samples.has('pii_unapproved_attempts_total 0'),'missing approval for a model request');
     console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases});
     if(summary.all.leakedCases || summary.all.restoreMismatch || summary.negative.blocked ||
       summary.falsePositiveCases > 17 || totalProvider!==3*limit || totalDetector!==3*limit)

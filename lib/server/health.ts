@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { storageWritable } from '../storage-monitor.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { diagnostic } from '../diagnostics.mjs';
 import { integrationObservation } from '../diagnostic-integrations.mjs';
 import { detectorEndpoint, type PrivacyEnv } from '../criterion/privacy-detector';
 import { checkoutReady, type TBankEnv } from '../criterion/tbank';
@@ -43,6 +44,9 @@ async function detectorHealth() {
     // The trusted endpoint returns a small JSON object. Never retain an arbitrary body.
     const probe = await readProbeJson(response, 512);
     status.ready = probe?.status === 'ready' && probe.profile === 'ru-contract-v2';
+    if (probe?.status === 'ready' && !status.ready) {
+      diagnostic('pii.stage_failed', {stage:'detector_response_validation',errorCode:'PII_PROFILE_MISMATCH'}, 'error');
+    }
   } catch { /* No raw body, token, URL or cause goes into health responses. */ }
   return status;
 }

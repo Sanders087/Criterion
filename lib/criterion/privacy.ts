@@ -123,10 +123,11 @@ export async function protectRequest(
   let chars = 0;
   let profile: string | undefined;
   let entities: number | undefined;
+  let flow = 'other';
   function measure(stage: string) {
     const start = performance.now();
     function fields() {
-      return { stage, durationMs: Math.round(performance.now() - start), detectorProfile: profile,
+      return { stage, flow, durationMs: Math.round(performance.now() - start), detectorProfile: profile,
         entityCount: entities, sizeBucket: chars <= 1024 ? '0-1Ki' : chars <= 16384 ? '1-16Ki' : chars <= 131072 ? '16-128Ki' : '128Ki+' };
     }
     return {
@@ -144,6 +145,15 @@ export async function protectRequest(
   try {
     mapStrings(input, (text, path, isKey) => {
       validText(text);
+      // Only fixed application field names identify a pass. Never use text,
+      // role labels, document keys or user identifiers as metric dimensions.
+      if (isKey && path.length === 2 && path[0] === 'data') {
+        if (text === 'candidateDraft') flow = 'audit';
+        else if (text === 'requestedChange' && flow !== 'audit') flow = 'revision';
+        else if (text === 'expectedSections' && flow === 'other') flow = 'draft';
+        else if (text === 'allowedFields') flow = 'interview';
+        else if (text === 'sections') flow = 'review';
+      }
       if (hasReservedMarker(text)) throw new PrivacyError('PII_RESERVED_MARKER', 'input_validation');
       chars += text.length;
       if (chars > LIMITS.chars || texts.length >= LIMITS.strings) throw new PrivacyError('PII_INPUT_LIMIT', 'input_validation');
@@ -178,6 +188,8 @@ export async function protectRequest(
   const perText: PiiSpan[][] = texts.map(() => []);
   const response = measure('detector_response_validation');
   try {
+    if (typeof detection?.profile === 'string' && detection.profile !== 'ru-contract-v2')
+      throw new PrivacyError('PII_PROFILE_MISMATCH', 'detector_response_validation');
     if (!detection || detection.profile !== 'ru-contract-v2' ||
         detection.offsetUnit !== 'utf16' || !Array.isArray(detection.spans) ||
         detection.spans.length > LIMITS.spans) throw new PrivacyError('PII_RESPONSE_INVALID', 'detector_response_validation');
@@ -224,10 +236,12 @@ export async function protectRequest(
 
     const scope = crypto.randomUUID().replaceAll('-', '');
     const tokensByValue = new Map<string, string>();
+    let candidateCount = 0, replacementCount = 0;
     const sanitized = texts.map((text, textIndex) => {
       if (protocolStrings.has(textIndex)) return text;
       // Union overlapping spans; selecting one would leave part of a detected PII.
       const sorted = perText[textIndex].sort((a, b) => a.start - b.start || b.end - a.end);
+      candidateCount += sorted.length;
       const merged: PiiSpan[] = [];
       for (const span of sorted) {
         const last = merged.at(-1);
@@ -239,6 +253,7 @@ export async function protectRequest(
         }
       }
       let result = '', from = 0;
+      replacementCount += merged.length;
       for (const span of merged) {
         const original = text.slice(span.start, span.end);
         // Distinct positions can have equal names or shared addresses.
@@ -260,6 +275,8 @@ export async function protectRequest(
     let index = 0;
     payload = mapStrings(input, () => sanitized[index++]) as { instruction: string; data: unknown };
     mask.done();
+    diagnostic('pii.mask_summary', { flow, detectorProfile: profile, textCount: texts.length, entityCount: entities,
+      expandedCount: extraSpans, candidateCount, replacementCount, protectedCount: originals.size });
   } catch (cause) { mask.fail(cause, 'PII_ANONYMIZATION_FAILED'); }
 
   // Do not expose the map or make a global cross-user registry.
