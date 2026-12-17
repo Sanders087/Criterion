@@ -39,7 +39,7 @@ try {
     try {
       const response = await originalFetch(endpoint, {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ texts: ['Проверка'] }), signal: AbortSignal.timeout(1000),
+        body: JSON.stringify({ profile:'ru-contract-v2', texts: ['Проверка'], turns: [] }), signal: AbortSignal.timeout(1000),
       });
       if (response.ok) { ready = true; break; }
     } catch { /* wait only for the local test process */ }

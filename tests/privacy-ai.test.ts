@@ -36,7 +36,7 @@ async function withGateway(
           spans.push({ textIndex, start, end: start + value.length, entityType: 'PERSON' });
         }
       }));
-      return Response.json({ profile: 'ru-contract-v1', offsetUnit: 'utf16', spans });
+      return Response.json({ profile: 'ru-contract-v2', offsetUnit: 'utf16', spans });
     }
     assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
     const body = options?.body as string;
@@ -156,7 +156,7 @@ test('Failure on the second detection pass prevents the second model call', asyn
   globalThis.fetch = async (url, options) => {
     if (String(url) === runtime.PII_ANALYZER_URL) {
       if (++analyses === 2) throw new Error('detector failed with sensitive body');
-      return Response.json({ profile: 'ru-contract-v1', offsetUnit: 'utf16', spans: [] });
+      return Response.json({ profile: 'ru-contract-v2', offsetUnit: 'utf16', spans: [] });
     }
     calls++;
     const data = JSON.parse(JSON.parse(options?.body as string).messages[1].content);

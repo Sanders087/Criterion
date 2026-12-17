@@ -5,7 +5,7 @@ import { createTestApp, createFetchMock } from './node-app.mjs';
 const provider = createFetchMock();
 const text = 'fixture-secret-contract-contents';
 provider.get('https://pii.test').intercept({path:'/analyze',method:'POST'}).reply(200,
-  JSON.stringify({ profile:'ru-contract-v1',offsetUnit:'utf16',spans:[] })).persist();
+  JSON.stringify({ profile:'ru-contract-v2',offsetUnit:'utf16',spans:[] })).persist();
 provider.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,
   JSON.stringify({choices:[{message:{content:JSON.stringify({reply:text,facts:{},ready:false})},finish_reason:'stop'}]}));
 const site = await createTestApp({fetchMock:provider, bindings:{OPENAI_API_KEY:'synthetic',PII_ANALYZER_URL:'https://pii.test/analyze',

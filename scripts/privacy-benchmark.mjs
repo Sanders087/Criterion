@@ -30,7 +30,7 @@ try {
     const detection = report.results[i];
     assert.equal(detection.id, row.id);
     // Reuse the fresh real detector spans for every occurrence of the source text.
-    const detect = async texts => ({ profile: 'ru-contract-v1', offsetUnit: 'utf16',
+    const detect = async texts => ({ profile: 'ru-contract-v2', offsetUnit: 'utf16',
       spans: texts.flatMap((text, textIndex) => {
         if (['instruction', 'data', 'context', 'messages', 'role', 'text', 'user'].includes(text)) return [];
         assert.equal(text, row.text, 'Unexpected free-text input bypassed corpus detection');

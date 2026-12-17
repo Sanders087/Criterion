@@ -9,7 +9,7 @@ import regex
 from natasha import Doc, NewsEmbedding, NewsNERTagger, Segmenter
 from presidio_analyzer import EntityRecognizer, RecognizerResult
 
-PROFILE = "ru-contract-v1"
+PROFILE = "ru-contract-v2"
 MAX_TEXTS = 4000
 MAX_CHARS = 500_000
 MAX_SPANS = 20_000
@@ -229,6 +229,64 @@ def validate_texts(value):
     return value
 
 
+def validate_turns(turns, size):
+    if not isinstance(turns, list) or len(turns) > size:
+        raise ValueError("invalid_turns")
+    previous = -1
+    for turn in turns:
+        if (not isinstance(turn, dict) or set(turn) != {"textIndex", "role"}
+                or type(turn["textIndex"]) is not int or not previous < turn["textIndex"] < size
+                or turn["role"] not in ("user", "assistant")):
+            raise ValueError("invalid_turn")
+        previous = turn["textIndex"]
+    return turns
+
+
+_PRIVATE_FIELD = regex.compile(
+    r"\b(?:паспорт\w*|серия|номера? (?:документа|свидетельства|карт\w*)|снилс|инн|"
+    r"выдан\w*|дат[ау] (?:рождения|выдачи)|код подразделения|телефон\w*|мобильн\w*|"
+    r"карта|карт[уы]|сч[её]т[а]?|реквизиты|бик|контакт\w*|звонить)\b", regex.I)
+_EMAIL_FRAGMENT = regex.compile(
+    r"\b(?:почт[ауы]|e-?mail|домен)\b[\s:—=-]{1,8}([\w.+@-]{2,128})(?=\s*$|[.,;!?])", regex.I)
+_CONTINUATION = regex.compile(
+    r"(?:^|(?:номер|серия|дальше|продолжение|далее|цифр[ыа]|группы|дата|выдан|от)\b)"
+    r"[\s:№—=-]{0,8}((?:\+?[\d(][\d \t()./–-]{1,30}\d)(?:\s+г[.]?)?|"
+    r"\d{1,2}\s+[а-яё]{3,10}\s+\d{4}(?:\s+г[.]?)?)(?=[\s,.;!?]*$)", regex.I)
+_PARTIAL_NUMBER = regex.compile(r"(?<!\d)[+(]?\d(?:[\s()/.-]{0,4}\d){2,19}[)]?(?!\d)")
+_CONDITION = regex.compile(r"\b(?:срок|цена|сумма|аванс|стоимость|руб\w*|дней|часов)\b|[₽%]", regex.I)
+
+
+def contextual_spans(texts, turns):
+    # Keep only a short-lived cue from this document. Never concatenate turns
+    # or compute offsets against a neighbouring user's text.
+    remaining = 0
+    for turn in turns:
+        index = turn["textIndex"]
+        source = texts[index]
+        offsets = array("I", [0])
+        for ch in source:
+            offsets.append(offsets[-1] + (2 if ord(ch) > 0xffff else 1))
+        value, starts, ends = normalized_view(source, offsets)
+        cue = _PRIVATE_FIELD.search(value)
+        email = _EMAIL_FRAGMENT.search(value)
+        if email and email[1].lower().rstrip(".") not in {"пока", "нет", "будет", "уточню"}:
+            yield index, starts[email.start(1)], ends[email.end(1) - 1]
+        if cue:
+            remaining = 4
+            # Hide the first incomplete fragment on the very first turn.
+            for match in _PARTIAL_NUMBER.finditer(value, cue.end()):
+                before = value[cue.end():match.start()]
+                if _CONDITION.search(before) or _CONDITION.match(value[match.end():].lstrip()):
+                    break
+                yield index, starts[match.start()], ends[match.end() - 1]
+        if remaining and not _CONDITION.search(value):
+            part = _CONTINUATION.search(value)
+            if part:
+                yield index, starts[part.start(1)], ends[part.end(1) - 1]
+        if not cue and turn["role"] == "user":
+            remaining = max(0, remaining - 1)
+
+
 class RussianDetector:
     def __init__(self):
         # Missing models/import errors fail startup; never silently use regex only.
@@ -253,10 +311,17 @@ class RussianDetector:
         if monotonic() > deadline:
             raise TimeoutError()
 
-    def detect(self, texts):
+    def detect(self, texts, turns=None):
         validate_texts(texts)
         deadline = monotonic() + DETECTION_SECONDS
         spans = []
+        if turns is not None:
+            for index, start, end in contextual_spans(texts, validate_turns(turns, len(texts))):
+                spans.append({"textIndex": index, "start": start, "end": end, "entityType": "CONTEXT"})
+                if len(spans) > MAX_SPANS:
+                    raise ValueError("too_many_spans")
+                if monotonic() > deadline:
+                    raise TimeoutError()
         for text_index, text in enumerate(texts):
             if not text.strip():
                 continue

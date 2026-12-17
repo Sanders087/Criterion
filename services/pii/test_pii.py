@@ -131,6 +131,32 @@ class DetectionTests(unittest.TestCase):
                      "Срок исполнения 5 дней, аванс 25%.", "Статья 779 ГК РФ."]:
             self.assertEqual(self.detector.detect([text])["spans"], [], text)
 
+    def test_split_replies_each_prefix_and_independent_requests(self):
+        examples = [
+            [("Паспорт покупателя", ""), ("00 83", "00 83"), ("192075", "192075"),
+             ("от 9 ноября 2019 г.", "9 ноября 2019")],
+            [("Почта notify-ab", "notify-ab"), ("Домен @example.test", "@example.test")],
+            [("Телефон +7 (000)", "+7 (000)"), ("Продолжение 002-12-00.", "002-12-00")],
+            [("СНИЛС 000-015", "000-015"), ("дальше 426 22.", "426 22")],
+            [("Карта для аванса 0000 0000", "0000 0000"), ("Ещё две группы 0031 5531.", "0031 5531")],
+            [("Дата рождения?", ""), ("01.11.1999", "01.11.1999")],
+        ]
+        for sample in examples:
+            for length in range(1, len(sample) + 1):
+                texts = [row[0] for row in sample[:length]]
+                turns = [{"role": "user", "textIndex": i} for i in range(length)]
+                result = self.detector.detect(texts, turns)
+                for i, (text, secret) in enumerate(sample[:length]):
+                    if secret:
+                        parts = extracts(text, [s for s in result["spans"] if s["textIndex"] == i])
+                        self.assertTrue(any(secret in p for p in parts), (text, parts))
+        turns = [{"textIndex": 0, "role": "assistant"}, {"textIndex": 1, "role": "user"}]
+        result = self.detector.detect(["Укажите номер паспорта", "628813"], turns)
+        self.assertTrue(any(s["textIndex"] == 1 for s in result["spans"]))
+        self.assertEqual(self.detector.detect(["Срок договора?", "01.11.1999"], turns)["spans"], [])
+        result = self.detector.detect(["Паспорт?", "Цена 628813 рублей."], turns)
+        self.assertFalse(any(s["textIndex"] == 1 for s in result["spans"]))
+
     def test_input_validation(self):
         for value in [None, "text", [], [123], ["x" * 500_001], ["\ud800"]]:
             with self.assertRaises((ValueError, UnicodeError)):
@@ -171,9 +197,9 @@ class FakeDetector:
     def __init__(self):
         self.calls = 0
 
-    def detect(self, texts):
+    def detect(self, texts, turns):
         self.calls += 1
-        return {"profile": "ru-contract-v1", "offsetUnit": "utf16", "spans": []}
+        return {"profile": "ru-contract-v2", "offsetUnit": "utf16", "spans": []}
 
 
 async def request(app, body, authorization=TOKEN, content_type=b"application/json", path="/analyze", method="POST"):
@@ -214,9 +240,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success_and_private_cache_policy(self):
         detector = FakeDetector()
-        status, data = await request(PrivacyApp(detector, TOKEN), b'{"texts":["synthetic"]}')
+        status, data = await request(PrivacyApp(detector, TOKEN), b'{"profile":"ru-contract-v2","texts":["synthetic"],"turns":[]}')
         self.assertEqual(status, 200)
-        self.assertEqual(data["profile"], "ru-contract-v1")
+        self.assertEqual(data["profile"], "ru-contract-v2")
         self.assertEqual(detector.calls, 1)
 
     async def test_invalid_and_oversized_inputs(self):
@@ -229,6 +255,21 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, expected)
         self.assertEqual(detector.calls, 0)
 
+    async def test_incompatible_profiles_and_turns_are_rejected(self):
+        detector = FakeDetector()
+        app = PrivacyApp(detector, TOKEN)
+        for version, turns in [
+            ("ru-contract-v1", []), ("ru-contract-v2", None),
+            ("ru-contract-v2", [{"textIndex": 2, "role": "assistant"}]),
+            ("ru-contract-v2", [{"textIndex": 0, "role": "system"}]),
+            ("ru-contract-v2", [{"textIndex": True, "role": "user"}]),
+            ("ru-contract-v2", [{"textIndex": 1, "role": "user"}] * 2),
+        ]:
+            body = json.dumps({"profile": version, "turns": turns, "texts": ["a", "b"]}).encode()
+            status, _ = await request(app, body)
+            self.assertEqual(status, 400)
+        self.assertEqual(detector.calls, 0)
+
     async def test_wrong_content_type(self):
         detector = FakeDetector()
         status, _ = await request(PrivacyApp(detector, TOKEN), b'{"texts":["ok"]}', content_type=b"text/plain")
@@ -237,9 +278,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_errors_do_not_echo_input_or_exception(self):
         class Broken:
-            def detect(self, texts):
+            def detect(self, texts, turns):
                 raise RuntimeError("private Иванов")
-        status, data = await request(PrivacyApp(Broken(), TOKEN), b'{"texts":["synthetic"]}')
+        status, data = await request(PrivacyApp(Broken(), TOKEN), b'{"profile":"ru-contract-v2","texts":["synthetic"],"turns":[]}')
         self.assertEqual(status, 503)
         self.assertNotIn("Иванов", str(data))
 
@@ -248,7 +289,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         app = PrivacyApp(detector, TOKEN)
         await app.lock.acquire()
         try:
-            status, _ = await request(app, b'{"texts":["synthetic"]}')
+            status, _ = await request(app, b'{"profile":"ru-contract-v2","texts":["synthetic"],"turns":[]}')
         finally:
             app.lock.release()
         self.assertEqual(status, 503)

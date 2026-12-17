@@ -10,7 +10,7 @@ mock.get('https://pii.test').intercept({path:'/analyze',method:'POST'}).reply(20
     const start=s.indexOf(email);
     return start<0?[]:[{textIndex,start,end:start+email.length,entityType:'EMAIL'}];
   });
-  return JSON.stringify({profile:'ru-contract-v1',offsetUnit:'utf16',spans});
+  return JSON.stringify({profile:'ru-contract-v2',offsetUnit:'utf16',spans});
 }).persist();
 let modelCalls=0;
 mock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,req=>{

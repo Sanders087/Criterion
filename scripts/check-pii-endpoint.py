@@ -25,7 +25,7 @@ def main():
     if len(token) < 32 or "\r" in token or "\n" in token:
         raise ValueError("Set PII_ANALYZER_TOKEN securely in the process environment.")
     text = "Паспорт: серия 4510, номер 123456, выдан 15.04.2016. Почта test-person@example.test. Цена 45 000 рублей. Срок до 01.12.2026."
-    body = json.dumps({"texts": [text]}).encode()
+    body = json.dumps({"profile": "ru-contract-v2", "texts": [text], "turns": []}).encode()
     opener = build_opener(NoRedirect())
 
     def send(authorized):
@@ -49,7 +49,7 @@ def main():
     if status != 200 or len(content) > 2_000_000:
         raise ValueError(f"Authorized request failed; HTTP {status}.")
     result = json.loads(content)
-    if result.get("profile") != "ru-contract-v1" or result.get("offsetUnit") != "utf16":
+    if result.get("profile") != "ru-contract-v2" or result.get("offsetUnit") != "utf16":
         raise ValueError("Unexpected detector protocol.")
     covered = set()
     for span in result["spans"]:

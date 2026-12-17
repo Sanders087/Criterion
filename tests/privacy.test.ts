@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { protectRequest, PrivacyError, type PiiDetector, type PiiSpan } from '../lib/criterion/privacy.ts';
 import { trustedDetector } from '../lib/criterion/privacy-detector.ts';
 
-const none: PiiDetector = async () => ({ profile: 'ru-contract-v1', offsetUnit: 'utf16', spans: [] });
+const none: PiiDetector = async () => ({ profile: 'ru-contract-v2', offsetUnit: 'utf16', spans: [] });
 const find = (...values: string[]): PiiDetector => async (texts) => {
   const spans: PiiSpan[] = [];
   texts.forEach((text, textIndex) => {
@@ -15,7 +15,7 @@ const find = (...values: string[]): PiiDetector => async (texts) => {
       }
     }
   });
-  return { profile: 'ru-contract-v1', offsetUnit: 'utf16', spans };
+  return { profile: 'ru-contract-v2', offsetUnit: 'utf16', spans };
 };
 const tokens = (value: unknown) => JSON.stringify(value).match(/\[\[CRITERION_PII_[A-Za-z0-9_]+\]\]/g) || [];
 
@@ -61,7 +61,7 @@ test('False-positive NER cannot rename application schema or enum identifiers', 
 test('Overlapping spans are unioned without leaking tails; adjacent spans stay separate', async () => {
   const text = 'Иванов Иван Петрович;AB';
   const result = await protectRequest({ instruction: '', data: text }, async (texts) => ({
-    profile: 'ru-contract-v1', offsetUnit: 'utf16',
+    profile: 'ru-contract-v2', offsetUnit: 'utf16',
     spans: [
       { textIndex: texts.indexOf(text), start: 0, end: 11, entityType: 'PERSON' },
       { textIndex: texts.indexOf(text), start: 7, end: 19, entityType: 'PERSON' },
@@ -89,6 +89,26 @@ test('Exact source forms are restored without guessed declension or value normal
   assert.equal(new Set(tokens(result.payload.data)).size, 3);
 });
 
+test('Turn pointers refer only to message texts and contextual answers stay local on later passes', async () => {
+  const input = { instruction:'Составить', data: {
+    messages:[{role:'assistant',text:'Номер паспорта?'},{role:'user',text:'981142'}],
+    candidateDraft:{sections:[{content:'В тексте указан 981142'}]},
+  } };
+  const result = await protectRequest(input, async (texts, turns) => {
+    assert.deepEqual(turns?.map(t=>[t.role, texts[t.textIndex]]),
+      [['assistant','Номер паспорта?'],['user','981142']]);
+    return {profile:'ru-contract-v2',offsetUnit:'utf16',spans:[
+      {textIndex:turns![1].textIndex,start:0,end:6,entityType:'CONTEXT'},
+    ]};
+  });
+  assert.ok(!JSON.stringify(result.payload).includes('981142'));
+  assert.deepEqual(result.restore(result.payload), input);
+  const other = await protectRequest({instruction:'', data:'Цена 981142 руб.'}, none);
+  assert.equal(other.payload.data,'Цена 981142 руб.');
+  await assert.rejects(() => protectRequest(input, async () =>
+    ({profile:'ru-contract-v1',offsetUnit:'utf16',spans:[]} as never)), PrivacyError);
+});
+
 test('Unknown, truncated, lowercased or changed tokens stop restoration', async () => {
   const result = await protectRequest({ instruction: '', data: 'Иванов' }, find('Иванов'));
   const token = result.payload.data as string;
@@ -107,7 +127,7 @@ test('Malformed detector results, invalid offsets and split surrogate spans fail
   const input = { instruction: '', data: '😀Иванов' };
   for (const invalid of [
     null, { profile: 'wrong', offsetUnit: 'utf16', spans: [] },
-    { profile: 'ru-contract-v1', offsetUnit: 'codepoint', spans: [] },
+    { profile: 'ru-contract-v2', offsetUnit: 'codepoint', spans: [] },
   ]) {
     await assert.rejects(() => protectRequest(input, async () => invalid as never), PrivacyError);
   }
@@ -116,7 +136,7 @@ test('Malformed detector results, invalid offsets and split surrogate spans fail
     { start: 0.5, end: 2 }, { start: 1, end: 3 },
   ]) {
     await assert.rejects(() => protectRequest(input, async texts => ({
-      profile: 'ru-contract-v1', offsetUnit: 'utf16',
+      profile: 'ru-contract-v2', offsetUnit: 'utf16',
       spans: [{ textIndex: texts.indexOf(input.data), entityType: 'PERSON', ...fields }],
     })), PrivacyError);
   }
@@ -177,13 +197,13 @@ test('Trusted HTTP detector disables redirects, sets deadline and validates prof
     assert.equal(String(url), 'http://127.0.0.1:8100/analyze');
     assert.equal(options?.redirect, 'manual');
     assert.ok(options?.signal);
-    assert.deepEqual(JSON.parse(options?.body as string), { texts: ['Иванов'] });
-    return Response.json({ profile: 'ru-contract-v1', offsetUnit: 'utf16', spans: [] });
+    assert.deepEqual(JSON.parse(options?.body as string), { profile:'ru-contract-v2', texts: ['Иванов'], turns: [] });
+    return Response.json({ profile: 'ru-contract-v2', offsetUnit: 'utf16', spans: [] });
   };
   try {
     const result = await trustedDetector({ PII_ANALYZER_URL: 'http://127.0.0.1:8100/analyze',
       PII_ANALYZER_TOKEN: 'x'.repeat(32) })(['Иванов']);
-    assert.equal(result.profile, 'ru-contract-v1');
+    assert.equal(result.profile, 'ru-contract-v2');
   } finally { globalThis.fetch = original; }
 });
 

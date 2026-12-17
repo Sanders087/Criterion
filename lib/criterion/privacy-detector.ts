@@ -26,13 +26,13 @@ export function detectorEndpoint(runtime: PrivacyEnv) {
 }
 
 export function trustedDetector(runtime: PrivacyEnv): PiiDetector {
-  return async (texts) => {
+  return async (texts, turns = []) => {
     const { url, token } = detectorEndpoint(runtime);
     try {
       const response = await fetch(url, {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ texts }),
+        body: JSON.stringify({ profile:'ru-contract-v2', texts, turns }),
         // Workers supports manual, not error; non-2xx responses are rejected below.
         redirect: 'manual',
         signal: AbortSignal.timeout(8000),

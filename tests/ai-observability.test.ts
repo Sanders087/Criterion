@@ -12,7 +12,7 @@ const runtime = { AI_CONTENT_ENABLED: 'true', PII_ANALYZER_TOKEN: 'only-syntheti
 const fixture = 'synthetic.person@example.test';
 const doc = makeContract('services','ai');
 doc.facts.partyA = fixture;
-const clean = () => Response.json({profile:'ru-contract-v1',offsetUnit:'utf16',spans:[]});
+const clean = () => Response.json({profile:'ru-contract-v2',offsetUnit:'utf16',spans:[]});
 const failsWith = (code: string) => (error: unknown) => error instanceof AppError && error.code === code;
 
 test('Detector failures retain their stage, use bounded metadata, and stop the provider request', async t => {
@@ -23,7 +23,7 @@ test('Detector failures retain their stage, use bounded metadata, and stop the p
     ['PII_RESPONSE_TOO_LARGE', () => new Response('x'.repeat(2_000_001))],
     ['PII_HTTP_ERROR', () => new Response(fixture,{status:403})],
     ['PII_RESPONSE_INVALID', () => new Response(fixture)],
-    ['PII_SPAN_INVALID', () => Response.json({profile:'ru-contract-v1',offsetUnit:'utf16',spans:[{textIndex:-1}]})],
+    ['PII_SPAN_INVALID', () => Response.json({profile:'ru-contract-v2',offsetUnit:'utf16',spans:[{textIndex:-1}]})],
   ];
   for (const [code, response] of cases) {
     const mock = t.mock.method(globalThis, 'fetch', async (url: string) => { assert.equal(String(url),detectUrl); return response(); });

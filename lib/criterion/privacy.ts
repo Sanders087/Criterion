@@ -12,11 +12,12 @@ export type PiiSpan = {
   entityType: string;
 };
 export type Detection = {
-  profile: 'ru-contract-v1';
+  profile: 'ru-contract-v2';
   offsetUnit: 'utf16';
   spans: PiiSpan[];
 };
-export type PiiDetector = (texts: readonly string[]) => Promise<Detection>;
+export type Turn = { textIndex: number; role: 'user' | 'assistant' };
+export type PiiDetector = (texts: readonly string[], turns?: readonly Turn[]) => Promise<Detection>;
 export const PII_PREFIX = '[[CRITERION_PII_';
 export const PII_INSTRUCTION =
   'Значения [[CRITERION_PII_...]] — защищённые обозначения. Копируй их целиком ' +
@@ -115,6 +116,7 @@ export async function protectRequest(
   detect: PiiDetector,
 ): Promise<{ payload: { instruction: string; data: unknown }; restore: (value: unknown) => unknown }> {
   const texts: string[] = [];
+  const turns: Turn[] = [];
   const protocolStrings = new Set<number>();
   const knownValues = new Set<string>();
   let chars = 0;
@@ -147,6 +149,12 @@ export async function protectRequest(
       if ((isKey && SCHEMA_KEYS.has(text)) || (!isKey && isProtocolValue(text, path))) {
         protocolStrings.add(texts.length);
       }
+      if (!isKey && path.length === 4 && path[0] === 'data' && path[1] === 'messages' && path[3] === 'text') {
+        const messages = (input.data as { messages?: { role: unknown }[] }).messages;
+        const role = messages?.[Number(path[2])]?.role;
+        if (role !== 'user' && role !== 'assistant') throw new PrivacyError();
+        turns.push(Object.freeze({ textIndex: texts.length, role }));
+      }
       texts.push(text);
       if (!isKey && path.at(-2) === 'facts' && WHOLE_FIELDS.has(path.at(-1)!) && text.trim()) {
         knownValues.add(text);
@@ -160,7 +168,7 @@ export async function protectRequest(
   const request = measure('detector_request');
   try {
     // A detector cannot change the texts which we later redact.
-    detection = await detect(Object.freeze([...texts]));
+    detection = await detect(Object.freeze([...texts]), Object.freeze(turns));
     request.done();
   } catch (cause) {
     request.fail(cause, 'PII_HTTP_ERROR', true);
@@ -168,7 +176,7 @@ export async function protectRequest(
   const perText: PiiSpan[][] = texts.map(() => []);
   const response = measure('detector_response_validation');
   try {
-    if (!detection || detection.profile !== 'ru-contract-v1' ||
+    if (!detection || detection.profile !== 'ru-contract-v2' ||
         detection.offsetUnit !== 'utf16' || !Array.isArray(detection.spans) ||
         detection.spans.length > LIMITS.spans) throw new PrivacyError('PII_RESPONSE_INVALID', 'detector_response_validation');
 
@@ -181,6 +189,13 @@ export async function protectRequest(
           !isBoundary(texts[span.textIndex], span.start) ||
           !isBoundary(texts[span.textIndex], span.end)) throw new PrivacyError('PII_SPAN_INVALID', 'detector_response_validation');
       perText[span.textIndex].push({ ...span });
+      if (span.entityType === 'CONTEXT') {
+        // Candidate drafts, revisions and materials can repeat a short answer
+        // without the original prompt. Do not retain context between calls.
+        const value = texts[span.textIndex].slice(span.start, span.end);
+        if (value.length >= 3) knownValues.add(value);
+        if (knownValues.size > 256) throw new PrivacyError('PII_INPUT_LIMIT', 'detector_response_validation');
+      }
     }
     profile = detection.profile;
     entities = detection.spans.length;
@@ -193,12 +208,13 @@ export async function protectRequest(
   try {
     // Known party/requisite fields are protected regardless of NER confidence,
     // including their exact repetitions in messages, sources and templates.
+    let extraSpans = 0;
     texts.forEach((text, textIndex) => {
       for (const value of knownValues) {
         let start = text.indexOf(value);
         while (start !== -1) {
           perText[textIndex].push({ textIndex, start, end: start + value.length, entityType: 'KNOWN' });
-          if (perText[textIndex].length > LIMITS.spans) throw new PrivacyError();
+          if (++extraSpans > LIMITS.spans) throw new PrivacyError();
           start = text.indexOf(value, start + value.length);
         }
       }

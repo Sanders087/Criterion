@@ -7,7 +7,7 @@ const receiptEmails=[];const bankPayments=new Map();let initCount=0,checks=0,fai
 let failDetector=false,modelCalls=0,malformedDenial=false,lostCancel=false,cancelCount=0;
 const piiToken='fixture-pii-token-with-at-least-32-characters';
 fetchMock.get('https://pii.test').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
-  return JSON.stringify(failDetector?{error:'fixture failure'}:{profile:'ru-contract-v1',offsetUnit:'utf16',spans:[]});
+  return JSON.stringify(failDetector?{error:'fixture failure'}:{profile:'ru-contract-v2',offsetUnit:'utf16',spans:[]});
 }).persist();
 const token=data=>createHash('sha256').update(Object.entries({...data,Password:password}).filter(([key,val])=>key!=='Token'&&val!==null&&['string','number','boolean'].includes(typeof val)).sort(([a],[b])=>a.localeCompare(b,'en')).map(([,val])=>String(val)).join('')).digest('hex');
 for(const method of ['Init','GetState','CheckOrder','Cancel'])fetchMock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/'+method,method:'POST'}).reply(200,async options=>{

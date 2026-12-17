@@ -38,7 +38,7 @@ const fetchMock = {dispatch(message) {
         const start = text.indexOf(email);
         return start<0 ? [] : [{textIndex,start,end:start+email.length,entityType:'EMAIL'}];
       });
-      return reply(200,JSON.stringify({profile:'ru-contract-v1',offsetUnit:'utf16',spans}));
+      return reply(200,JSON.stringify({profile:'ru-contract-v2',offsetUnit:'utf16',spans}));
     }
     case modelUrl:
       assert.equal(method,'GET');

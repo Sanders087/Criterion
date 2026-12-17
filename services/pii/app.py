@@ -62,12 +62,14 @@ class PrivacyApp:
                     if not event.get("more_body"):
                         break
                 data = json.loads(body)
-                if not isinstance(data, dict) or set(data) != {"texts"}:
+                from .detector import PROFILE, validate_texts, validate_turns
+                if (not isinstance(data, dict) or set(data) != {"profile", "texts", "turns"}
+                        or data["profile"] != PROFILE):
                     raise ValueError("invalid_request")
                 # Validate before invoking the CPU detector.
-                from .detector import validate_texts
                 texts = validate_texts(data["texts"])
-                result = await asyncio.to_thread(self.detector.detect, texts)
+                turns = validate_turns(data["turns"], len(texts))
+                result = await asyncio.to_thread(self.detector.detect, texts, turns)
             except (ValueError, UnicodeError, TypeError, RecursionError):
                 return await respond(400, {"error": "invalid_request"})
             except asyncio.TimeoutError:
