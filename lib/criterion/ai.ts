@@ -3,10 +3,11 @@ import { technicalCause, AppError } from './app-error.ts';
 import { z } from 'zod';
 import { PrivacyError, protectRequest, PII_INSTRUCTION } from './privacy.ts';
 import { trustedDetector, type PrivacyEnv } from './privacy-detector.ts';
+import { requireAiContent } from './ai-policy.ts';
 import { CRITERION_TEMPLATE,resolveTemplateTitles } from './templates.ts';
 import { LAWYER_PROMPT } from './legal-defaults.ts';
 import { fields, type Contract, type Section, type Materials, type Issue } from './domain.ts';
-export type AIEnv=PrivacyEnv & {OPENAI_API_KEY?:string;OPENAI_MODEL?:string};
+export type AIEnv=PrivacyEnv & {OPENAI_API_KEY?:string;OPENAI_MODEL?:string;AI_CONTENT_ENABLED?:string};
 const sectionSchema=z.object({id:z.string().min(1).max(100),title:z.string().min(1).max(200),content:z.string().min(1).max(18000)});
 const issueSchema=z.object({id:z.string().max(100),severity:z.enum(['high','medium','info']),title:z.string().max(200),detail:z.string().max(3000),sectionId:z.string().max(100).nullish().transform(v=>v??undefined),source:z.string().max(3000).nullish().transform(v=>v??undefined)});
 function aiError(code: string, message: string, cause?: unknown, upstreamStatus?: number) {
@@ -50,6 +51,7 @@ async function callJSON(runtime:AIEnv,instruction:string,data:unknown){
   diagnostic('ai.request_failed', {model,stage:'ai_processing',errorCode:'AI_CONFIG_INVALID',durationMs:0}, 'error');
   throw aiError('AI_CONFIG_INVALID','ИИ пока не подключён. Используйте анкету или подключите API в настройках сервиса.');
  }
+ requireAiContent(runtime);
  const protectedRequest = await protectRequest({instruction,data}, trustedDetector(runtime));
  const requestStart = performance.now();
  const fields: {stage: string; model: string; upstreamStatus?: number; providerRequestId?: string;

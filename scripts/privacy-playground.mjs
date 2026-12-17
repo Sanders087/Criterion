@@ -72,7 +72,7 @@ try {
     print('[ИМИТАЦИЯ ОТВЕТА МОДЕЛИ: до восстановления]', result);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] });
   };
-  const runtime = { OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
+  const runtime = { AI_CONTENT_ENABLED: 'true', OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
     PII_ANALYZER_URL: endpoint, PII_ANALYZER_TOKEN: token };
   let doc = makeContract('services', 'ai');
   const materials = { ...EMPTY_MATERIALS };

@@ -5,6 +5,7 @@ import { testPrivacySample } from '../criterion/privacy-sample';
 import type { PrivacyEnv } from '../criterion/privacy-detector';
 import { bankRequest, checkoutConfig, type TBankEnv } from '../criterion/tbank';
 import { env } from '../runtime';
+import { aiContentEnabled } from '../criterion/ai-policy';
 import { sqliteHealth, readProbeJson } from './health';
 
 type Service = Exclude<SystemTest,'all'>;
@@ -41,6 +42,7 @@ async function checkService(service: Service): Promise<Result> {
     }
     case 'ai': {
       if (!env.OPENAI_API_KEY?.trim()) return skipped('Ключ ИИ не настроен.');
+      if (!aiContentEnabled({ AI_CONTENT_ENABLED:env.AI_CONTENT_ENABLED, OPENAI_API_KEY:env.OPENAI_API_KEY })) return skipped('Обработка договоров с ИИ приостановлена.');
       const model = env.OPENAI_MODEL || 'gpt-4.1';
       if (!/^[\w.:-]{1,200}$/.test(model) || model==='.' || model==='..') return failed('Проверьте имя модели в настройках.');
       const reply = await providerRead('https://api.openai.com/v1/models/'+encodeURIComponent(model),env.OPENAI_API_KEY);

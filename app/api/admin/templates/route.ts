@@ -6,6 +6,7 @@ import { sameOrigin } from '../../../../lib/criterion/request-security';
 import { checkLimit } from '../../../../lib/criterion/rate-limit';
 import { makeContract, EMPTY_MATERIALS } from '../../../../lib/criterion/domain';
 import { generate } from '../../../../lib/criterion/ai';
+import { requireAiContent } from '../../../../lib/criterion/ai-policy';
 import { testPrivacySample } from '../../../../lib/criterion/privacy-sample';
 
 const path = '/api/admin/templates';
@@ -29,6 +30,7 @@ export const POST = apiRoute(path, async (req:Request) => {
     z.object({action:z.literal('pii')}).strict(),
     z.object({action:z.literal('generate'),kind:templateKind,sections:adminSections}).strict(),
   ]).parse(await readBody(req));
+  if (input.action==='generate') requireAiContent(runtime());
   await checkLimit('admin-quality:'+user.userId,'admin_quality',8,60000,Date.now(),true);
   recordAdminAction(user.userId,'quality.'+input.action,input.action==='pii'?'synthetic':input.kind);
   if (input.action==='pii') return json(await testPrivacySample(runtime()));

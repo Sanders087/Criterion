@@ -5,6 +5,7 @@ import { makeContract, EMPTY_MATERIALS, type Section } from '../lib/criterion/do
 import { PrivacyError, type PiiSpan } from '../lib/criterion/privacy.ts';
 
 const runtime = {
+  AI_CONTENT_ENABLED: 'true',
   OPENAI_API_KEY: 'fixture-only-not-a-secret',
   OPENAI_MODEL: 'fixture-model',
   PII_ANALYZER_URL: 'https://pii.test/analyze',

@@ -40,7 +40,7 @@ export async function createTestApp({ bindings = {}, fetchMock = createFetchMock
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
   Object.assign(env, { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1', HOSTNAME: '127.0.0.1', PORT: String(port),
     DATABASE_PATH: join(directory, 'test.sqlite'), AUTH_PUBLIC_URL: 'https://criterion.test',
-    TRUSTED_CLIENT_IP_HEADER: 'cf-connecting-ip', ...bindings });
+    TRUSTED_CLIENT_IP_HEADER: 'cf-connecting-ip', AI_CONTENT_ENABLED:'true', ...bindings });
   if (localOrigin) env.AUTH_PUBLIC_URL = 'http://127.0.0.1:' + port;
   const child = fork(join(root, 'scripts/start-site.mjs'), [], { cwd: root, env,
     execArgv: ['--import', new URL('./provider-preload.mjs', import.meta.url).href], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });

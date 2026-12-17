@@ -20,6 +20,7 @@ try {
     '--tmpfs', '/tmp:rw,nosuid,size=64m', '--mount', 'type=volume,source=' + volume + ',target=/data',
     '--mount', 'type=bind,source=' + fileURLToPath(new URL('./', import.meta.url)) + ',target=/app/tests,readonly',
     '-e', 'MONITORING_TOKEN', '-e', 'PII_ANALYZER_TOKEN', '-e', 'AUTH_PUBLIC_URL=https://criterion.test', '-e', 'OPENAI_API_KEY=fixture-only',
+    '-e', 'AI_CONTENT_ENABLED=true',
     image, 'node', 'scripts/run-with-pii.mjs', '--', 'node', '--import', 'file:///app/tests/container-provider.mjs', 'scripts/start-site.mjs', 'server.js']);
   launch();
   created = true;

@@ -11,7 +11,7 @@ import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
 import { presentPaymentDocument } from '../../../../lib/criterion/payments';
 import { hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
-const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string(),z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().trim().min(1).max(200),content:z.string().max(18000)})).min(1).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional()});
+const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string(),z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().trim().min(1).max(200),content:z.string().max(18000)})).min(1).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional(),localReview:z.boolean().optional()});
 type Context={params:Promise<{id:string}>};
 export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await presentPaymentDocument(row,user.userId))});
 export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Context) => runOperation(async () => {let lockToken:string|undefined;let id='';let owner='';try{
@@ -28,7 +28,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  const doc:Contract=unpack(row);
  if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть полный текст, редактирование и скачивание.');
  if (row.isTest && ['revise','message','generate'].includes(data.action)) throw new HttpError(409,'Внешний ИИ в тестовом заказе отключён.');
- const aiReview=!row.isTest && Boolean(runtime().OPENAI_API_KEY);
+ const aiReview=!row.isTest && !data.localReview && Boolean(runtime().OPENAI_API_KEY?.trim());
  const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&aiReview));
  if(usesPaidAI&&row.aiOperationsUsed>=INCLUDED_AI_OPERATIONS)throw new HttpError(402,'Две включённые ИИ-операции использованы. Ручное редактирование и скачивание остаются доступны.');
  if(doc.stage==='final'&&!['reopen','restore'].includes(data.action))throw new HttpError(409,'Сначала верните итоговый документ в редактирование.');
@@ -43,7 +43,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  if(data.action==='generate'){
   doc.materialsSnapshot=materials;
-  if(doc.mode==='ai'||Boolean(runtime().OPENAI_API_KEY)){const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials));doc.sections=result.sections;doc.engine='ai';doc.issues=[...result.issues,...review(doc)];}
+  if(doc.mode==='ai'||Boolean(runtime().OPENAI_API_KEY?.trim())){const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials));doc.sections=result.sections;doc.engine='ai';doc.issues=[...result.issues,...review(doc)];}
   else{if(materials.template.trim())throw new HttpError(400,'Авторский шаблон подключён. Для его применения нужен ИИ. Базовая анкета не будет подменять этот шаблон.');doc.sections=draftTemplate(doc);doc.engine='template';doc.issues=review(doc)}
   doc.stage='review';doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Первый черновик'));
  }

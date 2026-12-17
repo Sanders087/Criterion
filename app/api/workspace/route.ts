@@ -1,4 +1,5 @@
 import {adminRoles} from '../../../lib/criterion/admin-access';
+import {aiContentEnabled} from '../../../lib/criterion/ai-policy';
 import {packageAvailability,latestServiceOrderSummaries} from '../../../lib/criterion/service-orders';
 import { desc, eq } from 'drizzle-orm';
 import { getDb } from '../../../db';
@@ -7,13 +8,14 @@ import { getAccount } from '../../../lib/criterion/auth';
 import { json,apiDefaults, apiRoute,runtime,getMaterials } from '../../../lib/criterion/server';
 import {checkoutReady} from '../../../lib/criterion/tbank';
 export const GET = apiRoute('/api/workspace', async () => {
- const user=await getAccount();const ai=Boolean(runtime().OPENAI_API_KEY);
+ const user=await getAccount();const ai=aiContentEnabled(runtime());
+ const aiPaused=Boolean(runtime().OPENAI_API_KEY?.trim())&&!ai;
  const paymentTestMode=Boolean(runtime().TBANK_TERMINAL_KEY?.trim().endsWith('DEMO'))||runtime().TBANK_API_URL==='https://rest-api-test.tinkoff.ru/v2/';
- if(!user)return json({user:null,ai,packages:packageAvailability(),documents:[],materials:{prompt:'',template:'',sources:''}});
+ if(!user)return json({user:null,ai,aiPaused,packages:packageAvailability(),documents:[],materials:{prompt:'',template:'',sources:''}});
  const docs=await getDb().select({id:documents.id,title:documents.title,kind:documents.kind,stage:documents.stage,isTest:documents.isTest,billingState:documents.billingState,selectedPackage:documents.selectedPackage,updatedAt:documents.updatedAt,revision:documents.revision}).from(documents).where(eq(documents.owner,user.userId)).orderBy(desc(documents.updatedAt)).limit(200);
  const orders=await latestServiceOrderSummaries(docs.map(doc=>doc.id), user.userId);
  const roles=adminRoles(user.userId);
- return json({user:{id:user.userId,name:user.displayName,email:user.email},ai,packages:packageAvailability(),orderOperator:roles.operator,staffPanel:roles.operator||roles.support||roles.admin,canManageTestOrders:roles.admin,documents:docs.map(doc=>({...doc,order:orders.get(doc.id)})),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),paymentTestMode});
+ return json({user:{id:user.userId,name:user.displayName,email:user.email},ai,aiPaused,packages:packageAvailability(),orderOperator:roles.operator,staffPanel:roles.operator||roles.support||roles.admin,canManageTestOrders:roles.admin,documents:docs.map(doc=>({...doc,order:orders.get(doc.id)})),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),paymentTestMode});
 });
 
 export const { POST, PUT, PATCH, DELETE, OPTIONS } = apiDefaults('/api/workspace', ['GET']);

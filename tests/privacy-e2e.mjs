@@ -113,7 +113,7 @@ try {
   doc.context += '\n' + sample;
   const before = structuredClone(doc);
   const result = await generate({
-    OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
+    AI_CONTENT_ENABLED: 'true', OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
     PII_ANALYZER_URL: endpoint, PII_ANALYZER_TOKEN: token,
   }, doc, { ...EMPTY_MATERIALS, prompt: 'Контакт: test-person@example.test', sources: '' });
   assert.equal(result.sections[0].content, 'Иван Иванов');
@@ -121,12 +121,12 @@ try {
   assert.equal(modelCalls, 2);
   assert.equal(detectorCalls, 2);
   const officeCase = await checkOfficeCase({
-    OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
+    AI_CONTENT_ENABLED: 'true', OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
     PII_ANALYZER_URL: endpoint, PII_ANALYZER_TOKEN: token,
   }, originalFetch);
   // A real HTTP authorization failure must stop the model call as well.
   await assert.rejects(generate({
-    OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
+    AI_CONTENT_ENABLED: 'true', OPENAI_API_KEY: 'fixture-not-an-api-key', OPENAI_MODEL: 'fixture-model',
     PII_ANALYZER_URL: endpoint, PII_ANALYZER_TOKEN: 'wrong-fixture-token-'.repeat(4),
   }, doc, { ...EMPTY_MATERIALS, prompt: '', sources: '' }));
   assert.equal(modelCalls, 2);
