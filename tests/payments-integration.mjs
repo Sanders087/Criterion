@@ -6,7 +6,7 @@ const terminal='fixtureDEMO',password='!fixture-not-real-Ж$"',cookie='__Host-cr
 const receiptEmails=[];const bankPayments=new Map();let initCount=0,checks=0,failAI=false,failInit=false,lostInit=false,unreceivedInit=false,failCheckOrder=false;
 let failDetector=false,modelCalls=0,malformedDenial=false,lostCancel=false,cancelCount=0;
 const piiToken='fixture-pii-token-with-at-least-32-characters';
-fetchMock.get('https://pii.test').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
+fetchMock.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
   return JSON.stringify(failDetector?{error:'fixture failure'}:{profile:'ru-contract-v2',offsetUnit:'utf16',spans:[]});
 }).persist();
 const token=data=>createHash('sha256').update(Object.entries({...data,Password:password}).filter(([key,val])=>key!=='Token'&&val!==null&&['string','number','boolean'].includes(typeof val)).sort(([a],[b])=>a.localeCompare(b,'en')).map(([,val])=>String(val)).join('')).digest('hex');
@@ -34,7 +34,7 @@ fetchMock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',m
   const value=request.messages[0].content.includes('Режим интервью')?{reply:'Какой срок согласован?',facts:{subject:'Тестовая услуга'},ready:true}:input.expectedSections?{sections:input.expectedSections.map(s=>({...s,content:'PRIVATE-GENERATED-'+s.id})),issues:[{id:'private',severity:'info',title:'Review',detail:'PRIVATE-REVIEW'}]}:{issues:[{id:'check',severity:'info',title:'Проверено',detail:'PRIVATE-REVIEW'}]};
   return JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]});
 }).persist();
-const mf=await createTestApp({bindings:{PII_ANALYZER_URL:'https://pii.test/analyze',PII_ANALYZER_TOKEN:piiToken,OPENAI_API_KEY:'fixture-only',TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD_BASE64:Buffer.from(password,'utf8').toString('base64'),TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'},fetchMock});
+const mf=await createTestApp({bindings:{PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',PII_ANALYZER_TOKEN:piiToken,OPENAI_API_KEY:'fixture-only',TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD_BASE64:Buffer.from(password,'utf8').toString('base64'),TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'},fetchMock});
 async function request(path,method='GET',body,status=200,headers={}){
   if(path==='/api/payments/checkout')body={packageId:'contract',...body};
   const response=await mf.dispatchFetch('https://criterion.test'+path,{method,headers:{cookie,Origin:'https://criterion.test',...(body?{'content-type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});

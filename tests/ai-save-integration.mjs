@@ -4,11 +4,11 @@ import { createTestApp, createFetchMock } from './node-app.mjs';
 
 const provider = createFetchMock();
 const text = 'fixture-secret-contract-contents';
-provider.get('https://pii.test').intercept({path:'/analyze',method:'POST'}).reply(200,
+provider.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST'}).reply(200,
   JSON.stringify({ profile:'ru-contract-v2',offsetUnit:'utf16',spans:[] })).persist();
 provider.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,
   JSON.stringify({choices:[{message:{content:JSON.stringify({reply:text,facts:{},ready:false})},finish_reason:'stop'}]}));
-const site = await createTestApp({fetchMock:provider, bindings:{OPENAI_API_KEY:'synthetic',PII_ANALYZER_URL:'https://pii.test/analyze',
+const site = await createTestApp({fetchMock:provider, bindings:{OPENAI_API_KEY:'synthetic',PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',
   PII_ANALYZER_TOKEN:'synthetic-detector-credential-123456789'}});
 try {
   const db = site.database(), session = 'c'.repeat(64), owner = 'qa-save';

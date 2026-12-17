@@ -8,7 +8,7 @@ const runtime = {
   AI_CONTENT_ENABLED: 'true',
   OPENAI_API_KEY: 'fixture-only-not-a-secret',
   OPENAI_MODEL: 'gpt-4.1-mini',
-  PII_ANALYZER_URL: 'https://pii.test/analyze',
+  PII_ANALYZER_URL: 'http://127.0.0.1:8100/analyze',
   PII_ANALYZER_TOKEN: 'fixture-only-private-analyzer-token',
 };
 const privateValues = ['Иванов Иван Петрович', 'test-person@example.test', '4510 123456', '+7 (900) 111-22-33'];

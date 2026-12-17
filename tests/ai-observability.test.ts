@@ -6,7 +6,7 @@ import { protectRequest } from '../lib/criterion/privacy.ts';
 import { trustedDetector } from '../lib/criterion/privacy-detector.ts';
 import { makeContract, EMPTY_MATERIALS } from '../lib/criterion/domain.ts';
 
-const detectUrl = 'https://pii.test/analyze';
+const detectUrl = 'http://127.0.0.1:8100/analyze';
 const runtime = { AI_CONTENT_ENABLED: 'true', PII_ANALYZER_TOKEN: 'only-synthetic-test-token-used-here', PII_ANALYZER_URL: detectUrl,
   OPENAI_API_KEY: 'private-model-token', OPENAI_MODEL: 'gpt-4.1' };
 const fixture = 'synthetic.person@example.test';

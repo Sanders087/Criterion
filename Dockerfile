@@ -37,3 +37,20 @@ HEALTHCHECK --interval=30s --timeout=6s --start-period=90s --retries=3 CMD ["nod
 # Entrypoint gives a fresh mounted /data to uid 10001, then permanently drops root.
 ENTRYPOINT ["python", "/entrypoint.py"]
 CMD ["node", "scripts/run-with-pii.mjs", "--", "node", "scripts/start-site.mjs", "server.js"]
+
+# Local and CI checks reuse the application's actual Node/Python runtime.
+# Keep test dependencies and fixtures out of the default delivery image.
+FROM runtime AS privacy-check
+RUN --network=none --mount=type=bind,from=site-build,source=/app/node_modules,target=/deps \
+    mkdir -p /app/node_modules && cp -RL /deps/zod /app/node_modules/zod
+COPY --from=site-build /app/lib ./lib/
+COPY --from=site-build /app/tests ./tests/
+COPY scripts/privacy-benchmark.mjs ./scripts/
+COPY services/pii/benchmark.py services/pii/test_pii.py ./services/pii/
+ENV PII_TEST_PYTHON=/opt/pii/bin/python PYTHONPATH=/app LOG_LEVEL=error
+USER 10001:10001
+HEALTHCHECK NONE
+ENTRYPOINT ["node"]
+CMD ["scripts/privacy-benchmark.mjs"]
+
+FROM runtime AS release

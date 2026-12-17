@@ -16,10 +16,11 @@ export function detectorEndpoint(runtime: PrivacyEnv) {
   }
   let url: URL;
   try { url = new URL(runtime.PII_ANALYZER_URL); } catch (cause) { throw new PrivacyError('PII_CONFIG_INVALID','detector_request',cause); }
-  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
-  if (url.username || url.password || url.search || url.hash ||
-      url.pathname !== '/analyze' ||
-      !(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))) {
+  // This is the only service that receives plaintext. Do not rely on the
+  // supervisor alone: an alternative startup command may bypass it.
+  const expected = 'http://127.0.0.1:' + url.port + '/analyze';
+  if (!url.port || expected !== runtime.PII_ANALYZER_URL ||
+      (process.env.NODE_ENV === 'production' && url.port !== '8100')) {
     throw new PrivacyError('PII_CONFIG_INVALID','detector_request');
   }
   return { url, token };
@@ -33,7 +34,7 @@ export function trustedDetector(runtime: PrivacyEnv): PiiDetector {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile:'ru-contract-v2', texts, turns }),
-        // Workers supports manual, not error; non-2xx responses are rejected below.
+        // Never follow a redirect with the bearer header or the source text.
         redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       });

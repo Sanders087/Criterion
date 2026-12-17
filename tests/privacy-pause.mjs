@@ -16,7 +16,7 @@ async function checkPause(setting) {
     bindings: {
       AI_CONTENT_ENABLED: setting,
       OPENAI_API_KEY: 'synthetic-only',
-      PII_ANALYZER_URL: 'https://pii.test/analyze',
+      PII_ANALYZER_URL: 'http://127.0.0.1:8100/analyze',
       PII_ANALYZER_TOKEN: 'synthetic-detector-token-123456789',
       CRITERION_ADMIN_IDS: owner,
     },

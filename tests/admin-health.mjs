@@ -26,10 +26,10 @@ const fetchMock = {dispatch(message) {
   const {url,method,headers,body} = message;
   calls.push({url,method});
   switch (url) {
-    case 'https://pii.test/health':
+    case 'http://127.0.0.1:8100/health':
       assert.equal(method,'GET');
       return reply(200,'{"status":"ready"}');
-    case 'https://pii.test/analyze': {
+    case 'http://127.0.0.1:8100/analyze': {
       assert.equal(method,'POST');
       assert.equal(headers.authorization,'Bearer '+piiToken);
       const {texts} = JSON.parse(body);
@@ -69,7 +69,7 @@ const fetchMock = {dispatch(message) {
 const staff = {CRITERION_ADMIN_IDS:'admin,admin2',CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator'};
 const app = await createTestApp({fetchMock,bindings:{...staff,
   OPENAI_API_KEY:modelKey, RESEND_API_KEY:mailKey, EMAIL_FROM:'mail@example.test',
-  PII_ANALYZER_URL:'https://pii.test/analyze',PII_ANALYZER_TOKEN:piiToken,
+  PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',PII_ANALYZER_TOKEN:piiToken,
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_GATEWAY_URL:gatewayUrl,
   TBANK_GATEWAY_SECRET:'a'.repeat(64),TBANK_PUBLIC_URL:origin,TBANK_RECEIPT_MODE:'external',
 }});
@@ -108,7 +108,7 @@ try {
   assert.equal(page.status,200);
   assert.match(html,/<select[^>]*>[\s\S]*?<option value="all">Весь цикл<\/option><\/select>/);
   assert.match(html,/>Тест<\/button>/);
-  assert.ok(calls.every(call=>call.url==='https://pii.test/health'));
+  assert.ok(calls.every(call=>call.url==='http://127.0.0.1:8100/health'));
   calls.length=0;
   for (const [actor,status] of [['guest',401],['customer',403],['operator',403],['support',403]]) {
     assert.equal((await request(app,{target:'all'},{actor})).status,status);
@@ -124,7 +124,7 @@ try {
   const all = await report('all');
   assert.deepEqual(all.map(s=>s.status),['passed','passed','passed','skipped','passed','passed','passed','passed','passed','passed'],JSON.stringify(all));
   assert.match(all[3].detail,/отправку/);
-  assert.deepEqual(calls.map(c=>c.url).sort(),['https://pii.test/analyze',modelUrl,mailUrl,gatewayUrl+'bank/CheckOrder',gatewayUrl+'health'].sort());
+  assert.deepEqual(calls.map(c=>c.url).sort(),['http://127.0.0.1:8100/analyze',modelUrl,mailUrl,gatewayUrl+'bank/CheckOrder',gatewayUrl+'health'].sort());
   for (const table of ['payment_orders','documents','order_video_uploads','order_video_chunks']) {
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).first().n,0);
   }

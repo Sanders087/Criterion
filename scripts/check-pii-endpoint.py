@@ -1,4 +1,4 @@
-"""Synthetic remote smoke test. Token from env only; no source/header logging."""
+"""Synthetic loopback smoke test. Token from env only; no source/header logging."""
 import argparse
 import json
 import os
@@ -6,7 +6,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, HTTPRedirectHandler, build_opener
+from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -19,14 +19,14 @@ def main():
     parser.add_argument("--url", required=True)
     args = parser.parse_args()
     url = urlsplit(args.url)
-    if (url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"})) or url.path != "/analyze" or url.username or url.password or url.query or url.fragment:
-        raise ValueError("Use HTTPS /analyze (HTTP allowed only on loopback).")
+    if not url.port or args.url != f"http://127.0.0.1:{url.port}/analyze":
+        raise ValueError("Use the local detector on 127.0.0.1.")
     token = os.environ.get("PII_ANALYZER_TOKEN", "")
     if len(token) < 32 or "\r" in token or "\n" in token:
         raise ValueError("Set PII_ANALYZER_TOKEN securely in the process environment.")
     text = "Паспорт: серия 4510, номер 123456, выдан 15.04.2016. Почта test-person@example.test. Цена 45 000 рублей. Срок до 01.12.2026."
     body = json.dumps({"profile": "ru-contract-v2", "texts": [text], "turns": []}).encode()
-    opener = build_opener(NoRedirect())
+    opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def send(authorized):
         headers = {"Content-Type": "application/json"}

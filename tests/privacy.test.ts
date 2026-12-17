@@ -184,8 +184,12 @@ test('Missing configuration and unsafe endpoint stop before any fetch', async ()
   try {
     for (const config of [
       {}, { PII_ANALYZER_URL: 'http://external.test/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
+      { PII_ANALYZER_URL: 'https://external.test/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
+      { PII_ANALYZER_URL: 'http://127.0.0.1.example.test:8100/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
+      { PII_ANALYZER_URL: 'http://localhost:8100/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
+      { PII_ANALYZER_URL: 'http://127.0.0.1:8100/a/../analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
       { PII_ANALYZER_URL: 'https://user:pass@pii.test/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
-      { PII_ANALYZER_URL: 'https://pii.test/analyze?text=secret', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
+      { PII_ANALYZER_URL: 'http://127.0.0.1:8100/analyze?text=secret', PII_ANALYZER_TOKEN: 'x'.repeat(32) },
     ]) await assert.rejects(() => trustedDetector(config)(['Иванов']), PrivacyError);
     assert.equal(calls, 0);
   } finally { globalThis.fetch = original; }
@@ -213,7 +217,7 @@ test('Untrusted error and oversized analyzer body are discarded', async () => {
     for (const response of [new Response(null, { status: 307, headers: { Location: 'https://untrusted.test/analyze' } }), new Response('Иванов secret', { status: 503 }), new Response('x'.repeat(2_000_001))]) {
       globalThis.fetch = async () => response;
       await assert.rejects(() => trustedDetector({
-        PII_ANALYZER_URL: 'https://pii.test/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32),
+        PII_ANALYZER_URL: 'http://127.0.0.1:8100/analyze', PII_ANALYZER_TOKEN: 'x'.repeat(32),
       })(['Иванов']), error => error instanceof PrivacyError && !error.message.includes('Иванов'));
     }
   } finally { globalThis.fetch = original; }

@@ -4,7 +4,7 @@ import { createTestApp, createFetchMock } from './node-app.mjs';
 
 const mock=createFetchMock();
 const email='quality@example.test';
-mock.get('https://pii.test').intercept({path:'/analyze',method:'POST'}).reply(200,req=>{
+mock.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST'}).reply(200,req=>{
   const {texts}=JSON.parse(req.body);
   const spans=texts.flatMap((s,textIndex)=>{
     const start=s.indexOf(email);
@@ -21,7 +21,7 @@ mock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method
   return JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({sections,issues:[]})}}]});
 }).persist();
 const app=await createTestApp({fetchMock:mock,bindings:{CRITERION_ADMIN_IDS:'admin',CRITERION_SUPPORT_IDS:'support',
-  OPENAI_API_KEY:'synthetic',PII_ANALYZER_URL:'https://pii.test/analyze',PII_ANALYZER_TOKEN:'synthetic-detector-credential-123456789'}});
+  OPENAI_API_KEY:'synthetic',PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',PII_ANALYZER_TOKEN:'synthetic-detector-credential-123456789'}});
 try {
   const db=app.database(), tokens={admin:'a',support:'b',client:'c'};
   for(const [id,char] of Object.entries(tokens)){

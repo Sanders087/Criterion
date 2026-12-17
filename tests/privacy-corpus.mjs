@@ -12,6 +12,8 @@ const here = fileURLToPath(new URL('../', import.meta.url));
 const reports = resolve(here,'outputs/privacy');
 mkdirSync(reports,{ recursive:true });
 const image = process.argv[2] || 'criterion:docker';
+const embedded = image === '--embedded-python';
+const control = embedded && process.argv[3] === '--reject-control';
 const limit = 272;
 const sha256 = s=>createHash('sha256').update(s).digest('hex');
 const read = file=>readFileSync(resolve(here, file), 'utf8');
@@ -19,7 +21,8 @@ const input = read('security-audit/fixtures/corpus.jsonl').replaceAll('\r\n','\n
 assert.equal(sha256(input),'3f46f8b64cd2913e738202314ae89c1690650cda5b91cb7a31a30ddc9b5bb32a');
 const corpus = input.trim().split('\n').map(line=>JSON.parse(line));
 assert.equal(corpus.length,limit);
-const imageId=execFileSync('docker',['image','inspect','--format','{{.Id}}',image],{encoding:'utf8'}).trim();
+const imageId=embedded ? 'isolated-local-runtime' :
+  execFileSync('docker',['image','inspect','--format','{{.Id}}',image],{encoding:'utf8'}).trim();
 const source = path=>pathToFileURL(resolve(here,path)).href;
 const marker = /\[\[CRITERION_PII_[0-9a-f]{32}_[A-Z0-9_]+_\d+\]\]/g;
 const detectorURL = 'http://127.0.0.1:8100/analyze';
@@ -59,7 +62,9 @@ registerHooks({
 });
 const {interview,generate} = await import(source('lib/criterion/ai.ts'));
 const {makeContract,EMPTY_MATERIALS} = await import(source('lib/criterion/domain.ts'));
-const worker = spawn('docker',['run','--rm','--pull=never','--network=none','-i','--read-only',
+const worker = embedded ?
+  spawn('/opt/pii/bin/python',['-u','tests/privacy-corpus-detector.py'],{stdio:['pipe','pipe','inherit']}) :
+  spawn('docker',['run','--rm','--pull=never','--network=none','-i','--read-only',
   '--tmpfs','/tmp:rw,noexec,nosuid,size=32m','--user','10001:10001',
   '--mount','type=bind,source='+resolve(here,'tests/privacy-corpus-detector.py')+',target=/app/corpus-detector.py,readonly',
   '--entrypoint','/opt/pii/bin/python',imageId,'-u','/app/corpus-detector.py'],{stdio:['pipe','pipe','inherit']});
@@ -107,6 +112,9 @@ globalThis.fetch=async (url, options)=>{
   assert.equal(options.method,'POST');
   const raw=typeof options.body==='string'?options.body:Buffer.from(options.body).toString('utf8');
   const body=JSON.parse(raw);
+  // Deliberately contaminate the *mock's copy* in a separate, networkless
+  // negative run. It must fail specifically because a marked value is visible.
+  if(control) body.syntheticControl=current.messages[0].text;
   const data=JSON.parse(body.messages[1].content);
   const texts=data.messages.filter(m=>m.role==='user').map(m=>m.text);
   assert.equal(texts.length,current.messages.length);
@@ -172,7 +180,7 @@ try {
   const actual=readFileSync(resolve(here,'services/pii/detector.py'),'utf8').replaceAll('\r\n','\n');
   assert.equal(meta.detectorSha256,sha256(actual),'rebuild the runtime image after editing Python');
   const template=['Заявление','Порядок','Подписи'].map((title,i)=>({id:'audit'+i,title,content:'Заполнить'}));
-  for (const row of corpus) {
+  for (const row of control ? corpus.slice(0,1) : corpus) {
     current=row;
     calls=[];
     const doc=makeContract(row.kind,'ai');
@@ -185,23 +193,35 @@ try {
     results.push({id:row.id,split:row.split,input:row.input,turns:row.turns,categories,interview:reply,generate:draft,calls});
     if(results.length%50===0) console.log(results.length,'of',corpus.length);
   }
-  const categories=[...new Set(results.flatMap(r=>r.categories))].sort();
-  const summary={image,imageId,detector:meta,corpusSha256:sha256(input),totalDetector,totalProvider,
-    all:counts(results),sensitive:counts(results.filter(r=>r.categories.length)),
-    negative:counts(results.filter(r=>!r.categories.length)),
-    falsePositiveCases:results.filter(r=>!r.categories.length && r.calls.some(c=>c.replacements>0)).length,
-    multi:counts(results.filter(r=>r.turns==='multi')),
-    control:counts(results.filter(r=>r.split==='control' && r.categories.length)),
-    byCategory:Object.fromEntries(categories.map(c=>[c,counts(results.filter(r=>r.categories.includes(c)),c)]))};
-  writeFileSync(resolve(reports,'corpus-summary.json'),JSON.stringify(summary,null,2)+'\n');
-  writeFileSync(resolve(reports,'corpus-requests.jsonl'),results.map(row=>JSON.stringify(row)).join('\n')+'\n');
-  console.table(Object.fromEntries(Object.entries({all:summary.all,negative:summary.negative,multi:summary.multi,
-    sensitive:summary.sensitive,control:summary.control,...summary.byCategory})
-    .map(([k,values])=>[k,Object.fromEntries(Object.entries(values).filter(([,value])=>typeof value==='number'))])));
-  console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases});
-  if(summary.all.leakedCases || summary.all.restoreMismatch || summary.negative.blocked ||
-    summary.falsePositiveCases > 17 || totalProvider!==3*limit || totalDetector!==3*limit)
-    process.exitCode=1;
+  if(control) {
+    if(totalProvider===3 && counts(results).wholeCases===1) {
+      console.error('SYNTHETIC_LEAK_REJECTED');
+      process.exitCode=42;
+    } else {
+      throw new Error('Privacy control was not detected');
+    }
+  } else {
+    const categories=[...new Set(results.flatMap(r=>r.categories))].sort();
+    const summary={image,imageId,detector:meta,corpusSha256:sha256(input),totalDetector,totalProvider,
+      all:counts(results),sensitive:counts(results.filter(r=>r.categories.length)),
+      negative:counts(results.filter(r=>!r.categories.length)),
+      falsePositiveCases:results.filter(r=>!r.categories.length && r.calls.some(c=>c.replacements>0)).length,
+      multi:counts(results.filter(r=>r.turns==='multi')),
+      control:counts(results.filter(r=>r.split==='control' && r.categories.length)),
+      byCategory:Object.fromEntries(categories.map(c=>[c,counts(results.filter(r=>r.categories.includes(c)),c)]))};
+    writeFileSync(resolve(reports,'corpus-summary.json'),JSON.stringify(summary,null,2)+'\n');
+    writeFileSync(resolve(reports,'corpus-requests.jsonl'),results.map(row=>JSON.stringify(row)).join('\n')+'\n');
+    console.table(Object.fromEntries(Object.entries({all:summary.all,negative:summary.negative,multi:summary.multi,
+      sensitive:summary.sensitive,control:summary.control,...summary.byCategory})
+      .map(([k,values])=>[k,Object.fromEntries(Object.entries(values).filter(([,value])=>typeof value==='number'))])));
+    console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases});
+    if(summary.all.leakedCases || summary.all.restoreMismatch || summary.negative.blocked ||
+      summary.falsePositiveCases > 17 || totalProvider!==3*limit || totalDetector!==3*limit)
+      process.exitCode=1;
+    else console.log('PRIVACY_SUMMARY '+JSON.stringify({cases:limit,requests:totalProvider,
+      leaks:summary.all.leakedCases,restorationErrors:summary.all.restoreMismatch,
+      falsePositiveCases:summary.falsePositiveCases,fixtureHash:summary.corpusSha256,detectorHash:meta.detectorSha256}));
+  }
 } finally {
   worker.stdin.end();
   globalThis.fetch=originalFetch;
