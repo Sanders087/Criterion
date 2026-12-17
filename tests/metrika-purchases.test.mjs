@@ -126,3 +126,15 @@ test('a rejected token can be corrected during the reporting window', async t =>
   time+=16_000;
   assert.deepEqual(await flush(token),{...empty,sent:1});
 });
+
+test('A confirmation after the original attribution deadline cannot revive a purchase', async t=>{
+  const db=fixture(t), time=Date.now(), week=7*24*3600000;
+  seed(db,time-week,{confirmed:time});
+  seed(db,time-week-1,{confirmed:time});
+  seed(db,time-week+1,{confirmed:time});
+  let calls=0;
+  const outcome=await flushMetrikaPurchases({db,token,now:()=>time,fetchImpl:async()=>{calls++;return new Response(null,{status:200})}});
+  assert.equal(calls,1);
+  assert.deepEqual(outcome,{sent:1,dropped:2,retried:0});
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_orders').first().n,3);
+});

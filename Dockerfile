@@ -27,7 +27,7 @@ COPY --chown=criterion:criterion drizzle/ ./drizzle/
 COPY --chown=criterion:criterion db/sqlite.mjs ./db/sqlite.mjs
 COPY --chown=criterion:criterion lib/diagnostics.mjs lib/storage-monitor.mjs lib/payment-reconciliation.mjs lib/metrika-purchases.mjs lib/metrika-payments.mjs lib/diagnostic-*.mjs lib/request-context.mjs ./lib/
 COPY --chown=criterion:criterion lib/criterion/packages.ts ./lib/criterion/packages.ts
-COPY --chown=criterion:criterion scripts/start-site.mjs scripts/run-with-pii.mjs scripts/check-pii-endpoint.py scripts/backup-db.py scripts/backup-schedule.mjs scripts/backup-before-migration.mjs scripts/storage-diagnostics.mjs scripts/payment-reconciliation-review.mjs ./scripts/
+COPY --chown=criterion:criterion scripts/start-site.mjs scripts/run-with-pii.mjs scripts/check-pii-endpoint.py scripts/backup-db.py scripts/backup-schedule.mjs scripts/backup-before-migration.mjs scripts/storage-diagnostics.mjs scripts/payment-reconciliation-review.mjs scripts/retention-report.mjs ./scripts/
 COPY --chown=criterion:criterion services/pii/__init__.py services/pii/app.py services/pii/detector.py ./services/pii/
 COPY --chown=criterion:criterion services/tbank-gateway/certs/ ./services/tbank-gateway/certs/
 COPY deploy/amvera/entrypoint.py /entrypoint.py

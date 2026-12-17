@@ -116,4 +116,4 @@ export const adminTemplateVersions = sqliteTable('admin_template_versions', {
   template:text('template').notNull(), actor:text('actor').notNull(), createdAt:integer('created_at').notNull(),
 }, t => [uniqueIndex('admin_template_kind_version').on(t.kind,t.version)]);
 
-export const metrikaPayments=sqliteTable('metrika_payments',{orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),clientId:text('client_id').notNull(),state:text('state').notNull().default('pending'),updatedAt:integer('updated_at').notNull()},t=>[check('metrika_payment_state',sql`${t.state} IN ('pending','sending','sent','uncertain','rejected','expired')`)]);
+export const metrikaPayments=sqliteTable('metrika_payments',{orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),clientId:text('client_id'),state:text('state').notNull().default('pending'),updatedAt:integer('updated_at').notNull()},t=>[index('metrika_payments_active').on(t.orderId).where(sql`client_id IS NOT NULL`),check('metrika_payment_state',sql`${t.state} IN ('pending','sending','sent','uncertain','rejected','expired')`)]);

@@ -65,6 +65,12 @@ try {
   console.log(pythonSuite.stderr.trim());
   const backup = docker(['exec', name, 'python', 'scripts/backup-db.py']).stdout.trim();
   assert.match(backup, /^\/data\/backups\/criterion-[0-9TZ]+\.sqlite$/);
+  const report=JSON.parse(docker(['exec',name,'node','scripts/retention-report.mjs',
+    '--snapshot',backup,'--backups','/data/backups']).stdout);
+  assert.ok(report.accounts.rows>0 && report.documents.rows>0);
+  assert.equal(report.documents.retention,'not_set');
+  assert.equal(report.backups.status,'metadata_only');
+  assert.ok(!JSON.stringify(report).includes('docker@example.test'));
   docker(['exec',name,'python','scripts/backup-db.py','--restore',backup,'--to','/tmp/criterion-recovered.sqlite']);
   console.log(docker(['exec',name,'node','/app/tests/container-monitoring.mjs']).stdout.trim());
   docker(['stop','--time','15',name]);

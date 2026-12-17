@@ -177,6 +177,43 @@ test('0014 gives old payments independent traces without changing their order ID
   } finally { writer.close(); }
 });
 
+test('0015 preserves order evidence and reapplies expiry after snapshot restore', t=>{
+  const f=fixture(t,14);
+  const existing=seed(f.path,f.migrationsDir);
+  const cid='1710232430899999999', now=Date.now();
+  try {
+    existing.prepare("UPDATE payment_orders SET created_at=? WHERE id='order-pending'").bind(now).run();
+    const add=existing.prepare('INSERT INTO metrika_payments(order_id,client_id,state,updated_at) VALUES(?,?,?,?)');
+    add.bind('order-paid',cid,'uncertain',now).run();
+    add.bind('order-pending',cid,'pending',now).run();
+    existing.prepare("INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES('order-paid',?,'old-transaction',1)").bind(cid).run();
+    const before=readState(f.path,true);
+    const check = (target) => {
+      const result=boot(target,resolve('drizzle'));
+      assert.equal(result.status,0,result.stderr);
+      const db=new DatabaseSync(target.path,{readOnly:true});
+      try {
+        assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+        assert.equal(db.prepare('SELECT count(*) AS n FROM metrika_purchases').get().n,0);
+        const done=db.prepare("SELECT state,client_id FROM metrika_payments WHERE order_id='order-paid'").get();
+        assert.equal(done.client_id,null); assert.equal(done.state,'uncertain');
+        const pending=db.prepare("SELECT state,client_id FROM metrika_payments WHERE order_id='order-pending'").get();
+        assert.equal(pending.client_id,cid); assert.equal(pending.state,'pending');
+      } finally { db.close(); }
+      assert.deepEqual(readState(target.path,true),before);
+    };
+    check(f);
+    const snapshot=verifiedSnapshot(f);
+    const original=new DatabaseSync(snapshot,{readOnly:true});
+    try {assert.equal(original.prepare('SELECT count(client_id) AS n FROM metrika_payments').get().n,2)}
+    finally {original.close()}
+    const rerun=fixture(t,14);
+    copyFileSync(snapshot,rerun.path);
+    check(rerun);
+    check(rerun);
+  }finally{existing.close()}
+});
+
 test('backup failure stops startup before a pending migration; incompatible histories never create copies', async t => {
   const f = fixture(t, 5);
   seed(f.path, f.migrationsDir).close();

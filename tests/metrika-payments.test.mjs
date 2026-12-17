@@ -36,3 +36,65 @@ test('missing token, staging, ambiguous response and test orders cannot duplicat
  assert.equal(calls,1);assert.equal(db.prepare("SELECT state FROM metrika_payments").first().state,'uncertain');
  }finally{db.close()}
 });
+
+test('Attribution expires at the existing deadlines without a token and never removes orders or evidence',async()=>{
+ const {db,order}=fixture();
+ const now=Date.now(), hour=3600000, week=7*24*hour;
+ try{
+  const time=(id,created,confirmed)=>{
+   order(id,{confirmed:confirmed!==null});
+   db.prepare('UPDATE payment_orders SET created_at=? WHERE id=?').bind(created,id).run();
+   if(confirmed!==null)db.prepare('UPDATE payment_events SET created_at=? WHERE order_id=?').bind(confirmed,id).run();
+  };
+  time('open',now-week+1,null);
+  time('old',now-week,null);
+  time('expired',now-24*hour,now-12*hour);
+  time('ontime',now-24*hour,now-12*hour+1);
+  time('late',now-week-hour,now-hour);
+  for(const [id,status] of [['canceled','CANCELED'],['refund','REFUNDED'],['failed','INIT_FAILED']]){
+   time(id,now-hour,null);
+   db.prepare('UPDATE payment_orders SET status=? WHERE id=?').bind(status,id).run();
+  }
+  for(const state of ['sent','uncertain','rejected','sending','expired']){
+   time('was-'+state,now-hour,now-1000);
+   db.prepare('UPDATE metrika_payments SET state=? WHERE order_id=?').bind(state,'was-'+state).run();
+  }
+  let calls=0;
+  const opts={token:'',publicUrl,now,send:async()=>{calls++;return new Response('<!-- OK -->')}};
+  await deliverMetrikaPayments(db,opts);
+  const rows=()=>db.prepare('SELECT * FROM metrika_payments ORDER BY order_id').all().results;
+  const seen=rows();
+  assert.deepEqual(seen.filter(r=>r.client_id!==null).map(r=>r.order_id),['ontime','open']);
+  for(const row of seen){
+   if(row.order_id.startsWith('was-'))assert.equal(row.state,row.order_id.slice(4));
+   else assert.equal(row.state,row.client_id===null?'expired':'pending');
+  }
+  await deliverMetrikaPayments(db,{...opts,publicUrl:'https://stage.test',token:'fixture-token'});
+  assert.equal(calls,0);
+  assert.deepEqual(rows(),seen);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_orders').first().n,13);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_events').first().n,8);
+  await deliverMetrikaPayments(db,{...opts,now:now+1});
+  assert.ok(rows().every(r=>r.client_id===null));
+ }finally{db.close()}
+});
+
+test('Claim clears the client ID even if the worker loses the response or receives an error',async()=>{
+ const {db,order}=fixture();
+ try{
+  for(const status of [200,400,503]){
+   order('order-'+status);
+   let claimed;
+   await deliverMetrikaPayments(db,{token:'fixture',publicUrl,send:async()=>{
+     claimed=db.prepare("SELECT state,client_id FROM metrika_payments WHERE order_id=?").bind('order-'+status).first();
+     return new Response('<!-- OK -->',{status});
+   }});
+   assert.equal(claimed.state,'sending');assert.equal(claimed.client_id,null);
+   const finished=db.prepare('SELECT state,client_id FROM metrika_payments WHERE order_id=?').bind('order-'+status).first();
+   assert.equal(finished.state,status===200?'sent':status===400?'rejected':'uncertain');
+   assert.equal(finished.client_id,null);
+  }
+  rememberMetrikaPayment(db,'order-200','1710232430899999999');
+  assert.equal(db.prepare("SELECT client_id FROM metrika_payments WHERE order_id='order-200'").first().client_id,null);
+ }finally{db.close()}
+});

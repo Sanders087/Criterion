@@ -7,13 +7,13 @@ import { startStorageMonitor } from '../lib/storage-monitor.mjs';
 import { getDatabase } from '../db/sqlite.mjs';
 import { diagnostic, safeErrorCode, storageSnapshot, integrationConfiguration } from '../lib/diagnostics.mjs';
 import { flushMetrikaPurchases } from '../lib/metrika-purchases.mjs';
-import {startMetrikaPayments} from '../lib/metrika-payments.mjs';
+import {startMetrikaPayments,forgetExpiredGoalIds} from '../lib/metrika-payments.mjs';
 
 // Schedule the next batch after this one settles, including after a transport failure.
-function startPurchaseReporting() {
+function startPurchaseReporting(productionAnalytics) {
   async function run() {
     try {
-      const result = await flushMetrikaPurchases({ db: getDatabase(), token: process.env.METRIKA_MEASUREMENT_TOKEN });
+      const result = await flushMetrikaPurchases({ db: getDatabase(), token: productionAnalytics ? process.env.METRIKA_MEASUREMENT_TOKEN : undefined });
       if (result.sent || result.retried || result.dropped) {
         diagnostic('metrika.purchases_batch', result, result.retried || result.dropped ? 'warn' : 'info');
       }
@@ -49,6 +49,10 @@ try {
     const journalMode = database.prepare('PRAGMA journal_mode').first().journal_mode;
     diagnostic('database.ready', { databasePath: actual.file, existedBeforeOpen: beforeOpen?.database.exists ?? null, queryOk, migrationsOk: true, journalMode });
     storageSnapshot(actual.file, 'after_open');
+    // A restart or a restore must not revive expired analytics identifiers.
+    // These passes are local even if a production token is present.
+    forgetExpiredGoalIds(database);
+    await flushMetrikaPurchases({db:database,token:undefined});
     startStorageMonitor(actual.file);
     startBackupSchedule(actual.file);
   } finally {
@@ -59,7 +63,8 @@ try {
   phase = 'site_start';
   diagnostic('site.starting');
   await import(pathToFileURL(resolve(process.argv[2] || '.next/standalone/server.js')).href);
-  if (url.origin === 'https://criterion.andreyvitko.com') { startPurchaseReporting(); startMetrikaPayments(getDatabase); }
+  startPurchaseReporting(url.origin === 'https://criterion.andreyvitko.com');
+  startMetrikaPayments(getDatabase);
 } catch (error) {
   const databaseCode = ['database_open_and_migrations', 'backup_before_migrations'].includes(phase)
     ? databaseFailure(error)?.errorCode : undefined;

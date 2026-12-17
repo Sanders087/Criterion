@@ -4,7 +4,7 @@ import {env} from '../runtime';
 import {diagnostic} from '../diagnostics.mjs';
 import {SITE_MS} from '../payment-network.mjs';
 import {claimPaymentCheck,releasePaymentCheck} from '../payment-reconciliation.mjs';
-import {canAttributePurchase} from '../metrika-purchases.mjs';
+import {canAttributePurchase,openOrderRetention} from '../metrika-purchases.mjs';
 import {and,eq} from 'drizzle-orm';
 import {getDb} from '../../db';
 import {documents} from '../../db/schema';
@@ -117,10 +117,19 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         const added = db.prepare('INSERT OR IGNORE INTO payment_events (id,order_id,status,amount,created_at) VALUES (?,?,?,?,?)')
           .bind(eventId,current.id,status,amount,Date.now()).run().meta.changes;
         if (changed && status === 'CONFIRMED') {
+          const confirmedAt = Date.now();
+          db.prepare('DELETE FROM metrika_purchases WHERE order_id=? AND confirmed_at IS NULL AND created_at<=?')
+            .bind(current.id,confirmedAt-openOrderRetention).run();
           db.prepare('UPDATE metrika_purchases SET confirmed_at=? WHERE order_id=? AND confirmed_at IS NULL')
-            .bind(Date.now(),current.id).run();
+            .bind(confirmedAt,current.id).run();
+          if (current.created_at<=confirmedAt-openOrderRetention) {
+            db.prepare("UPDATE metrika_payments SET client_id=NULL,state='expired',updated_at=? WHERE order_id=? AND state='pending'")
+              .bind(confirmedAt,current.id).run();
+          }
         } else if (refund || FAILED_BANK_STATUSES.includes(status)) {
           db.prepare('DELETE FROM metrika_purchases WHERE order_id=?').bind(current.id).run();
+          db.prepare("UPDATE metrika_payments SET client_id=NULL,state='expired',updated_at=? WHERE order_id=? AND state='pending'")
+            .bind(Date.now(),current.id).run();
         }
         let granted = false;
         if (status === 'CONFIRMED' || status === 'PARTIAL_REFUNDED') {

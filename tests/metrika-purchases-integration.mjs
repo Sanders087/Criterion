@@ -120,6 +120,7 @@ try {
   const goals=hits.filter(hit=>hit.ea==='payment_success');
   assert.equal(goals.length,3);assert.ok(goals.every(hit=>!hit.pa&&!hit.tr&&hit.cid==='1710232430899999999'));
   assert.equal(db.prepare("SELECT count(*) AS n FROM metrika_payments WHERE state='sent'").first().n,3);
+  assert.equal(db.prepare('SELECT count(client_id) AS n FROM metrika_payments').first().n,0);
   const packages=new Map(hits.filter(hit=>hit.pa==='purchase').map(hit=>[hit.pr1id,hit]));
   assert.equal(packages.get('video')?.ti,signedTransaction);
   assert.equal(packages.get('consultation')?.ti,statusTransaction);
