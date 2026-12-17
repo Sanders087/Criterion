@@ -94,6 +94,43 @@ class DetectionTests(unittest.TestCase):
                 boundary = utf16_offset(text, len(address))
                 self.assertTrue(all(span["end"] <= boundary for span in spans), found)
 
+    def test_full_source_ranges_after_normalization(self):
+        examples = [
+            ("Паспорт РФ серии 00-42 номер 987456", "00-42 номер 987456"),
+            ("Паспорт: ００４２ № ９８７４５６", "００４２ № ９８７４５６"),
+            ("Паспорт гражданина: 00\u202f42\u200b–987456", "00\u202f42\u200b–987456"),
+            ("Загранпаспорт 00 0987456", "00 0987456"),
+            ("Код подразделения 000‒554", "000‒554"),
+            ("Кем выдан: ОУФМС Модельного края, к/п 001-432", "ОУФМС Модельного края"),
+            ("Документ получен 20 июня 2019", "20 июня 2019"),
+            ("Паспорт выдан 2014-02-01", "2014-02-01"),
+            ("Дата рождения в анкете: 01 IX 1985", "01 IX 1985"),
+            ("Почта: user%2Btest%40example%2Etest", "user%2Btest%40example%2Etest"),
+            ("Контакт: name[at]example[dot]test", "name[at]example[dot]test"),
+            ("Телефон +7\u00a0(000) 111‑22‑33", "+7\u00a0(000) 111‑22‑33"),
+            ("Карта 0000 0000 0000 0012", "0000 0000 0000 0012"),
+            ("ИНН ИП 00 00 00 00 12 34", "00 00 00 00 12 34"),
+            ("VIN ZZZTEST000X123456", "ZZZTEST000X123456"),
+            ("Кадастровый номер 00:01:223344:98", "00:01:223344:98"),
+        ]
+        for field, private in examples:
+            with self.subTest(field=field):
+                text = "😀 " + field + ". Цена 45 000 рублей. Срок до 01.03.2027."
+                result = self.detector.detect([text])
+                parts = extracts(text, result["spans"])
+                self.assertTrue(any(private in part for part in parts), parts)
+                self.assertFalse(any("45 000" in part or "01.03.2027" in part for part in parts))
+
+    def test_no_partial_output_on_timeout(self):
+        with patch("services.pii.detector.DETECTION_SECONDS", -1):
+            with self.assertRaises(TimeoutError):
+                self.detector.detect(["Паспорт 00 00 777777"])
+
+    def test_dates_and_amounts_keep_semantics(self):
+        for text in ["Срок с 01.12.2026 по 28.02.2027.", "Цена 5000000000 рублей.",
+                     "Срок исполнения 5 дней, аванс 25%.", "Статья 779 ГК РФ."]:
+            self.assertEqual(self.detector.detect([text])["spans"], [], text)
+
     def test_input_validation(self):
         for value in [None, "text", [], [123], ["x" * 500_001], ["\ud800"]]:
             with self.assertRaises((ValueError, UnicodeError)):

@@ -1,13 +1,19 @@
 """Local-only Russian detection. No LLM, outbound requests or request logging."""
 from __future__ import annotations
 
+from array import array
+from time import monotonic
+import unicodedata
+
+import regex
 from natasha import Doc, NewsEmbedding, NewsNERTagger, Segmenter
-from presidio_analyzer import EntityRecognizer, Pattern, PatternRecognizer, RecognizerResult
+from presidio_analyzer import EntityRecognizer, RecognizerResult
 
 PROFILE = "ru-contract-v1"
 MAX_TEXTS = 4000
 MAX_CHARS = 500_000
 MAX_SPANS = 20_000
+DETECTION_SECONDS = 7  # The HTTP client stops waiting after eight seconds.
 
 
 class NatashaRussianRecognizer(EntityRecognizer):
@@ -38,39 +44,174 @@ class NatashaRussianRecognizer(EntityRecognizer):
 
 # Conservative candidates, not validators. A typo/checksum failure must not
 # authorize sending a possibly sensitive identifier to the model.
-SPACE = r"[ \t\u00a0\u202f]"
-DATE = r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}[ \t]+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)[ \t]+\d{4}(?:[ \t]+года)?)(?!\d)"
-PHONE_SEP = r"[ \t\u00a0\u202f()\-–—]"
+FIELD_SEP = r"[\s:=#№|*-]{0,12}"
+PARTY = (
+    r"(?:заказчика|исполнителя|представителя|гражданина|гражданки|покупателя|продавца|"
+    r"нанимателя|наймодателя|арендатора|арендодателя|подрядчика|клиента|реб[её]нка|владельца)"
+)
+DATE = (
+    r"(?:\d{1,2}\s+[IVX]{1,4}\s+\d{4}|"
+    r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+    r"\d{1,2}\s{1,4}(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|"
+    r"ноября|декабря)\s{1,4}\d{4}(?:[ \t]+года)?))(?!\d)"
+)
+SERIES = r"\d{2}[\s-]{0,3}\d{2}"
+NUMBER_LABEL = r"(?:номер|№|N(?:o|°|[.])?|#)"
+PASSPORT_NUMBER = r"(?:\d{3}[ \t-]?\d{3}|\d{2}(?:[ \t-]\d{2}){2})"
+PASSPORT_GAP = rf"(?:[\s/-]{{1,6}}|[\s,;/:-]{{0,6}}{NUMBER_LABEL}{FIELD_SEP})"
+PASSPORT_LABEL = rf"паспорт(?:а|ом)?(?:\s+(?:РФ|России|гражданина РФ))?(?:\s+{PARTY})?"
+ISSUER_CODE_LABEL = r"(?:код\s+(?:подр(?:азделения|[.]?)|паспорта(?: в форме)?)|к[ \t]*/[ \t]*п)"
+AGENCY = r"(?:(?:ГУ|У)\s+)?(?:[ОГУ]?МВД|[РОУГ]?У?ВД|[ОУ]?У?ФМС|МИД|УВМ)\b"
+ISSUER_LABEL = (
+    rf"(?:кем\s+выдан|орган(?:\s+выдачи|,?\s+выдавший\s+(?:паспорт|документ))|"
+    rf"выдан(?:а|о)?(?={FIELD_SEP}(?:{AGENCY}|отдел|управлен|подразделен|консульств)))"
+)
+# Authority names can contain abbreviations and a date. Stop at a new field,
+# sentence or contractual condition even when the form omitted punctuation.
+ISSUER_STOP = (
+    rf"\b(?:{ISSUER_CODE_LABEL}|срок|стоимость|цена|аванс|оплата|телефон|адрес|дата|"
+    r"договор|паспорт|ИНН|СНИЛС|до|с(?=\s+\d)|по(?=\s+\d))\b"
+)
+ISSUER_TEXT = rf"(?:{DATE}|\b(?:г|гор|обл|пос|р-н|отд|им)[.]|(?!{ISSUER_STOP})[^.\n;!?]){{1,160}}+"
+PHONE_SEP = r"(?:[\s()\-]{0,6}|[.](?=\d))"
+LOCAL_PHONE = rf"\d{{3}}{PHONE_SEP}\d{{3}}{PHONE_SEP}\d{{2}}{PHONE_SEP}\d{{2}}"
+EMAIL_AT = r"(?:@|\[at\]|\(at\)|\(собака\)|\[собака\]|\bсобака\b)"
+EMAIL_DOT = r"(?:[.]|\[dot\]|\(dot\)|\(точка\)|\bточка\b)"
 PATTERNS = {
     "EMAIL": r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[^\W\d_]{2,63}(?![\w-])",
-    "OBFUSCATED_EMAIL": r"(?<!\w)[\w.+-]+[ \t]*\[at\][ \t]*[\w.-]+[ \t]*\[dot\][ \t]*[a-z]{2,63}(?!\w)",
-    "PHONE": rf"(?<!\w)(?:\+7|8){PHONE_SEP}*\d{{3}}{PHONE_SEP}*\d{{3}}{PHONE_SEP}*\d{{2}}{PHONE_SEP}*\d{{2}}(?!\d)",
-    "INTERNATIONAL_PHONE": rf"(?<!\w)\+\d(?:{PHONE_SEP}*\d){{7,14}}(?!\d)",
+    "OBFUSCATED_EMAIL": (
+        rf"(?<![\w.+-])[\w.+-]{{1,128}}\s{{0,6}}{EMAIL_AT}\s{{0,6}}"
+        rf"[\w.-]{{1,253}}(?:\r?\n[\w.-]{{1,63}})?\s{{0,6}}{EMAIL_DOT}\s{{0,6}}[^\W\d_]{{2,63}}(?![\w-])"
+    ),
+    "HANDLE": r"(?<![\w.+-])@[\w-]{2,64}(?![\w-])",
+    "PHONE": rf"(?<!\w)(?:\+?7|8){PHONE_SEP}{LOCAL_PHONE}(?!\d)",
+    "LABELED_PHONE": (
+        rf"\b(?:тел(?:ефон|[.]?)|моб(?:ильный|[.]?)|контакт)(?:\s+{PARTY})?"
+        rf"{FIELD_SEP}\(?{LOCAL_PHONE}(?!\d)"
+    ),
+    "INTERNATIONAL_PHONE": rf"(?<!\w)\+\d(?:{PHONE_SEP}\d){{7,14}}(?!\d)",
     "PHONE_EXTENSION": r"\b(?:доб[.]|добавочный)[ \t:]*\d{1,6}(?!\d)",
-    "PASSPORT": rf"(?<!\d)(?:\d{{2}}{SPACE}?\d{{2}}{SPACE}+\d{{6}}|(?:серия|сер[.])[ \t:№]*\d{{2}}{SPACE}?\d{{2}}[ \t\r\n,;]*(?:номер|№)[ \t:№]*\d{{6}})(?!\d)",
-    "PASSPORT_FIELD": r"\b(?:серия[ \t]+паспорта[ \t:№]*\d{4}|номер[ \t]+паспорта[ \t:№]*\d{6})(?!\d)",
-    "SNILS": r"(?<!\d)\d{3}[- ]?\d{3}[- ]?\d{3}[- ]?\d{2}(?!\d)",
-    "TAX_ID": r"(?<!\d)(?:\d{12}|\d{10}|\d{15})(?!\d)",
-    "LABELED_TAX_ID": rf"\bИНН[ \t:№]*(?:\d{SPACE}*){{9,11}}\d(?!\d)",
-    "BANK_ACCOUNT": r"(?<!\d)\d{5}(?:[ ]?\d){15}(?!\d)",
-    "CARD": rf"\b(?:карта|номер[ \t]+карты)[ \t:№]*(?:\d{SPACE}*){{15,18}}\d(?!\d)",
+    "PASSPORT": rf"(?<!\d){SERIES}{PASSPORT_GAP}{PASSPORT_NUMBER}(?!\d)",
+    "PASSPORT_FIELD": (
+        rf"\b(?:сер(?:и[яию]|[.])(?:\s+{PASSPORT_LABEL})?{FIELD_SEP}{SERIES}|"
+        rf"(?:{NUMBER_LABEL}\s+)?{PASSPORT_LABEL}{FIELD_SEP}(?:{SERIES}\d{{6}}|{PASSPORT_NUMBER}|{SERIES}))(?!\d)"
+    ),
+    "PASSPORT_NUMBER": rf"\b(?:номер(?:\s+паспорта)?|№){FIELD_SEP}{PASSPORT_NUMBER}(?!\d)",
+    "FOREIGN_PASSPORT": (
+        rf"\bзагран(?:ичный\s+)?паспорт(?:а)?(?:\s+{PARTY})?{FIELD_SEP}"
+        rf"(?:серия{FIELD_SEP})?\d{{2}}(?:{PASSPORT_GAP})?(?:\d[ \t-]?){{6}}\d(?!\d)"
+    ),
+    "SNILS": r"(?<!\d)\d{3}[-. ]?\d{3}[-. ]?\d{3}[-. ]?\d{2}(?!\d)",
+    # A stated price with currency is distinct from an identifier. Labelled
+    # identifiers have their own rule, regardless of length or check digit.
+    "TAX_ID": r"(?<!\d)(?!(?<=\b(?:цена|стоимость|сумма)\s{1,4})\d+\s*(?:руб|₽))\d{10}(?:\d{2,3}|\d{5})?(?!\d)",
+    "LABELED_TAX_ID": rf"\bИНН(?:\s+(?:ИП|{PARTY}))?{FIELD_SEP}(?:\d[ \t-]{{0,3}}){{9,11}}\d(?!\d)",
+    "BANK_ACCOUNT": r"(?<!\d)(?:\d[ \t.-]?){19}\d(?!\d)",
+    "BANK_CODE": rf"\bБИК(?:\s+банка)?{FIELD_SEP}\d{{9}}(?!\d)",
+    "CARD": r"(?<!\d)\d{4}(?:[ \t-]?\d{4}){3}(?:[ \t-]?\d{1,3})?(?!\d)",
+    "LABELED_CARD": rf"\b(?:карт[ауы]|карточный\s+номер){FIELD_SEP}(?:\d[ \t-]?){{12,18}}\d(?!\d)",
     "URL": r"https?://[^\s<>\"']+",
     "IP_ADDRESS": r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)",
     # Issuance labels are intentionally conservative: other document issuance
     # dates may also be masked. Contract service deadlines are not date entities.
-    "DOCUMENT_ISSUE_DATE": rf"\b(?:выдан|дата[ \t]+выдачи(?:[ \t]+паспорта)?(?:[ \t]+(?:заказчика|исполнителя|представителя))?)[ \t]*[:=]?[ \t]*{DATE}",
-    "PASSPORT_ISSUER": rf"\bпаспорт[ \t]+выдан[ \t]+[^\n;!?]{{2,120}}?[ \t]+{DATE}",
-    "ISSUER_CODE": r"\bкод[ \t]+подразделения[ \t:]*\d{3}[ -]?\d{3}(?!\d)",
-    "BIRTH_DATE": rf"(?:дата[ ]+рождения(?:[ ]+(?:заказчика|исполнителя|представителя|гражданина|гражданки))?|родил[а-яё]*|д[.]?[ ]*р[.])[ ]*[:=]?[ ]*{DATE}",
-    "BIRTH_YEAR": r"(?<!\d)\d{4}[ \t]+(?:года[ \t]+рождения|г[.][ \t]*р[.])",
+    "DOCUMENT_ISSUE_DATE": (
+        rf"\b(?:выдан(?:а|о|ный)?|(?:паспорт|документ)\s+получен|"
+        rf"дата\s+выдачи(?:\s+(?:паспорта|документа))?(?:\s+{PARTY})?){FIELD_SEP}(?:от\s+)?{DATE}"
+    ),
+    "PASSPORT_ISSUER": rf"\b(?:{ISSUER_LABEL}{FIELD_SEP}|{AGENCY}){ISSUER_TEXT}",
+    "ISSUER_CODE": rf"\b{ISSUER_CODE_LABEL}{FIELD_SEP}\d{{3}}[ \t-]{{0,3}}\d{{3}}(?!\d)",
+    "BIRTH_DATE": (
+        rf"\b(?:дата\s+рождения(?:\s+{PARTY})?|родил(?:ся|ась|ось)|д[./]?[ \t]*р[.]?)"
+        rf"(?:\s+в\s+(?:анкете|бланке|форме))?{FIELD_SEP}{DATE}"
+    ),
+    "BIRTH_YEAR": rf"(?<!\d)(?:{DATE}|\d{{4}})[ \t]*(?:года\s+рождения|г[.][ \t]*р[.])",
     # Explicit labels allow lowercase names without broadly treating prose as names.
     "LABELED_PERSON": r"\b(?:ФИО(?:[ \t]+(?:заказчика|исполнителя|представителя))?|Customer)[ \t:—-]+[a-zа-яё]+(?:[-'][a-zа-яё]+)?(?:[ \t]+[a-zа-яё]+(?:[-'][a-zа-яё]+)?){1,2}(?!\w)",
-    "INITIALS_PERSON": r"(?-i:[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?[ \t]+[А-ЯЁ][.][ \t]*[А-ЯЁ][.]|[А-ЯЁ][.][ \t]*[А-ЯЁ][.][ \t]+[А-ЯЁ][а-яё]+)",
+    "INITIALS_PERSON": r"(?-i:[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?[ \t]+[А-ЯЁ][.](?:[ \t]*[А-ЯЁ][.])?|[А-ЯЁ][.][ \t]*[А-ЯЁ][.][ \t]*[А-ЯЁ][а-яё]+)",
     "QUOTED_ORGANIZATION": r"\b(?:ООО|АО|ПАО|ЗАО)[ \t]+[«\"][^»\"\n]{1,120}[»\"]",
+    "FULL_NAME": (
+        r"\b[а-яё-]{2,40}\s{1,4}[а-яё-]{2,40}\s{1,4}[а-яё-]{2,32}"
+        r"(?:ович|евич|овна|евна|ична|инична|оглы|кызы)(?:у|а|ем|ой|е|и)?\b"
+    ),
+    "LATIN_NAME": r"(?-i:\b[A-Z][a-z]+(?:[-'][A-Z][a-z]+)?(?:\s+[A-Z][a-z]+){1,2}\b)",
+    "NAME_PAIR": (
+        r"(?-i:\b(?:[А-ЯЁ][а-яё]{1,38}(?:-[А-ЯЁ][а-яё]+)?[\s]{1,4}){1,2}"
+        r"[А-ЯЁ][а-яё]{1,38}(?:-[А-ЯЁ][а-яё]+)?\b|"
+        r"\b[А-ЯЁ]{3,40}[ \t]+[А-ЯЁ]{3,40}(?:[ \t]+[А-ЯЁ]{3,40})?\b)"
+    ),
+    "SIGNATORY": r"\b(?:передал[аи]?|подписал[аи]?|получил[аи]?|принял[аи]?)\s+[а-яё-]{2,40}\s+[а-яё-]{2,40}(?=[,.;!\n]|$)",
+    "DOCUMENT_REFERENCE": (
+        rf"\b(?:доверенност[ьи]|свидетельство|документ о рождении|личная карточка|уч[её]тной записью)"
+        rf"{FIELD_SEP}(?:[IVX]+-[а-яё]{{2}}\s*№\s*)?[\w/\-]{{5,64}}|"
+        rf"\bпаспорт\w*[^.!?\n]{{0,60}}\bот\s+{DATE}"
+    ),
+    "PERSON_LABEL": (
+        r"\b(?:моя фамилия|фамилия|отчество|имя|зовут|мать|отец|ребёнка|супруг|инициалы|"
+        r"представитель|наниматель|владелец|получатель|заказчик|исполнитель|покупатель|продавец)"
+        r"(?:\s+по\s+(?:паспорту|бланку|документу))?[\s:—–|-]{1,8}(?-i:(?:[А-ЯЁ][.] *){2}|[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+){0,2})"
+    ),
+    "PERSONAL_DETAIL": (
+        r"\b(?:(?:место рождения|родил(?:ся|ась) в|проживаю в|живу на|прописан[а]?|"
+        r"место проживания|временная регистрация|гражданство|пол(?=\s+(?:мужской|женский)))"
+        r"[^;!?\n]{1,120}|(?:мне|ему|ей|возраст)\s+[\w -]{1,30}\s+(?:лет|год|года))\b"
+    ),
+    "PERSONAL_INCOME": r"\b(?:доход\w*|оклад|зарплат\w*)[^\n.;!?]{0,60}?\d[\d ]{0,22}(?:(?:тыс[.]?|млн|млрд)\s*)?(?:руб(?:лей|ля|ль|[.])?|₽)(?:\s+за\s+(?:квартал|месяц|год))?",
+    "OCCUPATION": r"\b(?:работа(?:ю|ет|л[аи]?)\s+в|единственн(?:ый|ая)\s+\w+\s+\w+\s+(?:на|в))\s+[^.!?;\n]{2,100}",
+    "IDENTIFIER": (
+        r"\b(?:идентификатор(?:\s+(?:отправителя|в системе|пользователя))?|доверенности\s*№)"
+        r"[\s:=]{1,6}[\w%/-]{4,100}|[\"'](?:id|user_id)[\"']\s*:\s*[\"'][\w%/-]{2,100}[\"']"
+    ),
+    "PROPERTY": (
+        r"(?<!\d)\d{2}:\d{2}:\d{5,9}:\d{1,8}(?:-[\d/-]{5,30})?(?!\d)|"
+        r"\b[а-яё]\d{3}[а-яё]{2}\d{2,3}\b|(?-i:\b\d{4}\s+[А-ЯЁ]{2}\s+\d{2,3}\b)|"
+        r"\b\d{2}\s+[а-яё]{2}\s+\d{6}\b|\b(?=[a-z\d]{0,16}[a-z])(?=[a-z\d]{0,16}\d)[a-z\d]{17}\b"
+    ),
+    "ADDRESS_PART": (
+        r"\b(?:деревня|мкр[.]|площадью|шоссе|дом[ау]?|квартира|участок|посёлок|бульвар|"
+        r"набережн\w*|адресу|улице|unit(?=\s+\d))[\s:№-]{1,6}(?=[\w№])"
+        r"(?:(?:\b(?:г|ул|д|к|кв|стр|корп|обл|пос|пер|мкр)[.])|"
+        r"(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email|до|с)\b)[^.\n;!?]){1,140}"
+    ),
+    "ADDRESS_DETAIL": (
+        r"(?:\b(?:деревн[яю]|пос[.]|мкр[.]|кв[.]|снт|прописке|почта\s+\w+\s*[-—](?=\s*\d)|"
+        r"д[.](?=\s*\d)|г[.](?=\s+[а-яё]{3,})|[а-яё-]+\s+(?:район|бульвар|шоссе|набережная)))"
+        r"[\s,:№-]{1,6}(?=[\w№])(?:(?:\b(?:г|ул|д|к|кв|стр|корп|обл|пос|пер|мкр)[.])|"
+        r"(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email|до|с)\b)[^.\n;!?]){1,140}"
+    ),
     # Stop at sentence punctuation and explicit following field/contract labels.
     "ADDRESS": r"(?:адрес(?:[ ]+(?:регистрации|проживания|заказчика|исполнителя))?[ ]*:|прожива[а-яё]*[ ]+по[ ]+адресу|ул[.]|улица|проспект|пр-т|переулок|пер[.])[ \t]*(?:(?:\b(?:г|ул|д|кв|корп|стр|обл|пос|пер|просп|наб)[.])|(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email)\b)[^.\n;!?])+",
 }
 
+
+
+_ESCAPE = regex.compile(r"%([0-9A-Fa-f]{2})|(?<=\p{L})-\r?\n(?=\p{L})|.", regex.DOTALL)
+_MIXED_WORD = regex.compile(r"\b(?=[a-zA-Zа-яА-ЯЁё]*[а-яА-ЯЁё])[a-zA-Zа-яА-ЯЁё]+\b")
+_HOMOGLYPHS = str.maketrans("ABCEHKMOPTXaceopxy", "АВСЕНКМОРТХасеорху")
+
+
+def normalized_view(text, offsets):
+    """Track both ends, including removed separators and expanded characters."""
+    starts, ends, chars = array("I"), array("I"), []
+    for m in _ESCAPE.finditer(text):
+        ch = m[0]
+        if m[1] and 32 <= int(m[1], 16) < 127:
+            ch = chr(int(m[1], 16))
+        elif len(ch) > 1 and not m[1]:
+            continue
+        if len(ch) == 1 and unicodedata.category(ch) == "Cf":
+            continue
+        for value in unicodedata.normalize("NFKC", ch):
+            if value in "‐‑‒–—―−":
+                value = "-"
+            elif value.isdecimal():
+                value = str(unicodedata.decimal(value))
+            chars.append(value)
+            starts.append(offsets[m.start()])
+            ends.append(offsets[m.end()])
+            if len(chars) > MAX_CHARS:
+                raise ValueError("normalized_text_too_large")
+    normalized = _MIXED_WORD.sub(lambda m: m[0].translate(_HOMOGLYPHS), "".join(chars))
+    return normalized, starts, ends
 
 
 def utf16_offset(text: str, offset: int) -> int:
@@ -91,33 +232,51 @@ def validate_texts(value):
 class RussianDetector:
     def __init__(self):
         # Missing models/import errors fail startup; never silently use regex only.
-        self.recognizers = [NatashaRussianRecognizer()] + [
-            PatternRecognizer(
-                supported_entity=entity,
-                supported_language="ru",
-                name=f"Criterion{entity}",
-                patterns=[Pattern(name=entity, regex=pattern, score=0.8)],
-            )
-            for entity, pattern in PATTERNS.items()
-        ]
+        self.ner = NatashaRussianRecognizer()
+        self.rules = {name: regex.compile(pattern, regex.IGNORECASE)
+                      for name, pattern in PATTERNS.items()}
+        self.recognizers = (self.ner, *self.rules.values())
+
+    def candidates(self, text, deadline):
+        # A partial response on timeout could release the rest of the text.
+        for name, pattern in self.rules.items():
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            for match in pattern.finditer(text, timeout=remaining):
+                yield match.start(), match.end(), name
+        if any(c.isalpha() for c in text):
+            for result in self.ner.analyze(text, self.ner.supported_entities):
+                if text[result.start:result.end] in ("ГК", "РФ", "Приёмка", "Приемка"):
+                    continue
+                yield result.start, result.end, result.entity_type
+        if monotonic() > deadline:
+            raise TimeoutError()
 
     def detect(self, texts):
         validate_texts(texts)
+        deadline = monotonic() + DETECTION_SECONDS
         spans = []
         for text_index, text in enumerate(texts):
             if not text.strip():
                 continue
-            for recognizer in self.recognizers:
-                for result in recognizer.analyze(
-                    text=text,
-                    entities=recognizer.supported_entities,
-                    nlp_artifacts=None,
-                ):
+            offsets = array("I", [0])
+            for ch in text:
+                offsets.append(offsets[-1] + (2 if ord(ch) > 0xffff else 1))
+            normal, starts, ends = normalized_view(text, offsets)
+            variants = [(text, offsets, offsets[1:])]
+            if normal and normal != text:
+                variants.append((normal, starts, ends))
+            seen = set()
+            for view, left, right in variants:
+                for first, last, name in self.candidates(view, deadline):
+                    key = (left[first], right[last - 1], name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     spans.append({
                         "textIndex": text_index,
-                        "start": utf16_offset(text, result.start),
-                        "end": utf16_offset(text, result.end),
-                        "entityType": result.entity_type,
+                        "start": key[0], "end": key[1], "entityType": name,
                     })
                     if len(spans) > MAX_SPANS:
                         raise ValueError("too_many_spans")
