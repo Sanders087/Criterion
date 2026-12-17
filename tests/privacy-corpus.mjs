@@ -221,7 +221,7 @@ try {
     assert.ok(samples.has('pii_unapproved_attempts_total 0'),'missing approval for a model request');
     console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases});
     if(summary.all.leakedCases || summary.all.restoreMismatch || summary.negative.blocked ||
-      summary.falsePositiveCases > 17 || totalProvider!==3*limit || totalDetector!==3*limit)
+      summary.falsePositiveCases > 10 || totalProvider!==3*limit || totalDetector!==3*limit)
       process.exitCode=1;
     else console.log('PRIVACY_SUMMARY '+JSON.stringify({cases:limit,requests:totalProvider,
       leaks:summary.all.leakedCases,restorationErrors:summary.all.restoreMismatch,

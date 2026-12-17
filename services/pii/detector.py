@@ -47,10 +47,10 @@ class NatashaRussianRecognizer(EntityRecognizer):
 
 # Conservative candidates, not validators. A typo/checksum failure must not
 # authorize sending a possibly sensitive identifier to the model.
-FIELD_SEP = r"[\s:=#№|*-]{0,12}"
+FIELD_SEP = r"[\s:=#№|*—–-]{0,12}"
 PARTY = (
     r"(?:заказчика|исполнителя|представителя|гражданина|гражданки|покупателя|продавца|"
-    r"нанимателя|наймодателя|арендатора|арендодателя|подрядчика|клиента|реб[её]нка|владельца)"
+    r"нанимателя|наймодателя|арендатора|арендодателя|подрядчика|клиента|реб[её]нка|владельца|доверителя|заказчицы)"
 )
 DATE = (
     r"(?:\d{1,2}\s+[IVX]{1,4}\s+\d{4}|"
@@ -90,46 +90,45 @@ PATTERNS = {
     "PHONE": rf"(?<!\w)(?:\+?7|8){PHONE_SEP}{LOCAL_PHONE}(?!\d)",
     "LABELED_PHONE": (
         rf"\b(?:тел(?:ефон|[.]?)|моб(?:ильный|[.]?)|контакт)(?:\s+{PARTY})?"
-        rf"{FIELD_SEP}\(?{LOCAL_PHONE}(?!\d)"
+        rf"{FIELD_SEP}(?P<value>\(?{LOCAL_PHONE})(?!\d)"
     ),
     "INTERNATIONAL_PHONE": rf"(?<!\w)\+\d(?:{PHONE_SEP}\d){{7,14}}(?!\d)",
     "PHONE_EXTENSION": r"\b(?:доб[.]|добавочный)[ \t:]*\d{1,6}(?!\d)",
     "PASSPORT": rf"(?<!\d){SERIES}{PASSPORT_GAP}{PASSPORT_NUMBER}(?!\d)",
     "PASSPORT_FIELD": (
-        rf"\b(?:сер(?:и[яию]|[.])(?:\s+{PASSPORT_LABEL})?{FIELD_SEP}{SERIES}|"
-        rf"(?:{NUMBER_LABEL}\s+)?{PASSPORT_LABEL}{FIELD_SEP}(?:{SERIES}\d{{6}}|{PASSPORT_NUMBER}|{SERIES}))(?!\d)"
+        rf"\b(?:сер(?:и[яию]|[.])(?:\s+{PASSPORT_LABEL})?{FIELD_SEP}(?P<value>{SERIES})|"
+        rf"(?:{NUMBER_LABEL}\s+)?{PASSPORT_LABEL}{FIELD_SEP}(?P<value>(?:{SERIES}\d{{6}}|{PASSPORT_NUMBER}|{SERIES})))(?!\d)"
     ),
-    "PASSPORT_NUMBER": rf"\b(?:номер(?:\s+паспорта)?|№){FIELD_SEP}{PASSPORT_NUMBER}(?!\d)",
+    "PASSPORT_NUMBER": rf"\b(?:номер(?:\s+паспорта)?|№){FIELD_SEP}(?P<value>{PASSPORT_NUMBER})(?!\d)",
     "FOREIGN_PASSPORT": (
         rf"\bзагран(?:ичный\s+)?паспорт(?:а)?(?:\s+{PARTY})?{FIELD_SEP}"
-        rf"(?:серия{FIELD_SEP})?\d{{2}}(?:{PASSPORT_GAP})?(?:\d[ \t-]?){{6}}\d(?!\d)"
+        rf"(?:серия{FIELD_SEP})?(?P<value>\d{{2}}(?:{PASSPORT_GAP})?(?:\d[ \t-]?){{6}}\d)(?!\d)"
     ),
     "SNILS": r"(?<!\d)\d{3}[-. ]?\d{3}[-. ]?\d{3}[-. ]?\d{2}(?!\d)",
     # A stated price with currency is distinct from an identifier. Labelled
     # identifiers have their own rule, regardless of length or check digit.
     "TAX_ID": r"(?<!\d)(?!(?<=\b(?:цена|стоимость|сумма)\s{1,4})\d+\s*(?:руб|₽))\d{10}(?:\d{2,3}|\d{5})?(?!\d)",
-    "LABELED_TAX_ID": rf"\bИНН(?:\s+(?:ИП|{PARTY}))?{FIELD_SEP}(?:\d[ \t-]{{0,3}}){{9,11}}\d(?!\d)",
+    "LABELED_TAX_ID": rf"\bИНН(?:\s+(?:ИП|{PARTY}))?{FIELD_SEP}(?P<value>(?:\d[ \t-]{{0,3}}){{9,11}}\d)(?!\d)",
     "BANK_ACCOUNT": r"(?<!\d)(?:\d[ \t.-]?){19}\d(?!\d)",
-    "BANK_CODE": rf"\bБИК(?:\s+банка)?{FIELD_SEP}\d{{9}}(?!\d)",
+    "BANK_CODE": rf"\bБИК(?:\s+банка)?{FIELD_SEP}(?P<value>\d{{9}})(?!\d)",
     "CARD": r"(?<!\d)\d{4}(?:[ \t-]?\d{4}){3}(?:[ \t-]?\d{1,3})?(?!\d)",
-    "LABELED_CARD": rf"\b(?:карт[ауы]|карточный\s+номер){FIELD_SEP}(?:\d[ \t-]?){{12,18}}\d(?!\d)",
+    "LABELED_CARD": rf"\b(?:карт[ауы]|карточный\s+номер){FIELD_SEP}(?P<value>(?:\d[ \t-]?){{12,18}}\d)(?!\d)",
     "URL": r"https?://[^\s<>\"']+",
     "IP_ADDRESS": r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)",
-    # Issuance labels are intentionally conservative: other document issuance
-    # dates may also be masked. Contract service deadlines are not date entities.
+    # Extract the value before mapping the original UTF-16 boundaries.
     "DOCUMENT_ISSUE_DATE": (
         rf"\b(?:выдан(?:а|о|ный)?|(?:паспорт|документ)\s+получен|"
-        rf"дата\s+выдачи(?:\s+(?:паспорта|документа))?(?:\s+{PARTY})?){FIELD_SEP}(?:от\s+)?{DATE}"
+        rf"дата\s+выдачи(?:\s+(?:паспорта|документа))?(?:\s+{PARTY})?){FIELD_SEP}(?:от\s+)?(?P<value>{DATE})"
     ),
-    "PASSPORT_ISSUER": rf"\b(?:{ISSUER_LABEL}{FIELD_SEP}|{AGENCY}){ISSUER_TEXT}",
-    "ISSUER_CODE": rf"\b{ISSUER_CODE_LABEL}{FIELD_SEP}\d{{3}}[ \t-]{{0,3}}\d{{3}}(?!\d)",
+    "PASSPORT_ISSUER": rf"\b(?:{ISSUER_LABEL}{FIELD_SEP}(?P<value>{ISSUER_TEXT})|{AGENCY}{ISSUER_TEXT})",
+    "ISSUER_CODE": rf"\b{ISSUER_CODE_LABEL}{FIELD_SEP}(?P<value>\d{{3}}[ \t-]{{0,3}}\d{{3}})(?!\d)",
     "BIRTH_DATE": (
         rf"\b(?:дата\s+рождения(?:\s+{PARTY})?|родил(?:ся|ась|ось)|д[./]?[ \t]*р[.]?)"
-        rf"(?:\s+в\s+(?:анкете|бланке|форме))?{FIELD_SEP}{DATE}"
+        rf"(?:\s+в\s+(?:анкете|бланке|форме))?{FIELD_SEP}(?P<value>{DATE})"
     ),
-    "BIRTH_YEAR": rf"(?<!\d)(?:{DATE}|\d{{4}})[ \t]*(?:года\s+рождения|г[.][ \t]*р[.])",
+    "BIRTH_YEAR": rf"(?<!\d)(?P<value>(?:{DATE}|\d{{4}}))[ \t]*(?:года\s+рождения|г[.][ \t]*р[.])",
     # Explicit labels allow lowercase names without broadly treating prose as names.
-    "LABELED_PERSON": r"\b(?:ФИО(?:[ \t]+(?:заказчика|исполнителя|представителя))?|Customer)[ \t:—-]+[a-zа-яё]+(?:[-'][a-zа-яё]+)?(?:[ \t]+[a-zа-яё]+(?:[-'][a-zа-яё]+)?){1,2}(?!\w)",
+    "LABELED_PERSON": r"\b(?:ФИО(?:[ \t]+(?:заказчика|исполнителя|представителя))?|Customer)[ \t:—-]+(?P<value>[a-zа-яё]+(?:[-'][a-zа-яё]+)?(?:[ \t]+[a-zа-яё]+(?:[-'][a-zа-яё]+)?){1,2})(?!\w)",
     "INITIALS_PERSON": r"(?-i:[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?[ \t]+[А-ЯЁ][.](?:[ \t]*[А-ЯЁ][.])?|[А-ЯЁ][.][ \t]*[А-ЯЁ][.][ \t]*[А-ЯЁ][а-яё]+)",
     "QUOTED_ORGANIZATION": r"\b(?:ООО|АО|ПАО|ЗАО)[ \t]+[«\"][^»\"\n]{1,120}[»\"]",
     "FULL_NAME": (
@@ -143,16 +142,16 @@ PATTERNS = {
         r"\b[А-ЯЁ]{2,30}(?:ОВ|ЕВ|ИН|СК|ЦК)(?:А|У|ЫМ|ОЙ|АЯ|ИЙ|ОГО|ОМУ)?[ \t]+"
         r"[А-ЯЁ]{3,40}(?:[ \t]+[А-ЯЁ]{3,40})?\b)"
     ),
-    "SIGNATORY": r"\b(?:передал[аи]?|подписал[аи]?|получил[аи]?|принял[аи]?)\s+[а-яё-]{2,40}\s+[а-яё-]{2,40}(?=[,.;!\n]|$)",
+    "SIGNATORY": r"\b(?:передал[аи]?|подписал[аи]?|получил[аи]?|принял[аи]?)\s+(?P<value>[а-яё-]{2,40}\s+[а-яё-]{2,40})(?=[,.;!\n]|$)",
     "DOCUMENT_REFERENCE": (
         rf"\b(?:доверенност[ьи]|свидетельство|документ о рождении|личная карточка|уч[её]тной записью)"
-        rf"{FIELD_SEP}(?:[IVX]+-[а-яё]{{2}}\s*№\s*)?[\w/\-]{{5,64}}|"
+        rf"{FIELD_SEP}(?P<value>(?:[IVX]+-[а-яё]{{2}}\s*№\s*)?[\w/\-]{{5,64}})|"
         rf"\bпаспорт\w*[^.!?\n]{{0,60}}\bот\s+{DATE}"
     ),
     "PERSON_LABEL": (
         r"\b(?:моя фамилия|фамилия|отчество|имя|зовут|мать|отец|ребёнка|супруг|инициалы|"
         r"представитель|наниматель|владелец|получатель|заказчик|исполнитель|покупатель|продавец)"
-        r"(?:\s+по\s+(?:паспорту|бланку|документу))?[\s:—–|-]{1,8}(?-i:(?:[А-ЯЁ][.] *){2}|[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+){0,2})"
+        r"(?:\s+по\s+(?:паспорту|бланку|документу))?[\s:—–|-]{1,8}(?P<value>(?-i:(?:[А-ЯЁ][.] *){2}|[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+){0,2}))"
     ),
     "PERSONAL_DETAIL": (
         r"\b(?:(?:место рождения|родил(?:ся|ась) в|проживаю в|живу на|прописан[а]?|"
@@ -163,7 +162,7 @@ PATTERNS = {
     "OCCUPATION": r"\b(?:работа(?:ю|ет|л[аи]?)\s+в|единственн(?:ый|ая)\s+\w+\s+\w+\s+(?:на|в))\s+[^.!?;\n]{2,100}",
     "IDENTIFIER": (
         r"\b(?:идентификатор(?:\s+(?:отправителя|в системе|пользователя))?|доверенности\s*№)"
-        r"[\s:=]{1,6}[\w%/-]{4,100}|[\"'](?:id|user_id)[\"']\s*:\s*[\"'][\w%/-]{2,100}[\"']"
+        r"[\s:=]{1,6}(?P<value>[\w%/-]{4,100})|[\"'](?:id|user_id)[\"']\s*:\s*[\"'][\w%/-]{2,100}[\"']"
     ),
     "PROPERTY": (
         r"(?<!\d)\d{2}:\d{2}:\d{5,9}:\d{1,8}(?:-[\d/-]{5,30})?(?!\d)|"
@@ -183,7 +182,18 @@ PATTERNS = {
         r"(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email|до|с)\b)[^.\n;!?]){1,140}"
     ),
     # Stop at sentence punctuation and explicit following field/contract labels.
-    "ADDRESS": r"(?:адрес(?:[ ]+(?:регистрации|проживания|заказчика|исполнителя|для[ ]+(?:претензий|корреспонденции)))?[ ]*:|по[ ]+месту[ ]+жительства[ ]*:|прожива[а-яё]*[ ]+по[ ]+адресу|ул[.]|улица|проспект|пр-т|переулок|пер[.])[ \t]*(?:(?:\b(?:г|ул|д|кв|корп|стр|обл|пос|пер|просп|наб|лит)[.])|(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email)\b)[^.\n;!?])+",
+    "ADDRESS": (
+        rf"\b(?:(?:адрес(?:[ ]+(?:регистрации|проживания|{PARTY}|для[ ]+(?:претензий|корреспонденции)))?[ ]*:|"
+        r"по[ ]+месту[ ]+жительства[ ]*:|прописан[а]?[ ]*:|прожива[а-яё]*[ ]+по[ ]+адресу)[ \t]*|"
+        r"(?=ул[.]|улица\b|проспект\b|пр-т\b|переулок\b|пер[.]))"
+        r"(?P<value>(?:(?:\b(?:г|ул|д|кв|корп|стр|обл|пос|пер|просп|наб|лит)[.])|"
+        r"(?<=,)\r?\n(?=[ \t]*(?:ул|д|кв|корп|стр|пер|просп|наб|лит)[.])|"
+        r"(?!(?:стоимость|цена|срок|телефон|оплата|аванс|email)\b)[^.\n;!?])+)"
+    ),
+    "POSTAL_CODE": (
+        r"(?:(?:\bиндекс|\bпочтовый индекс)[\s:№-]{1,6}|(?<!\d)(?=\d{6},\s*(?:г[.]|город|село|пос[.]|ул[.])))"
+        r"(?P<value>\d{6})(?!\d)"
+    ),
 }
 
 
@@ -298,6 +308,100 @@ def contextual_spans(texts, turns):
             remaining = max(0, remaining - 1)
 
 
+# Names of matching rules are internal. Use a single public type for
+# identical spans found through NER, a label, or a normalized spelling.
+_TYPES = {
+    "NAME_PAIR": "PERSON", "FULL_NAME": "PERSON", "LATIN_NAME": "PERSON",
+    "PERSON_LABEL": "PERSON", "LABELED_PERSON": "PERSON", "SIGNATORY": "PERSON",
+    "INITIALS_PERSON": "PERSON", "ADDRESS_PART": "ADDRESS", "ADDRESS_DETAIL": "ADDRESS",
+    "OBFUSCATED_EMAIL": "EMAIL", "INTERNATIONAL_PHONE": "PHONE", "LABELED_PHONE": "PHONE",
+    "LABELED_CARD": "CARD", "LABELED_TAX_ID": "TAX_ID", "PASSPORT_NUMBER": "PASSPORT",
+    "FOREIGN_PASSPORT": "PASSPORT", "PASSPORT_FIELD": "PASSPORT", "BIRTH_YEAR": "BIRTH_DATE",
+    "DOCUMENT_ISSUE_DATE": "ISSUE_DATE", "PASSPORT_ISSUER": "ISSUER",
+    "PERSONAL_INCOME": "INCOME", "QUOTED_ORGANIZATION": "ORGANIZATION",
+}
+
+
+def category(name, value):
+    if name == "PROPERTY":
+        if ":" in value:
+            return "CADASTRE"
+        return "VIN" if len(value) == 17 else "VEHICLE"
+    return _TYPES.get(name, name)
+
+
+# A business term may override a weak heuristic only at the same offsets.
+# Never exempt a whole sentence, a phone, an account, a card, or a tax ID.
+_BUSINESS_DATE = regex.compile(
+    rf"\b(?:договор\s+(?:подписан|заключ[её]н|действует)|дат[аы]\s+(?:отгрузки|поставки|приёмки|оплаты))"
+    rf"[\s:—-]{{1,8}}(?:с\s+)?(?P<term>{DATE})(?:\s+(?:и|по)\s+(?P<term>{DATE}))?", regex.I)
+_PRODUCT_DOCUMENT = regex.compile(
+    rf"\b(?:паспорт\s+(?:оборудования|изделия|станка|холодильника|прибора|агрегата)|журнал\s+контроля)\b"
+    rf"(?:\s*(?:№|No)\s*(?P<number>\d{{1,6}})(?!\d))?(?:\s+(?:выдан|от)\s+(?P<date>{DATE}))?", regex.I)
+_BUSINESS_NUMBER = regex.compile(
+    r"\b(?:номер\s+гаража|помещение|партия|серия\s+выпуска\s+(?:подшипников|изделий|деталей|оборудования|продукции))"
+    r"[\s:—-]{1,6}(?P<field>(?:(?:№|No)\s*)?(?P<number>\d{1,6}))(?!\d)", regex.I)
+_PLACE = regex.compile(
+    rf"\b(?:место\s+(?:заключения|подписания)(?:\s+договора)?|территория\s+оказания\s+услуг|"
+    rf"город\s+проведения\s+\w+|заседание\s+пройд[её]т\s+в|протокол\s+составлен\s+{DATE}\s+в|"
+    r"подписываем\s+договор\s+в|действие\s+гарантии\s+распространяется\s+на)"
+    r"[\s:—-]{1,6}(?P<field>(?:(?:г[.]|город)\s*)?(?P<city>(?-i:[А-ЯЁ][а-яё-]{2,40})))"
+    r"(?:\s+и\s+область\s+(?P<region>(?-i:[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+)))?"
+    r"(?=\s*(?:$|[.;!?]|,\s*дата\b))", regex.I)
+_SECTION_LIST = regex.compile(
+    r"\b(?:контрольные\s+этапы\s+по\s+смете|пункты\s+договора|подпункты)"
+    r"[\s:]{1,6}(?P<section>\d{1,2}(?:\.\d{1,2}){3})(?:,\s*(?P<section>\d{1,2}(?:\.\d{1,2}){3}))*"
+    r"(?=[.;\s]|$)", regex.I)
+
+
+def business_terms(text, deadline):
+    """Return exact positions, grouped by the heuristic that may be ignored."""
+    terms = set()
+
+    def allow(start, end, *rules):
+        if start >= 0:
+            terms.update((start, end, rule) for rule in rules)
+
+    def number_or_date(start, end):
+        # Context fragments may be a year inside a labelled business date.
+        for part in _PARTIAL_NUMBER.finditer(text, start, end):
+            allow(*part.span(), "CONTEXT")
+        allow(start, end, "CONTEXT")
+
+    def find(pattern):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        return pattern.finditer(text, timeout=remaining)
+
+    for match in find(_BUSINESS_DATE):
+        for start, end in match.spans("term"):
+            number_or_date(start, end)
+    for match in find(_PRODUCT_DOCUMENT):
+        if match["number"]:
+            allow(*match.span("number"), "PASSPORT_NUMBER")
+            number_or_date(*match.span("number"))
+        if match["date"]:
+            allow(*match.span("date"), "DOCUMENT_ISSUE_DATE")
+            allow(*match.span(), "DOCUMENT_REFERENCE")
+            number_or_date(*match.span("date"))
+    for match in find(_BUSINESS_NUMBER):
+        allow(*match.span("number"), "CONTEXT", "PASSPORT_NUMBER", "ORGANIZATION")
+        allow(*match.span("field"), "ORGANIZATION")
+    for match in find(_PLACE):
+        for part in ("field", "city", "region"):
+            allow(*match.span(part), "LOCATION", "ADDRESS_DETAIL", "NAME_PAIR")
+        if match["city"].lower().endswith(("ск", "граде", "город", "град")):
+            allow(*match.span("city"), "PERSON")
+    for match in find(_SECTION_LIST):
+        sections = match.spans("section")
+        if len(sections) < 2:
+            continue
+        for start, end in sections:
+            allow(start, end, "IP_ADDRESS")
+    return terms
+
+
 class RussianDetector:
     def __init__(self):
         # Missing models/import errors fail startup; never silently use regex only.
@@ -306,17 +410,42 @@ class RussianDetector:
                       for name, pattern in PATTERNS.items()}
         self.recognizers = (self.ner, *self.rules.values())
 
-    def candidates(self, text, deadline):
+    def candidates(self, text, deadline, terms):
         # A partial response on timeout could release the rest of the text.
         for name, pattern in self.rules.items():
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError()
             for match in pattern.finditer(text, timeout=remaining):
-                yield match.start(), match.end(), name
+                if "value" in pattern.groupindex and match["value"] is not None:
+                    start, end = match.span("value")
+                else:
+                    start, end = match.span()
+                value = text[start:end]
+                if (start, end, name) in terms:
+                    continue
+                if name == "DOCUMENT_REFERENCE" and value.lower() in (
+                        "предполагается", "потребуется", "отсутствует", "прилагается"):
+                    continue
+                if name == "ADDRESS" and regex.match(
+                        r"улица\s+(?:включена|входит|подлежит|закрыта)\b", value, regex.I):
+                    continue
+                if name == "NAME_PAIR" and regex.match(
+                        r"(?:заказчик|исполнитель|покупатель|продавец|наниматель|представитель)\s", value, regex.I):
+                    # A role is part of the clause, not the name that follows it.
+                    start += len(value) - len(value.split(maxsplit=1)[1])
+                yield start, end, category(name, value)
         if any(c.isalpha() for c in text):
             for result in self.ner.analyze(text, self.ner.supported_entities):
-                if text[result.start:result.end] in ("ГК", "РФ", "Приёмка", "Приемка"):
+                value = text[result.start:result.end]
+                if value in ("ГК", "РФ", "Приёмка", "Приемка"):
+                    continue
+                if (result.start, result.end, result.entity_type) in terms:
+                    continue
+                if value == "Подписант" and regex.match(r"\s+(?:ещё\s+)?не\s+(?:известен|определён)\b", text[result.end:result.end + 48]):
+                    continue
+                if (value == "Адрес" and text[max(0, result.start - 1):result.start] == "«"
+                        and text[result.end:result.end + 1] == "»"):
                     continue
                 yield result.start, result.end, result.entity_type
         if monotonic() > deadline:
@@ -326,10 +455,11 @@ class RussianDetector:
         validate_texts(texts)
         deadline = monotonic() + DETECTION_SECONDS
         spans = []
+        context = {}
         if turns is not None:
             for index, start, end in contextual_spans(texts, validate_turns(turns, len(texts))):
-                spans.append({"textIndex": index, "start": start, "end": end, "entityType": "CONTEXT"})
-                if len(spans) > MAX_SPANS:
+                context[index, start, end] = True
+                if len(context) > MAX_SPANS:
                     raise ValueError("too_many_spans")
                 if monotonic() > deadline:
                     raise TimeoutError()
@@ -345,7 +475,11 @@ class RussianDetector:
                 variants.append((normal, starts, ends))
             seen = set()
             for view, left, right in variants:
-                for first, last, name in self.candidates(view, deadline):
+                terms = business_terms(view, deadline)
+                for start, end, rule in terms:
+                    if rule == "CONTEXT":
+                        context.pop((text_index, left[start], right[end - 1]), None)
+                for first, last, name in self.candidates(view, deadline, terms):
                     key = (left[first], right[last - 1], name)
                     if key in seen:
                         continue
@@ -356,5 +490,17 @@ class RussianDetector:
                     })
                     if len(spans) > MAX_SPANS:
                         raise ValueError("too_many_spans")
-        # Overlap unions and mapping stay in the TypeScript request scope.
+        # Repetition of a short answer in a draft still needs protection. Fold
+        # only identical offsets into a typed span, never a contained fragment.
+        typed = {(s["textIndex"], s["start"], s["end"]): s for s in spans}
+        for index, start, end in context:
+            existing = typed.get((index, start, end))
+            if existing is not None:
+                existing["propagate"] = True
+            else:
+                spans.append({"textIndex": index, "start": start, "end": end, "entityType": "CONTEXT"})
+        if len(spans) > MAX_SPANS:
+            raise ValueError("too_many_spans")
+        if monotonic() > deadline:
+            raise TimeoutError()
         return {"profile": PROFILE, "offsetUnit": "utf16", "spans": spans}

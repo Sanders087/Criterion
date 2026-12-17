@@ -18,6 +18,18 @@ test('Final serialization checks nested property names and escaped strings',()=>
   assert.doesNotThrow(()=>checkSerializedRequest(raw({context:'Договор с 01.03.2027 по 31.03.2027. Аванс 25%.'})));
 });
 
+test('Equipment labels do not disable independent checks of adjacent values',()=>{
+  const check=(text:string)=>checkSerializedRequest(JSON.stringify({messages:[{role:'system',content:'Составить'},
+    {role:'user',content:JSON.stringify({context:text})}]}));
+  const product='Паспорт изделия № 827166 выдан 14.07.2026.';
+  assert.doesNotThrow(()=>check(product));
+  for(const text of ['Паспорт заказчика выдан 11.05.2024.', 'Паспорт 00 04 115568', 'ИНН 000001111117',
+    'Артикул 000000000003', 'Серия паспорта 0083', 'СНИЛС 000-420-113 70', 'телефон +7 (000) 111-22-33']) {
+    assert.throws(()=>check(product+' '+text),rejected);
+    assert.throws(()=>check(text+' '+product),rejected);
+  }
+});
+
 test('Empty and partial detector responses cannot forward recognizable residuals, even in keys and sources', async t=>{
   let providers=0;
   const logs:string[]=[];

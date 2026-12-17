@@ -32,7 +32,11 @@ function scan(value: string) {
     }).replace(/\\u([\da-f]{4})/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
   }
   text = text.normalize('NFKC').replace(/\p{Cf}/gu,'').replace(/[‐‑‒–—―−]/g,'-');
-  if (/%[0-9a-f]{2}/i.test(text) || patterns.some(re => re.test(text))) reject();
+  // A product document can have an issue date. Remove only the fixed noun
+  // phrase from the cue scan. All digits still pass the independent checks.
+  const cues = text.replace(/(?<![\p{L}\d])(?:паспорт\s+(?:оборудования|изделия|станка|холодильника|прибора|агрегата)|журнал\s+контроля)(?:\s*(?:№|No)\s*(\d{1,6}))?\s+(?:выдан|от)\s+(?=\d{1,4}[./-]\d)/giu, ' $1 ')
+    .replace(/(?<![\p{L}\d])серия(?=\s+выпуска\s+(?:подшипников|изделий|деталей|оборудования|продукции)\s+\d{4}(?!\d))/giu, '. ');
+  if (/%[0-9a-f]{2}/i.test(text) || patterns.some(re => re.test(cues))) reject();
   return text;
 }
 

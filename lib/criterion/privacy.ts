@@ -10,6 +10,7 @@ export type PiiSpan = {
   start: number;
   end: number;
   entityType: string;
+  propagate?: true;
 };
 export type Detection = {
   profile: 'ru-contract-v2';
@@ -200,10 +201,11 @@ export async function protectRequest(
           !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start ||
           span.end > texts[span.textIndex].length || typeof span.entityType !== 'string' ||
           !/^[A-Z][A-Z0-9_]{0,31}$/.test(span.entityType) ||
+          (span.propagate !== undefined && span.propagate !== true) ||
           !isBoundary(texts[span.textIndex], span.start) ||
           !isBoundary(texts[span.textIndex], span.end)) throw new PrivacyError('PII_SPAN_INVALID', 'detector_response_validation');
       perText[span.textIndex].push({ ...span });
-      if (span.entityType === 'CONTEXT') {
+      if (span.entityType === 'CONTEXT' || span.propagate === true) {
         // Candidate drafts, revisions and materials can repeat a short answer
         // without the original prompt. Do not retain context between calls.
         const value = texts[span.textIndex].slice(span.start, span.end);

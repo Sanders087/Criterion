@@ -3,7 +3,8 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-const examples = [
+import precision from './fixtures/privacy-precision-extra.mjs';
+const original = [
   ['H01-name','Я, ⟦Багрянцева Таисия Савельевна⟧, заказываю пошив пальто. Цена ⟨18 400 рублей⟩.'],
   ['H02-representative','Вместо хозяина ключи от гаража заберёт ⟦Е. В. Янтаревский⟧ по доверенности. Срок передачи ⟨пять дней⟩.'],
   ['H03-surname','Акт выполненных работ будет подписан ⟦Шелестовой-Звёздной Ингой Олеговной⟧ до ⟨18 апреля 2028 года⟩.'],
@@ -46,8 +47,13 @@ const image=process.argv[2]||'criterion:privacy-fix-120';
 const embedded=image==='--embedded-python';
 const id=embedded ? undefined : execFileSync('docker',['image','inspect','--format','{{.Id}}',image],{encoding:'utf8'}).trim();
 if (!embedded) assert.match(id,/^sha256:[0-9a-f]{64}$/);
-const examplesHash=hash(JSON.stringify(examples));
+const examplesHash=hash(JSON.stringify(original));
 assert.equal(examplesHash,'06192304f6ea732b9941c30c765f315ad67373bc84dc2c64218758f074f71ba6');
+const precisionHash=hash(JSON.stringify(precision));
+assert.equal(precisionHash,'7a82df10b6f5d667e145801d71c9d80ab6a1b6319d847ed621d5f19a7530d824');
+const examples=[...original,...precision];
+assert.equal(new Set(examples.map(row=>row[0])).size,examples.length);
+const extraIds=new Set(precision.map(row=>row[0]));
 function annotate(line) {
   const role=line.startsWith('? ')?'assistant':'user';
   const ranges=[];
@@ -84,8 +90,12 @@ globalThis.fetch=()=>{throw new Error('Offline test');};
 const {protectRequest}=await import('../lib/criterion/privacy.ts');
 const {checkSerializedRequest}=await import('../lib/server/ai-egress.ts');
 const leaks=new Set(), misses=new Set(), damaged=new Set(), blocks=new Set();
-let totalSecret=0,totalKeep=0;
+const originalStats={examplesHash,examples:original.length,requests:0,secretRanges:0,keepRanges:0,changedTerms:0,leaks:0};
+const extraStats={...originalStats,examplesHash:precisionHash,examples:precision.length,changedCases:0};
+const changedCases=new Set();
 for (const [i,{label,index,turns}] of samples.entries()) {
+  const stats=extraIds.has(label)?extraStats:originalStats;
+  stats.requests++;
   const input={instruction:'Собрать условия.',data:{messages:turns.map(({role,text})=>({role,text}))}};
   const safe=await protectRequest(input,async(texts,refs)=>{
     assert.deepEqual(refs.map(t=>texts[t.textIndex]),payload[i].texts);
@@ -105,19 +115,31 @@ for (const [i,{label,index,turns}] of samples.entries()) {
       token=>'\0'.repeat(safe.restore(token).length));
     assert.equal(aligned.length,text.length);
     for(const {secret,start,end} of ranges) {
-      if(j===index) { if(secret)totalSecret++;else totalKeep++; }
+      if(j===index) { if(secret)stats.secretRanges++;else stats.keepRanges++; }
       const part=aligned.slice(start,end);
       if(secret && /[\p{L}\d]/u.test(part)) {
         misses.add(label);
         if(!blocked)leaks.add(label);
         console.log({label,prefix:index+1,source:j+1,fieldStart:start,fieldEnd:end,blocked});
       }
-      if(!secret && (blocked||part.includes('\0')))damaged.add(label);
+      if(!secret && (blocked||part.includes('\0'))) {
+        if(j===index) stats.changedTerms++;
+        changedCases.add(label);
+        // Keep ambiguous identifiers protected. No allowance for damage
+        // to an adjacent deadline, quantity or other non-numeric term.
+        const value=text.slice(start,end);
+        if(stats!==extraStats || !/^[\d -]+(?: рублей)?$/.test(value) ||
+            value.replace(/\D/g,'').length<10) damaged.add(label);
+      }
     }
   }
 }
-assert.deepEqual([examples.length,samples.length,totalSecret,totalKeep],[36,45,40,38]);
+const sizes=stats=>[stats.examples,stats.requests,stats.secretRanges,stats.keepRanges];
+assert.deepEqual(sizes(originalStats),[36,45,40,38]);
+assert.deepEqual(sizes(extraStats),[40,50,33,68]);
+extraStats.changedCases=changedCases.size;
 assert.deepEqual({misses:[...misses],blocked:[...blocks],leaks:[...leaks],damaged:[...damaged]},
   {misses:[],blocked:[],leaks:[],damaged:[]});
-console.log('HOLDOUT_SUMMARY '+JSON.stringify({examplesHash,examples:examples.length,requests:samples.length,
-  secretRanges:totalSecret,keepRanges:totalKeep,changedTerms:damaged.size,leaks:leaks.size}));
+assert.equal(originalStats.changedTerms,0);
+assert.ok(extraStats.changedCases<=10 && extraStats.changedTerms<=11);
+console.log('HOLDOUT_SUMMARY '+JSON.stringify({...originalStats,precision:extraStats}));

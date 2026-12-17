@@ -140,8 +140,40 @@ class DetectionTests(unittest.TestCase):
 
     def test_section_titles_are_not_personal_names(self):
         for title in ["ПРЕДМЕТ ДОГОВОРА", "ПОРЯДОК РАСЧЕТОВ", "РЕКВИЗИТЫ И ПОДПИСИ СТОРОН"]:
-            self.assertFalse(any(span["entityType"] == "NAME_PAIR"
+            self.assertFalse(any(span["entityType"] in {"PERSON", "NAME_PAIR"}
                                  for span in self.detector.detect([title])["spans"]))
+
+    def test_typed_values_retain_repeated_context_and_do_not_consume_labels(self):
+        text = "😀 Дата рождения: 01.04.1989. Паспорт выдан 17.12.2018. Код подразделения 000-311."
+        spans = self.detector.detect([text], [{"role": "user", "textIndex": 0}])["spans"]
+        found = extracts(text, spans)
+        for value, kind in [("01.04.1989", "BIRTH_DATE"), ("17.12.2018", "ISSUE_DATE"),
+                            ("000-311", "ISSUER_CODE")]:
+            self.assertTrue(any(v == value and s["entityType"] == kind and s.get("propagate")
+                                for s, v in zip(spans, found)), (value, spans))
+        self.assertFalse(any("выдан" in value or "рождения" in value for value in found))
+        name = "Иванов Иван Иванович"
+        spans = self.detector.detect([name])["spans"]
+        self.assertEqual(sum(s["entityType"] == "PERSON" and v == name
+                             for s, v in zip(spans, extracts(name, spans))), 1)
+
+    def test_business_exceptions_stop_at_the_exact_value(self):
+        for ordinary, personal in [
+                ("Паспорт изделия № 992701 выдан 15.07.2026", "Паспорт выдан 17.05.2016"),
+                ("Договор подписан 3 июня 2028 года", "Дата рождения 27.01.1986"),
+                ("Место подписания — г. Маяковск", "Адрес доверителя: 000000, пос. Фонарный, д. 4"),
+                ("Партия № 157312", "Номер паспорта 657821")]:
+            text = ordinary + ". " + personal
+            spans = self.detector.detect([text], [{"role": "user", "textIndex": 0}])["spans"]
+            covered = {i for s in spans for i in range(s["start"],s["end"])}
+            self.assertFalse(any(i < len(ordinary) for i in covered), ordinary)
+            self.assertTrue(all(i in covered for i, c in enumerate(text)
+                                if i > len(ordinary) and c.isdigit()), personal)
+
+    def test_an_untrusted_catalog_label_cannot_release_an_identifier(self):
+        for value in ["000-345-223 11", "000000449122", "0000 0000 0000 7788", "00 32 118752"]:
+            text = "Артикул " + value
+            self.assertIn(value, extracts(text, self.detector.detect([text])["spans"]))
 
     def test_split_replies_each_prefix_and_independent_requests(self):
         examples = [

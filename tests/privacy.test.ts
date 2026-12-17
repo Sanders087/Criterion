@@ -89,6 +89,26 @@ test('Exact source forms are restored without guessed declension or value normal
   assert.equal(new Set(tokens(result.payload.data)).size, 3);
 });
 
+test('A typed answer still propagates to materials, facts and drafts only within this request', async () => {
+  const date='01.04.1989';
+  const input={instruction:'',data:{messages:[{role:'user',text:'Дата рождения: '+date}],
+    facts:{other:date},sources:'Копия '+date,candidateDraft:{content:date}}};
+  const typed = (propagate:unknown):PiiDetector=>async (texts,turns)=>{
+    const textIndex=turns![0].textIndex,start=texts[textIndex].indexOf(date);
+    return {profile:'ru-contract-v2',offsetUnit:'utf16',spans:[
+      {textIndex,start,end:start+date.length,entityType:'BIRTH_DATE',propagate} as PiiSpan]};
+  };
+  const safe=await protectRequest(input,typed(true));
+  assert.ok(!JSON.stringify(safe.payload).includes(date));
+  assert.equal(tokens(safe.payload).length,4);
+  assert.deepEqual(safe.restore(safe.payload),input);
+  for (const invalid of ['true',false,1,null]) {
+    await assert.rejects(protectRequest(input,typed(invalid)),{code:'PII_SPAN_INVALID'});
+  }
+  const unrelated={instruction:'',data:{deadline:date}};
+  assert.deepEqual((await protectRequest(unrelated,none)).payload,unrelated);
+});
+
 test('Turn pointers refer only to message texts and contextual answers stay local on later passes', async () => {
   const input = { instruction:'Составить', data: {
     messages:[{role:'assistant',text:'Номер паспорта?'},{role:'user',text:'981142'}],

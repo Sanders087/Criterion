@@ -89,6 +89,8 @@ try {
   assert.equal(extra.length,1);
   const holdout=JSON.parse(extra[0].slice('HOLDOUT_SUMMARY '.length));
   assert.ok(holdout.examples===36 && holdout.requests===45 && holdout.leaks===0 && holdout.changedTerms===0);
+  assert.ok(holdout.precision?.requests===50 && holdout.precision.leaks===0 &&
+    holdout.precision.changedCases<=10 && holdout.precision.changedTerms<=11);
   const command=[...base,check,'tests/privacy-corpus.mjs','--embedded-python'];
   progress('negative control');
   run('docker',[...command,'--reject-control'],{status:42,marker:'SYNTHETIC_LEAK_REJECTED'});
@@ -99,7 +101,7 @@ try {
   const counts=JSON.parse(reports[0].slice('PRIVACY_SUMMARY '.length));
   assert.equal(counts.fixtureHash,digest(fixture));
   assert.equal(counts.detectorHash,digest('services/pii/detector.py'));
-  assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0);
+  assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0 && counts.falsePositiveCases<=10);
   assert.equal(cleanRevision(),revision);
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
     monitoring:{promtool,rules:digest('deploy/monitoring/alerts.yml'),scenarios:digest('deploy/monitoring/alerts.test.yml')},
