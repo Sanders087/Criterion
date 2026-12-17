@@ -39,7 +39,8 @@ export async function checkOfficeCase(runtime, realFetch) {
         maskedInterview = input.context;
         answer = { reply: input.context, facts: { partyA: input.facts.partyA, partyB: input.facts.partyB }, ready: true };
       } else if (input.expectedSections) {
-        answer = { sections: input.expectedSections.map((s, i) => ({ ...s, content: i === 0 ? input.context : s.content })), issues: [] };
+        answer = { sections: input.expectedSections.map((s, i) => ({ ...s, content: i === 0
+          ? input.facts.partyA + ' / ' + input.facts.partyB : i === 1 ? input.context : s.content })), issues: [] };
       } else {
         answer = { issues: [{ id: 'synthetic-echo', severity: 'info', title: 'Контрольное повторение', detail: input.context }] };
       }
@@ -66,10 +67,12 @@ export async function checkOfficeCase(runtime, realFetch) {
     assert.equal(reply.facts.partyA, doc.facts.partyA);
     assert.equal(reply.facts.partyB, doc.facts.partyB);
     const generated = await generate(runtime, doc, EMPTY_MATERIALS);
-    assert.equal(generated.sections[0].content, fixture.text);
+    assert.equal(generated.sections[0].content, doc.facts.partyA + ' / ' + doc.facts.partyB);
+    assert.equal(generated.sections[1].content, fixture.text);
     const revised = await generate(runtime, { ...doc, sections: generated.sections }, EMPTY_MATERIALS,
       'Контакт для согласования: Орлова Елена Сергеевна, orlova@example.test. Остальные условия сохранить.');
-    assert.equal(revised.sections[0].content, fixture.text);
+    assert.equal(revised.sections[0].content, doc.facts.partyA + ' / ' + doc.facts.partyB);
+    assert.equal(revised.sections[1].content, fixture.text);
     const issues = await reviewAI(runtime, { ...doc, sections: revised.sections }, EMPTY_MATERIALS);
     assert.equal(issues[0].detail, fixture.text);
     assert.deepEqual(doc, before);

@@ -119,6 +119,7 @@ export async function protectRequest(
   const turns: Turn[] = [];
   const protocolStrings = new Set<number>();
   const knownValues = new Set<string>();
+  const factSlots = new Map<number, string>();
   let chars = 0;
   let profile: string | undefined;
   let entities: number | undefined;
@@ -158,6 +159,7 @@ export async function protectRequest(
       texts.push(text);
       if (!isKey && path.at(-2) === 'facts' && WHOLE_FIELDS.has(path.at(-1)!) && text.trim()) {
         knownValues.add(text);
+        factSlots.set(texts.length - 1, path.at(-1)!);
       }
       return text;
     });
@@ -239,11 +241,15 @@ export async function protectRequest(
       let result = '', from = 0;
       for (const span of merged) {
         const original = text.slice(span.start, span.end);
-        let token = tokensByValue.get(original);
+        // Distinct positions can have equal names or shared addresses.
+        // Never let one role's token stand in for the other role.
+        const slot = factSlots.get(textIndex);
+        let token = slot ? undefined : tokensByValue.get(original);
         if (!token) {
-          token = PII_PREFIX + scope + '_' + span.entityType + '_' + (originals.size + 1) + ']]';
+          const type = slot ? slot.toUpperCase() : span.entityType;
+          token = PII_PREFIX + scope + '_' + type + '_' + (originals.size + 1) + ']]';
           originals.set(token, original);
-          tokensByValue.set(original, token);
+          if (!tokensByValue.has(original)) tokensByValue.set(original, token);
         }
         result += text.slice(from, span.start) + token;
         from = span.end;

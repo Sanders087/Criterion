@@ -15,7 +15,8 @@ mock.get('https://pii.test').intercept({path:'/analyze',method:'POST'}).reply(20
 let modelCalls=0;
 mock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,req=>{
   const data=JSON.parse(JSON.parse(req.body).messages[1].content);
-  const sections=data.expectedSections.map(s=>({...s,content:'48 000 рублей, 30 календарных дней.'}));
+  const sections=data.expectedSections.map(s=>({...s,content:s.id==='parties' && data.facts.partyA
+    ? data.facts.partyA+' / '+data.facts.partyB : '48 000 рублей, 30 календарных дней.'}));
   modelCalls++;
   return JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({sections,issues:[]})}}]});
 }).persist();
@@ -72,6 +73,7 @@ try {
   assert.equal((await generated(privateDoc)).sections[0].title,personal[0].title);
   const privacy=await read(req(url,'POST',{action:'pii'}));assert.deepEqual(privacy,{masked:true,amountPreserved:true,restored:true});
   const earlier=modelCalls, sample=await read(req(url,'POST',{action:'generate',kind:'services',sections}));
+  assert.equal(sample.sections[0].content,'Тестовая сторона А / Тестовая сторона Б');
   assert.equal(modelCalls-earlier,2);assert.equal(sample.priceFound,true);assert.equal(sample.termFound,true);
   for(const tab of ['overview','health','history','templates']){
     const r=await req('/admin?tab='+tab);assert.equal(r.status,200,tab);assert.equal(r.headers.get("x-frame-options"),"DENY");assert.ok((await r.text()).includes('Панель управления'));

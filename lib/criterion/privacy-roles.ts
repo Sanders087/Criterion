@@ -1,0 +1,60 @@
+import { PrivacyError } from './privacy.ts';
+
+export const ROLE_INSTRUCTION =
+  'Если в facts есть защищённые данные, сохраняй связь со стороной. ' +
+  'В ответе интервью не меняй местами значения facts. Необязательные сведения можно опустить. ' +
+  'В разделе с id parties вставь обозначения из facts.partyA, затем facts.partyB по одному разу, если они заданы. ' +
+  'В разделе с id details вставь реквизиты второй стороны facts.detailsB, затем первой facts.detailsA по одному разу, ' +
+  'каждые под соответствующей стороной. Не помещай реквизиты в другие разделы. Не выдумывай отсутствующие значения.';
+
+const slots = ['partyA', 'partyB', 'detailsA', 'detailsB'] as const;
+type Slot = typeof slots[number];
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+function invalid(): never { throw new PrivacyError('PII_ROLE_MISMATCH', 'pii_restoration'); }
+
+// Check the model's original references before releasing any restored data.
+// Only known fields and canonical section IDs have a server-defined layout.
+export function checkRoleReferences(request: unknown, answer: unknown) {
+  const data = record(request), response = record(answer);
+  const source = record(data?.facts), returned = record(response?.facts);
+  if (!source || !response) return;
+  const known = new Map<Slot, string>();
+  for (const key of slots) {
+    const token = source[key];
+    if (typeof token !== 'string' || !token.trim()) continue;
+    if (!/^\[\[CRITERION_PII_[a-f0-9]{32}_[A-Z0-9_]+_\d+\]\]$/.test(token)) invalid();
+    known.set(key,token);
+    if (returned) {
+      for (const [field, value] of Object.entries(returned)) {
+        if (typeof value === 'string' && value.includes(token) && (key !== field || value !== token)) invalid();
+      }
+    }
+  }
+  if (!known.size || !Array.isArray(data?.expectedSections) || !Array.isArray(response.sections)) return;
+  const hasDetails = data.expectedSections.some(s => record(s)?.id === 'details');
+  for (const raw of response.sections) {
+    const section = record(raw);
+    if (!section || typeof section.content !== 'string') continue; // validated by the document schema
+    const content = section.content;
+    function position(key: Slot, required: boolean) {
+      const token = known.get(key);
+      if (!token) return -1;
+      const at = content.indexOf(token);
+      if ((required && at < 0) || at !== content.lastIndexOf(token)) invalid();
+      return at;
+    }
+    if (section.id === 'parties') {
+      const a = position('partyA', true), b = position('partyB', true);
+      if (a >= 0 && b >= 0 && a >= b) invalid();
+    }
+    if (!hasDetails) continue;
+    const inDetails = section.id === 'details';
+    const a = position('detailsA', inDetails), b = position('detailsB', inDetails);
+    if (!inDetails && (a >= 0 || b >= 0)) invalid();
+    if (!inDetails) continue;
+    const partyA = position('partyA', false), partyB = position('partyB', false);
+    const used = [partyB, b, partyA, a].filter(index => index >= 0);
+    if (used.some((index,i) => i > 0 && index <= used[i-1])) invalid();
+  }
+}

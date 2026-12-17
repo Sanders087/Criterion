@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { PrivacyError, protectRequest, PII_INSTRUCTION } from './privacy.ts';
 import { trustedDetector, type PrivacyEnv } from './privacy-detector.ts';
 import { requireAiContent } from './ai-policy.ts';
+import { checkRoleReferences, ROLE_INSTRUCTION } from './privacy-roles.ts';
 import { CRITERION_TEMPLATE,resolveTemplateTitles } from './templates.ts';
 import { LAWYER_PROMPT } from './legal-defaults.ts';
 import { fields, type Contract, type Section, type Materials, type Issue } from './domain.ts';
@@ -61,7 +62,7 @@ async function callJSON(runtime:AIEnv,instruction:string,data:unknown){
  try {
   const response = await fetch('https://api.openai.com/v1/chat/completions',{
    method:'POST',headers:{Authorization:`Bearer ${runtime.OPENAI_API_KEY}`,'Content-Type':'application/json'},
-   body:JSON.stringify({model,messages:[{role:'system',content:protectedRequest.payload.instruction+'\n'+PII_INSTRUCTION},{role:'user',content:JSON.stringify(protectedRequest.payload.data)}],response_format:{type:'json_object'},max_completion_tokens:12000}),signal:AbortSignal.timeout(80000)
+   body:JSON.stringify({model,messages:[{role:'system',content:protectedRequest.payload.instruction+'\n'+PII_INSTRUCTION+'\n'+ROLE_INSTRUCTION},{role:'user',content:JSON.stringify(protectedRequest.payload.data)}],response_format:{type:'json_object'},max_completion_tokens:12000}),signal:AbortSignal.timeout(80000)
   });
   reading = true;
   fields.upstreamStatus = response.status;
@@ -81,7 +82,10 @@ async function callJSON(runtime:AIEnv,instruction:string,data:unknown){
   if (typeof choice?.message?.content !== 'string') throw aiError('AI_RESPONSE_INVALID','ИИ вернул ответ неподходящего формата. Документ не изменён; повторите запрос.');
   const parsed: unknown = JSON.parse(choice.message.content);
   let restored: unknown;
-  try { restored = protectedRequest.restore(parsed); }
+  try {
+   restored = protectedRequest.restore(parsed);
+   checkRoleReferences(protectedRequest.payload.data, parsed);
+  }
   catch (cause) { throw new PrivacyError('AI_PII_RESTORE_FAILED','pii_restoration',cause); }
   diagnostic('ai.request_completed',{...fields,durationMs:Math.round(performance.now()-requestStart)});
   return restored;

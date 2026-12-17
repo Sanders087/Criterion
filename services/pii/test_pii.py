@@ -121,6 +121,13 @@ class DetectionTests(unittest.TestCase):
                 self.assertTrue(any(private in part for part in parts), parts)
                 self.assertFalse(any("45 000" in part or "01.03.2027" in part for part in parts))
 
+    def test_email_does_not_consume_the_next_sentence(self):
+        for separator in [". ", ".\n\n"]:
+            text = "Почта user@example.test" + separator + "Срок до 01.03.2027."
+            parts = extracts(text, self.detector.detect([text])["spans"])
+            self.assertIn("user@example.test", parts)
+            self.assertFalse(any("Срок" in part for part in parts))
+
     def test_no_partial_output_on_timeout(self):
         with patch("services.pii.detector.DETECTION_SECONDS", -1):
             with self.assertRaises(TimeoutError):

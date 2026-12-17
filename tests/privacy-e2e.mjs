@@ -40,7 +40,7 @@ try {
       '--publish', '127.0.0.1::8100', '--tmpfs', '/tmp:size=64m',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
       '--memory', '1g', '--cpus', '0.25', '--pids-limit', '128',
-      '--env', 'PII_ANALYZER_TOKEN', 'criterion-pii:staging']).stdout.trim();
+      '--env', 'PII_ANALYZER_TOKEN', process.env.CRITERION_PII_TEST_IMAGE || 'criterion-pii:staging']).stdout.trim();
     const published = docker(['port', container, '8100/tcp']).stdout.trim();
     assert.match(published, /^127\.0\.0\.1:\d+$/);
     endpoint = 'http://' + published + '/analyze';
@@ -103,7 +103,7 @@ try {
     for (const term of ['12 компьютеров', '2 принтера', '01.12.2026', '28.02.2027', '45 000 рублей', '50%', '09:00', '18:00']) assert.ok(data.context.includes(term), 'Contract term was masked: ' + term);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
       sections: data.expectedSections.map((section, i) => ({
-        ...section, content: i === 0 ? data.facts.partyA : section.content,
+        ...section, content: i === 0 ? data.facts.partyA : section.id === 'details' ? data.facts.detailsA : section.content,
       })), issues: [],
     }) } }] });
   };

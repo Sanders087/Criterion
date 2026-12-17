@@ -45,6 +45,9 @@ async function withGateway(
     assert.ok(!body.includes('originals'));
     providerCalls++;
     const request = JSON.parse(body);
+    for (const turn of JSON.parse(request.messages[1].content).messages || []) {
+      assert.deepEqual(Object.keys(turn).sort(), ['role','text']);
+    }
     assert.match(request.messages[0].content, /защищённые обозначения/);
     return respond(JSON.parse(request.messages[1].content), body, providerCalls);
   };
@@ -147,6 +150,47 @@ test('A forged token from the model prevents a generated document from being acc
     assert.deepEqual(doc, before);
   });
   assert.equal(calls.providerCalls, 1);
+});
+
+test('Party slots stay distinct for namesakes and preserve the exact form used by each side', async () => {
+  const doc = document();
+  doc.facts.partyB = doc.facts.partyA;
+  doc.facts.detailsB = 'Петрову Петру Петровичу';
+  const calls = await withGateway(({facts,expectedSections}) => {
+    assert.notEqual(facts.partyA, facts.partyB);
+    return completion({sections:expectedSections.map(s=>({...s, content:s.id === 'parties'
+      ? facts.partyA + ' и ' + facts.partyB : s.id === 'details'
+      ? [facts.partyB,facts.detailsB,facts.partyA,facts.detailsA].join('\n') : s.content})),issues:[]});
+  },async () => {
+    const result = await generate(runtime, doc, EMPTY_MATERIALS);
+    assert.equal(result.sections.find(s=>s.id==='details')?.content,
+      [doc.facts.partyB,doc.facts.detailsB,doc.facts.partyA,doc.facts.detailsA].join('\n'));
+  });
+  assert.equal(calls.providerCalls,2);
+});
+
+test('Missing, duplicate, displaced or swapped references abort before the next request', async () => {
+  for (const scenario of ['missing','duplicate','swap','relocate','second','interview']) {
+    const doc = document();
+    doc.facts.partyB = 'Другой участник';
+    doc.facts.detailsB = 'Реквизиты покупателя';
+    const before = structuredClone(doc);
+    const calls = await withGateway(({facts:f,expectedSections},_body,call) => {
+      if (scenario === 'interview') return completion({reply:'Готово', facts:{partyA:f.partyB}, ready:false});
+      const parties = scenario === 'swap' ? [f.partyB,f.partyA] : [f.partyA,f.partyB];
+      const details = scenario === 'missing' ? [f.detailsB] : scenario === 'duplicate'
+        ? [f.detailsB,f.detailsA,f.detailsA] : scenario === 'second' && call === 2
+        ? [f.detailsA,f.detailsB] : [f.detailsB,f.detailsA];
+      return completion({sections:expectedSections.map(s=>({...s,content:s.id==='parties'?parties.join(' / '):
+        s.id==='details'?details.join(' / '):scenario==='relocate'?f.detailsB:s.content})),issues:[]});
+    },async () => {
+      await assert.rejects(scenario === 'interview' ? interview(runtime,doc,EMPTY_MATERIALS)
+        : generate(runtime,doc,EMPTY_MATERIALS), (err:unknown) =>
+        err instanceof PrivacyError && err.cause instanceof PrivacyError && err.cause.code === 'PII_ROLE_MISMATCH');
+      assert.deepEqual(doc,before);
+    });
+    assert.equal(calls.providerCalls,scenario==='second'?2:1);
+  }
 });
 
 test('Failure on the second detection pass prevents the second model call', async () => {
