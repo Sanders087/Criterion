@@ -12,7 +12,7 @@ import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
 import {Onboarding} from '../components/criterion-onboarding';
-import {metricGoal,stopMetrikaRecording} from '../lib/criterion/metrika-client';
+import {metricGoal} from '../lib/criterion/metrika-client';
 import {ContractSections} from '../components/criterion-contract-sections';
 import {APP_VERSION} from '../lib/criterion/version';
 import {useMetrika,isPublicLandingEntry,useLandingMetrika} from '../hooks/use-landing-metrika';
