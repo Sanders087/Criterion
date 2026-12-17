@@ -90,6 +90,7 @@ try{
  await page.waitForURL(origin+'/');
  const state=await page.evaluate(async()=>await (await fetch('/api/auth')).json());assert.equal(state.user,null);
  const publicState=await api('/api/auth');assert.equal(publicState.user,null,'the old server session must be revoked');
+ await context.unrouteAll({behavior:'wait'});
  await context.close();
  console.log('Review browser checks passed: add/remove/save/cancel/history/restore, validation, concurrency, A4 print on desktop/mobile, navigation, version, real logout.');
 }finally{await browser.close();await app.dispose()}
