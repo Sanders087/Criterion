@@ -28,7 +28,7 @@ const fetchMock = {dispatch(message) {
   switch (url) {
     case 'http://127.0.0.1:8100/health':
       assert.equal(method,'GET');
-      return reply(200,'{"status":"ready"}');
+      return reply(200,'{"status":"ready","profile":"ru-contract-v2"}');
     case 'http://127.0.0.1:8100/analyze': {
       assert.equal(method,'POST');
       assert.equal(headers.authorization,'Bearer '+piiToken);

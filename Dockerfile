@@ -28,7 +28,8 @@ COPY --chown=criterion:criterion db/sqlite.mjs ./db/sqlite.mjs
 COPY --chown=criterion:criterion lib/diagnostics.mjs lib/storage-monitor.mjs lib/payment-reconciliation.mjs lib/metrika-purchases.mjs lib/metrika-payments.mjs lib/diagnostic-*.mjs lib/request-context.mjs ./lib/
 COPY --chown=criterion:criterion lib/criterion/packages.ts ./lib/criterion/packages.ts
 COPY --chown=criterion:criterion scripts/start-site.mjs scripts/run-with-pii.mjs scripts/check-pii-endpoint.py scripts/backup-db.py scripts/backup-schedule.mjs scripts/backup-before-migration.mjs scripts/storage-diagnostics.mjs scripts/payment-reconciliation-review.mjs scripts/retention-report.mjs ./scripts/
-COPY --chown=criterion:criterion services/pii/__init__.py services/pii/app.py services/pii/detector.py ./services/pii/
+COPY --chown=criterion:criterion services/pii/__init__.py services/pii/app.py services/pii/detector.py services/pii/integrity.py ./services/pii/
+RUN --network=none /opt/pii/bin/python -B -m services.pii.integrity
 COPY --chown=criterion:criterion services/tbank-gateway/certs/ ./services/tbank-gateway/certs/
 COPY deploy/amvera/entrypoint.py /entrypoint.py
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000     DATABASE_PATH=/data/criterion.sqlite MIGRATIONS_DIR=/app/drizzle SITE_HEALTH_PATH=/api/health     PII_PYTHON=/opt/pii/bin/python PATH=/opt/pii/bin:$PATH OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -46,7 +47,7 @@ RUN --network=none --mount=type=bind,from=site-build,source=/app/node_modules,ta
 COPY --from=site-build /app/lib ./lib/
 COPY --from=site-build /app/tests ./tests/
 COPY scripts/privacy-benchmark.mjs ./scripts/
-COPY services/pii/benchmark.py services/pii/test_pii.py ./services/pii/
+COPY services/pii/benchmark.py services/pii/test_pii.py services/pii/test_integrity.py ./services/pii/
 ENV PII_TEST_PYTHON=/opt/pii/bin/python PYTHONPATH=/app LOG_LEVEL=error
 USER 10001:10001
 HEALTHCHECK NONE

@@ -9,6 +9,8 @@ import regex
 from natasha import Doc, NewsEmbedding, NewsNERTagger, Segmenter
 from presidio_analyzer import EntityRecognizer, RecognizerResult
 
+from .integrity import verified_weights
+
 PROFILE = "ru-contract-v2"
 MAX_TEXTS = 4000
 MAX_CHARS = 500_000
@@ -27,8 +29,9 @@ class NatashaRussianRecognizer(EntityRecognizer):
         )
 
     def load(self):
+        embedding_path, ner_path = verified_weights()
         self.segmenter = Segmenter()
-        self.tagger = NewsNERTagger(NewsEmbedding())
+        self.tagger = NewsNERTagger(NewsEmbedding(path=embedding_path), path=ner_path)
 
     def analyze(self, text, entities, nlp_artifacts=None):
         doc = Doc(text)

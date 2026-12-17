@@ -15,6 +15,19 @@ function docker(args, check = true) {
 }
 let created = false;
 try {
+  // Overlay one harmless file in a disposable container. The image stays unchanged.
+  const archive = docker(['run','--rm','--network','none','--entrypoint','/opt/pii/bin/python',image,
+    '-B','-c','from services.pii.integrity import verified_weights; print(verified_weights()[1])']).stdout.trim();
+  assert.match(archive,/^\/opt\/pii\/lib\/python3\.12\/site-packages\/natasha\/data\/model\/slovnet_ner_news_v1\.tar$/);
+  const tampered = docker(['run','--rm','--network','none','--read-only','--tmpfs','/tmp','--tmpfs','/data',
+    '--mount','type=bind,source='+fileURLToPath(import.meta.url)+',target='+archive+',readonly',
+    '-e','PII_ANALYZER_TOKEN','-e','AUTH_PUBLIC_URL=https://criterion.test',image],false);
+  assert.equal(tampered.status,1);
+  const output = tampered.stdout + tampered.stderr;
+  assert.match(output,/PII_DETECTOR_INTEGRITY_FAILED/);
+  assert.doesNotMatch(output,/site\.starting|database\.ready|database migrations ready|starting site/i);
+  assert.ok(!output.includes(env.PII_ANALYZER_TOKEN));
+  console.log('Changed detector weights block site startup before database access.');
   docker(['volume', 'create', volume]);
   const launch = () => docker(['run', '-d', '--name', name, '--network', 'none', '--read-only', '--memory', '1536m', '--cpus', '2',
     '--tmpfs', '/tmp:rw,nosuid,size=64m', '--mount', 'type=volume,source=' + volume + ',target=/data',

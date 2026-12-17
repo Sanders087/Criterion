@@ -13,5 +13,5 @@ createServer((req,res) => {
   if (req.url === '/stop') {res.end('{}'); setTimeout(()=>process.exit(0),20);return;}
   if (pii && req.headers.authorization !== 'Bearer '+token) {res.writeHead(401).end('{}');return;}
   res.setHeader('content-type','application/json');
-  res.end(JSON.stringify(pii ? {status:'ready'} : {detectorReadyAtSiteStart,hasModelKey:!!process.env.OPENAI_API_KEY}));
+  res.end(JSON.stringify(pii ? {status:'ready',profile:'ru-contract-v2'} : {detectorReadyAtSiteStart,hasModelKey:!!process.env.OPENAI_API_KEY}));
 }).listen(pii ? 8100 : Number(process.env.PORT),'127.0.0.1');

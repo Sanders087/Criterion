@@ -247,7 +247,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 401)
         status, data = await request(app, b"", path="/health", method="GET")
         self.assertEqual(status, 200)
-        self.assertEqual(data, {"status": "ready"})
+        self.assertEqual(data, {"status": "ready", "profile": "ru-contract-v2"})
         self.assertEqual(detector.calls, 0)
 
     async def test_success_and_private_cache_policy(self):

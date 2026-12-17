@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { configuration } from '../scripts/run-with-pii.mjs';
+import { configuration, serviceStatus } from '../scripts/run-with-pii.mjs';
 
 const token = 'synthetic-process-test-token-123456789';
 const moduleUrl = new URL('../scripts/run-with-pii.mjs', import.meta.url).href;
@@ -20,8 +20,19 @@ test('shared-container config isolates Python secrets and pins the loopback endp
   assert.equal(config.siteEnv.TBANK_PASSWORD_BASE64, 'IWZpeHR1cmU=');
   for (const key of ['OPENAI_API_KEY', 'DATABASE_URL', 'RESEND_API_KEY', 'TBANK_PASSWORD_BASE64']) assert.equal(config.piiEnv[key], undefined);
   for (const extra of [{PII_ANALYZER_TOKEN:'short'}, {PII_ANALYZER_TOKEN:'x'.repeat(32)+'\n'},
-    {PORT:'8100'}, {PORT:'bad'}, {PII_ANALYZER_URL:'https://outside.test/analyze'}, {SITE_HEALTH_PATH:'//outside.test'}]) {
+    {NODE_ENV:'production', PII_PYTHON:'/tmp/python'}, {PORT:'8100'}, {PORT:'bad'}, {PII_ANALYZER_URL:'https://outside.test/analyze'}, {SITE_HEALTH_PATH:'//outside.test'}]) {
     assert.throws(() => configuration({ PII_ANALYZER_TOKEN: token, ...extra }));
+  }
+});
+
+test('the site requires the expected detector profile even on HTTP 200', async t => {
+  const config = configuration({PII_ANALYZER_TOKEN:token,NODE_ENV:'production'});
+  assert.equal(config.python,'/opt/pii/bin/python');
+  let profile;
+  t.mock.method(globalThis,'fetch',async () => Response.json({status:'ready',profile}));
+  for (profile of [undefined, 'ru-contract-v1', 'ru-contract-v2']) {
+    const {pii} = await serviceStatus(config, false);
+    assert.equal(pii.status,profile === 'ru-contract-v2' ? 'ready' : 'unavailable');
   }
 });
 

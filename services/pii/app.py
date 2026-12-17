@@ -6,6 +6,8 @@ import hmac
 import json
 import os
 
+from .detector import PROFILE, validate_texts, validate_turns
+
 MAX_BODY_BYTES = 2_000_000
 
 
@@ -41,7 +43,7 @@ class PrivacyApp:
         if not hmac.compare_digest(headers.get(b"authorization", b""), self.authorization):
             return await respond(401, {"error": "unauthorized"})
         if scope.get("path") == "/health" and scope.get("method") == "GET":
-            return await respond(200, {"status": "ready"})
+            return await respond(200, {"status": "ready", "profile": PROFILE})
         if scope.get("path") != "/analyze" or scope.get("method") != "POST":
             return await respond(404, {"error": "not_found"})
         if headers.get(b"content-type", b"").split(b";", 1)[0].strip() != b"application/json":
@@ -62,7 +64,6 @@ class PrivacyApp:
                     if not event.get("more_body"):
                         break
                 data = json.loads(body)
-                from .detector import PROFILE, validate_texts, validate_turns
                 if (not isinstance(data, dict) or set(data) != {"profile", "texts", "turns"}
                         or data["profile"] != PROFILE):
                     raise ValueError("invalid_request")

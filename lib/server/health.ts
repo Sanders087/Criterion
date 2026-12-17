@@ -41,7 +41,8 @@ async function detectorHealth() {
       return status;
     }
     // The trusted endpoint returns a small JSON object. Never retain an arbitrary body.
-    status.ready = (await readProbeJson(response, 512))?.status === 'ready';
+    const probe = await readProbeJson(response, 512);
+    status.ready = probe?.status === 'ready' && probe.profile === 'ru-contract-v2';
   } catch { /* No raw body, token, URL or cause goes into health responses. */ }
   return status;
 }

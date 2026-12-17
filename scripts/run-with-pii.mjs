@@ -16,6 +16,10 @@ export function configuration(env = process.env) {
   if (env.PII_ANALYZER_URL && env.PII_ANALYZER_URL !== endpoint) {
     throw configurationError('PII_URL_CONFIG', 'The shared container requires PII_ANALYZER_URL=' + endpoint);
   }
+  const python = env.NODE_ENV === 'production' ? '/opt/pii/bin/python' : env.PII_PYTHON || 'python';
+  if (env.PII_PYTHON && env.PII_PYTHON !== python) {
+    throw configurationError('PII_PYTHON_CONFIG', 'The shared container requires its bundled Python runtime.');
+  }
   const port = env.PORT || '3000';
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535 || Number(port) === 8100) {
     throw configurationError('PORT_CONFIG', 'PORT must be a valid site port other than 8100.');
@@ -31,7 +35,7 @@ export function configuration(env = process.env) {
     PYTHONDONTWRITEBYTECODE: '1', PYTHONUNBUFFERED: '1',
     OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1',
   });
-  return { siteEnv, piiEnv, siteHealth: 'http://127.0.0.1:' + port + healthPath };
+  return { siteEnv, piiEnv, python, siteHealth: 'http://127.0.0.1:' + port + healthPath };
 }
 
 export async function serviceStatus(config, includeSite = true) {
@@ -40,7 +44,10 @@ export async function serviceStatus(config, includeSite = true) {
       const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(2000),
         headers: { Connection: 'close', ...(pii ? { Authorization: 'Bearer ' + config.piiEnv.PII_ANALYZER_TOKEN } : {}) } });
       let ready = pii ? response.status === 200 : response.status >= 200 && response.status < 400;
-      if (pii && ready) ready = (await response.json()).status === 'ready';
+      if (pii && ready) {
+        const probe = await response.json();
+        ready = probe?.status === 'ready' && probe.profile === 'ru-contract-v2';
+      }
       else await response.body?.cancel();
       return { status: ready ? 'ready' : 'unavailable', httpStatus: response.status };
     } catch { return { status: 'unreachable' }; }
@@ -132,7 +139,7 @@ export async function supervise(siteCommand, { env = process.env, piiCommand } =
     monitorTimer.unref();
   }
   try {
-    launch(piiCommand || [env.PII_PYTHON || 'python', '-m', 'uvicorn', 'services.pii.app:create_app',
+    launch(piiCommand || [config.python, '-m', 'uvicorn', 'services.pii.app:create_app',
       '--factory', '--host', '127.0.0.1', '--port', '8100', '--workers', '1',
       '--no-access-log', '--limit-concurrency', '4'], config.piiEnv, 'PII detector');
     const deadline = Date.now() + 90_000;

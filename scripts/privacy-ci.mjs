@@ -73,7 +73,7 @@ try {
     '--tmpfs','/app/outputs:rw,mode=700,uid=10001,gid=10001,size=16m',
     '--mount','type=bind,source='+join(source,fixture)+',target=/app/'+fixture+',readonly'];
   progress('detector and 340 round trips');
-  run('docker',[...base,'--entrypoint','/opt/pii/bin/python',check,'-m','unittest','services.pii.test_pii']);
+  run('docker',[...base,'--entrypoint','/opt/pii/bin/python',check,'-m','unittest','services.pii.test_pii','services.pii.test_integrity']);
   const benchmark=JSON.parse(run('docker',[...base,check,'scripts/privacy-benchmark.mjs']));
   assert.ok(benchmark.allChecksPassed && benchmark.typescriptRoundTrips===340 &&
     benchmark.metrics.fullyCoveredSpans===818 && benchmark.metrics.damagedKeepSpans===0);
@@ -90,7 +90,9 @@ try {
   assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0);
   assert.equal(cleanRevision(),revision);
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
-    benchmarkCases:benchmark.typescriptRoundTrips,...counts};
+    benchmarkCases:benchmark.typescriptRoundTrips,profile:'ru-contract-v2',
+    weightsManifest:digest('services/pii/integrity.py'),dependencies:digest('services/pii/requirements.lock.txt'),
+    nodeDependencies:digest('pnpm-lock.yaml'),...counts};
   save(summary);
   console.log(JSON.stringify(summary));
 } catch {

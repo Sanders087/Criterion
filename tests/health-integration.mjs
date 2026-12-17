@@ -18,7 +18,7 @@ const app = await createTestApp({
         message.headers.authorization === 'Bearer '+detector && message.body === '') {
       piiCalls++;
       if (outcome === 'timeout') await delay(1800);
-      return {status:outcome === 'down'?503:200, body:JSON.stringify({ status:'ready' }), headers:{'content-type':'application/json'}};
+      return {status:outcome === 'down'?503:200, body:JSON.stringify({ status:'ready', profile:outcome==='mismatch'?'ru-contract-v1':'ru-contract-v2' }), headers:{'content-type':'application/json'}};
     }
     if (message.url === 'https://api.resend.com/emails' && message.method === 'POST') {
       mailCalls++;
@@ -62,7 +62,7 @@ try {
   assert.equal(next.components.resend.functional,true);
   assert.equal(mailCalls,1);
 
-  for (const failure of ['down','timeout']) {
+  for (const failure of ['down','timeout','mismatch']) {
     outcome = failure;
     await delay(2100);
     const unavailable = await get('ready');
@@ -70,7 +70,7 @@ try {
     assert.deepEqual(await unavailable.json(),{status:'unavailable'});
     assert.equal((await get('live')).status,200);
     const status = await (await get('integrations',auth)).json();
-    assert.equal(status.components.piiDetector.reachable,failure === 'down');
+    assert.equal(status.components.piiDetector.reachable,failure !== 'timeout');
     assert.equal(status.components.piiDetector.functional,false);
   }
   outcome = 'ready';
