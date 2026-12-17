@@ -106,9 +106,14 @@ try {
   const refunded=(await start()).payment;
   await notify(refunded,'PARTIAL_REFUNDED',{Amount:100});
   assert.equal(pending(refunded),null);
-  // Wait for the actual startup worker to deliver HTTP requests through our provider mock.
+  // The mock sees a hit before the worker consumes the response and commits
+  // its outcome to SQLite. Wait for both operations, then check exact counts.
   const deadline=Date.now()+35_000;
-  while (Date.now()<deadline && (hits.filter(hit=>hit.pa==='purchase').length<3||hits.filter(hit=>hit.ea==='payment_success').length<3)) await new Promise(resolve=>setTimeout(resolve,100));
+  const pendingDelivery=()=>hits.filter(hit=>hit.pa==='purchase').length<3 ||
+    hits.filter(hit=>hit.ea==='payment_success').length<3 ||
+    db.prepare("SELECT count(*) AS n FROM metrika_payments WHERE state='sending'").first().n>0 ||
+    db.prepare('SELECT count(*) AS n FROM metrika_purchases').first().n>0;
+  while (Date.now()<deadline && pendingDelivery()) await new Promise(resolve=>setTimeout(resolve,100));
   const checkouts=hits.filter(hit=>hit.ea==='checkout_started');
   assert.equal(checkouts.length,4,'Only newly issued attributable bank links count once');
   for(const event of checkouts){
