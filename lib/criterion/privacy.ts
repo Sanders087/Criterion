@@ -277,6 +277,9 @@ export async function protectRequest(
       for (const span of sorted) {
         const last = merged.at(-1);
         if (last && span.start < last.end) {
+          // Propagating a known answer back onto its exact source must not
+          // erase the detector type. A wider overlap still uses the union.
+          if (span.entityType === 'KNOWN' && span.start === last.start && span.end === last.end) continue;
           last.end = Math.max(last.end, span.end);
           if (last.entityType !== span.entityType) last.entityType = 'VALUE';
         } else {

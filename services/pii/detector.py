@@ -170,7 +170,7 @@ PATTERNS = {
         r"\b\d{2}\s+[а-яё]{2}\s+\d{6}\b|\b(?=[a-z\d]{0,16}[a-z])(?=[a-z\d]{0,16}\d)[a-z\d]{17}\b"
     ),
     "ADDRESS_PART": (
-        r"\b(?:деревня|село|мкр[.]|площадью(?![ \t]{1,6}\d[\d ,.]{0,20}(?:кв[.]?\s*м|м²|м2|га)\b)|шоссе|дом[ау]?|квартира|участок|посёлок|бульвар|"
+        r"\b(?:деревня|село|мкр[.]|площадью(?![ \t]{1,6}\d[\d ,.]{0,20}(?:кв[.]?\s*м|м²|м2|га)(?![\p{L}\p{N}_]))|шоссе|дом[ау]?|квартира|участок|посёлок|бульвар|"
         r"набережн\w*|адресу|улице|unit(?=\s+\d))[\s:№-]{1,6}(?=[\w№])"
         r"(?:(?:\b(?:г|ул|д|к|кв|стр|корп|обл|пос|пер|мкр|лит|просп)[.])|"
         r"(?!\b(?:стоимость|цена|срок|телефон|оплата|аванс|email|до|с)\b)[^.\n;!?]){1,140}"
@@ -271,6 +271,14 @@ _PARTIAL_NUMBER = regex.compile(r"(?<!\d)[+(]?\d(?:[\s()/.-]{0,4}\d){2,19}[)]?(?
 # Skip only this number so a later private fragment still has to be protected.
 _CONTRACT_DATE = regex.compile(r"(?:^|[.!?;\n])\s*договор\s+(?:действует|заключ[её]н)\s+до\s*$", regex.I)
 _GARAGE_NUMBER = regex.compile(r"(?:^|[.!?;\n])\s*номер\s+гаража[\s:№-]*$", regex.I)
+# Only an immediate answer to a narrowly scoped handover question can
+# be an unlabelled business date. Keep the private cue for later turns.
+_HANDOVER_QUESTION = regex.compile(
+    r"\s*[?]?\s*(?:(?:с\s+)?какого\s+(?:числа|дня)|когда)\s+"
+    r"(?:переда[её]тся\s+(?:помещение|квартира|имущество|товар|объект)|"
+    r"начинается\s+(?:аренда|на[её]м)|(?:состоится\s+)?передача\s+(?:ключей|помещения|товара))\s*[?]\s*", regex.I)
+_PRIVATE_DATE = regex.compile(r"\bдат[ау]\s+(?:рождения|выдачи)\b", regex.I)
+_BARE_DATE = regex.compile(r"\s*(?:(?:0[1-9]|[12]\d|3[01])[./](?:0[1-9]|1[0-2])[./]\d{4}|\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))[.]?\s*")
 _CONDITION = regex.compile(r"\b(?:срок|цена|сумма|аванс|стоимость|руб\w*|дней|часов)\b|[₽%]", regex.I)
 
 
@@ -278,6 +286,7 @@ def contextual_spans(texts, turns):
     # Keep only a short-lived cue from this document. Never concatenate turns
     # or compute offsets against a neighbouring user's text.
     remaining = 0
+    date_requested = date_answered = handover_question = False
     for turn in turns:
         index = turn["textIndex"]
         source = texts[index]
@@ -300,7 +309,15 @@ def contextual_spans(texts, turns):
                 if _CONDITION.search(before) or _CONDITION.match(value[match.end():].lstrip()):
                     break
                 yield index, starts[match.start()], ends[match.end() - 1]
-        if remaining and not _CONDITION.search(value):
+        # Shift the state on every turn. Require an already answered personal
+        # date question, not just a user-supplied phrase about a handover.
+        assistant = turn["role"] == "assistant"
+        bare_date = not assistant and bool(_BARE_DATE.fullmatch(value))
+        handover_date = handover_question and bare_date
+        handover_question = date_answered and assistant and bool(_HANDOVER_QUESTION.fullmatch(value))
+        date_answered = date_requested and bare_date
+        date_requested = assistant and bool(_PRIVATE_DATE.search(value))
+        if remaining and not handover_date and not _CONDITION.search(value):
             part = _CONTINUATION.search(value)
             if part:
                 yield index, starts[part.start(1)], ends[part.end(1) - 1]
@@ -333,7 +350,9 @@ def category(name, value):
 # A business term may override a weak heuristic only at the same offsets.
 # Never exempt a whole sentence, a phone, an account, a card, or a tax ID.
 _BUSINESS_DATE = regex.compile(
-    rf"\b(?:договор\s+(?:подписан|заключ[её]н|действует)|дат[аы]\s+(?:отгрузки|поставки|приёмки|оплаты))"
+    rf"\b(?:договор\s+(?:подписан|заключ[её]н|действует)|дат[аы]\s+(?:отгрузки|поставки|при[её]мки|оплаты)|"
+    rf"(?:передать|сдать|поставить)\s+(?:результат(?:\s+работ)?|товар|помещение|ключи|оборудование)"
+    rf"(?:\s+(?:нужно|необходимо|следует))?\s+(?:не\s+позднее|до))"
     rf"[\s:—-]{{1,8}}(?:с\s+)?(?P<term>{DATE})(?:\s+(?:и|по)\s+(?P<term>{DATE}))?", regex.I)
 _PRODUCT_DOCUMENT = regex.compile(
     rf"\b(?:паспорт\s+(?:оборудования|изделия|станка|холодильника|прибора|агрегата)|журнал\s+контроля)\b"
@@ -444,6 +463,9 @@ class RussianDetector:
         if any(c.isalpha() for c in text):
             for result in self.ner.analyze(text, self.ner.supported_entities):
                 value = text[result.start:result.end]
+                if (result.entity_type in ("LOCATION", "PERSON") and result.start == 0 and value == "Арендую"
+                        and regex.match(r"\s+(?:нежилое\s+)?помещение\b", text[result.end:result.end + 36], regex.I)):
+                    continue
                 if value in ("ГК", "РФ", "Приёмка", "Приемка"):
                     continue
                 if (result.start, result.end, result.entity_type) in terms:

@@ -18,6 +18,23 @@ test('Final serialization checks nested property names and escaped strings',()=>
   assert.doesNotThrow(()=>checkSerializedRequest(raw({context:'Договор с 01.03.2027 по 31.03.2027. Аванс 25%.'})));
 });
 
+test('A handover date is allowed only after a protected personal reply and an exact assistant question', () => {
+  const hidden = '[[CRITERION_PII_' + 'a'.repeat(32) + '_CONTEXT_1]]';
+  const check = (answer: string, previous = hidden, role = 'assistant', question = 'Когда передаётся квартира?') =>
+    checkSerializedRequest(JSON.stringify({messages:[{role:'system',content:'Составить'},
+      {role:'user',content:JSON.stringify({messages:[
+        {role:'assistant',text:'Назовите дату рождения нанимателя.'},
+        {role:'user',text:previous}, {role,text:question}, {role:'user',text:answer},
+      ]})}]}));
+  assert.doesNotThrow(() => check('21.11.2027.'));
+  assert.throws(() => check('21.11.2027.', 'Уточню'), rejected);
+  assert.throws(() => check('21.11.2027.', hidden, 'user'), rejected);
+  assert.throws(() => check('21.11.2027.', '17.11.1993.'), rejected);
+  assert.throws(() => check('21.11.2027.', hidden, 'assistant', 'Дата выдачи?'), rejected);
+  assert.throws(() => check('123456'), rejected);
+  assert.throws(() => check('Телефон: +7 000 111-22-33'), rejected);
+});
+
 test('Equipment labels do not disable independent checks of adjacent values',()=>{
   const check=(text:string)=>checkSerializedRequest(JSON.stringify({messages:[{role:'system',content:'Составить'},
     {role:'user',content:JSON.stringify({context:text})}]}));

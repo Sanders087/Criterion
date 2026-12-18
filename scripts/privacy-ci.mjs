@@ -98,6 +98,9 @@ try {
   assert.ok(holdout.examples===36 && holdout.requests===45 && holdout.leaks===0 && holdout.changedTerms===0);
   assert.ok(holdout.precision?.requests===50 && holdout.precision.leaks===0 &&
     holdout.precision.changedCases<=10 && holdout.precision.changedTerms<=11);
+  assert.ok(holdout.recheck?.examples===32 && holdout.recheck.requests===40 && holdout.recheck.leaks===0 &&
+    holdout.recheck.secretRanges===24 && holdout.recheck.keepRanges===48 &&
+    holdout.recheck.changedCases===3 && holdout.recheck.changedTerms===3);
   const command=[...base,check,'tests/privacy-corpus.mjs','--embedded-python'];
   progress('negative control');
   run('docker',[...command,'--reject-control'],{status:42,marker:'SYNTHETIC_LEAK_REJECTED'});

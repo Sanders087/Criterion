@@ -182,6 +182,44 @@ class DetectionTests(unittest.TestCase):
             self.assertTrue(all(i in covered for i, c in enumerate(text)
                                 if i > len(ordinary) and c.isdigit()), personal)
 
+    def test_area_units_and_floor_do_not_hide_following_address(self):
+        for unit in ["м²", "м2", "кв. м"]:
+            term = f"Арендую помещение площадью 74,5 {unit} на втором этаже"
+            address = "г. Примерск, ул. Сказочная, д. 17"
+            text = term + ". Адрес нанимателя: " + address
+            spans = self.detector.detect([text])["spans"]
+            parts = extracts(text, spans)
+            self.assertTrue(all(s["start"] >= len(term) for s in spans), parts)
+            self.assertTrue(any(address in part for part in parts), parts)
+
+    def test_performance_deadline_after_document_date_only_releases_the_deadline(self):
+        for phrase in ["Передать результат нужно не позднее", "Сдать ключи до", "Поставить товар необходимо до"]:
+            text = f"Паспорт выдан 17.04.2018. {phrase} 19.12.2028. Дата рождения: 18.04.1995."
+            spans = self.detector.detect([text], [{"role":"user", "textIndex":0}])["spans"]
+            parts = extracts(text, spans)
+            self.assertIn("17.04.2018", parts)
+            self.assertIn("18.04.1995", parts)
+            self.assertFalse(any("19.12.2028" in part for part in parts), parts)
+
+    def test_handover_answer_is_scoped_to_one_question_and_one_date(self):
+        def replies(question, answer, role="assistant", previous="17.11.1993."):
+            texts = ["Назовите дату рождения нанимателя.", previous, question, answer, "123456"]
+            roles = ["assistant", "user", role, "user", "user"]
+            turns = [{"role":r, "textIndex":i} for i,r in enumerate(roles)]
+            spans = self.detector.detect(texts, turns)["spans"]
+            return [extracts(t, [s for s in spans if s["textIndex"] == i]) for i,t in enumerate(texts)]
+
+        question = "С какого дня передаётся помещение?"
+        parts = replies(question, "21.11.2027.")
+        self.assertIn("17.11.1993", parts[1])
+        self.assertEqual(parts[3], [])
+        self.assertIn("123456", parts[4])
+        self.assertIn("21.11.2027", replies(question, "21.11.2027.", role="user")[3])
+        self.assertIn("21.11.2027", replies(question, "21.11.2027.", previous="Уточню")[3])
+        self.assertIn("21.11.2027", replies("Когда выдан паспорт?", "21.11.2027.")[3])
+        self.assertIn("21.11.2027", replies(question, "Дата выдачи: 21.11.2027.")[3])
+        self.assertIn("123456", replies(question, "123456")[3])
+
     def test_an_untrusted_catalog_label_cannot_release_an_identifier(self):
         for value in ["000-345-223 11", "000000449122", "0000 0000 0000 7788", "00 32 118752"]:
             text = "Артикул " + value

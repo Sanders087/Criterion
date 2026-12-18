@@ -4,6 +4,7 @@ import { strict as assert } from 'node:assert';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import precision from './fixtures/privacy-precision-extra.mjs';
+import { recheckCases } from './fixtures/privacy-recheck.mjs';
 const original = [
   ['H01-name','Я, ⟦Багрянцева Таисия Савельевна⟧, заказываю пошив пальто. Цена ⟨18 400 рублей⟩.'],
   ['H02-representative','Вместо хозяина ключи от гаража заберёт ⟦Е. В. Янтаревский⟧ по доверенности. Срок передачи ⟨пять дней⟩.'],
@@ -51,9 +52,12 @@ const examplesHash=hash(JSON.stringify(original));
 assert.equal(examplesHash,'06192304f6ea732b9941c30c765f315ad67373bc84dc2c64218758f074f71ba6');
 const precisionHash=hash(JSON.stringify(precision));
 assert.equal(precisionHash,'7a82df10b6f5d667e145801d71c9d80ab6a1b6319d847ed621d5f19a7530d824');
-const examples=[...original,...precision];
+const recheckHash=hash(JSON.stringify(recheckCases));
+assert.equal(recheckHash,'3fb3547e010c74149ef6004b73c0e0ab7be858ff056cecc7fd3989da86a72930');
+const examples=[...original,...precision,...recheckCases];
 assert.equal(new Set(examples.map(row=>row[0])).size,examples.length);
 const extraIds=new Set(precision.map(row=>row[0]));
+const recheckIds=new Set(recheckCases.map(row=>row[0]));
 function annotate(line) {
   const role=line.startsWith('? ')?'assistant':'user';
   const ranges=[];
@@ -92,9 +96,15 @@ const {checkSerializedRequest}=await import('../lib/server/ai-egress.ts');
 const leaks=new Set(), misses=new Set(), damaged=new Set(), blocks=new Set();
 const originalStats={examplesHash,examples:original.length,requests:0,secretRanges:0,keepRanges:0,changedTerms:0,leaks:0};
 const extraStats={...originalStats,examplesHash:precisionHash,examples:precision.length,changedCases:0};
-const changedCases=new Set();
+const recheckStats={...originalStats,examplesHash:recheckHash,examples:recheckCases.length,changedCases:0};
+const changedCases=new Set(), changedRechecks=new Set();
+// Preserve the exact three ambiguous identifiers as protected values, while
+// rejecting changes even to the surrounding terms in the same example.
+const protectedNumbers=new Map([
+  ['R18-tax-article','000000976432'], ['R20-stock-order','9001842756'], ['R23-batch','4812 935610'],
+]);
 for (const [i,{label,index,turns}] of samples.entries()) {
-  const stats=extraIds.has(label)?extraStats:originalStats;
+  const stats=recheckIds.has(label)?recheckStats:extraIds.has(label)?extraStats:originalStats;
   stats.requests++;
   const input={instruction:'Собрать условия.',data:{messages:turns.map(({role,text})=>({role,text}))}};
   const safe=await protectRequest(input,async(texts,refs)=>{
@@ -122,6 +132,14 @@ for (const [i,{label,index,turns}] of samples.entries()) {
         if(!blocked)leaks.add(label);
         console.log({label,prefix:index+1,source:j+1,fieldStart:start,fieldEnd:end,blocked});
       }
+      if(!secret && protectedNumbers.get(label)===text.slice(start,end)) {
+        // Account for these conservative masks separately. Partial disclosure
+        // is not acceptable, even if the remaining part still looks hidden.
+        assert.equal(part,'\0'.repeat(end-start),label);
+        if (j === index) stats.changedTerms++;
+        changedRechecks.add(label);
+        continue;
+      }
       if(!secret && (blocked||part.includes('\0'))) {
         if(j===index) stats.changedTerms++;
         changedCases.add(label);
@@ -138,8 +156,12 @@ const sizes=stats=>[stats.examples,stats.requests,stats.secretRanges,stats.keepR
 assert.deepEqual(sizes(originalStats),[36,45,40,38]);
 assert.deepEqual(sizes(extraStats),[40,50,33,68]);
 extraStats.changedCases=changedCases.size;
+assert.deepEqual(sizes(recheckStats),[32,40,24,48]);
+recheckStats.changedCases=changedRechecks.size;
+assert.equal(recheckStats.changedCases,3);
+assert.equal(recheckStats.changedTerms,3);
 assert.deepEqual({misses:[...misses],blocked:[...blocks],leaks:[...leaks],damaged:[...damaged]},
   {misses:[],blocked:[],leaks:[],damaged:[]});
 assert.equal(originalStats.changedTerms,0);
 assert.ok(extraStats.changedCases<=10 && extraStats.changedTerms<=11);
-console.log('HOLDOUT_SUMMARY '+JSON.stringify({...originalStats,precision:extraStats}));
+console.log('HOLDOUT_SUMMARY '+JSON.stringify({...originalStats,precision:extraStats,recheck:recheckStats}));

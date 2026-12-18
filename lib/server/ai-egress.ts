@@ -51,6 +51,20 @@ function inspect(value: unknown): void {
   }
 }
 
+// Only a standalone date can answer a handover question. The preceding
+// private date must already have been replaced by a single scoped token.
+type Turn = {role:string; text:string};
+const personalDate = /дат[ау]\s+(?:рождения|выдачи)/iu;
+const maskedDate = /^\s*\[\[CRITERION_PII_[a-f0-9]{32}_(?:CONTEXT|BIRTH_DATE|ISSUE_DATE)_\d+\]\][.]?\s*$/;
+const handover = /^\s*\??\s*(?:(?:с\s+)?какого\s+(?:числа|дня)|когда)\s+(?:переда[её]тся\s+(?:помещение|квартира|имущество|товар|объект)|начинается\s+(?:аренда|на[её]м)|(?:состоится\s+)?передача\s+(?:ключей|помещения|товара))\s*\?\s*$/iu;
+const calendarDate = /^(?:(?:0[1-9]|[12]\d|3[01])[./](?:0[1-9]|1[0-2])[./]\d{4}|\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\.?$/;
+function isHandoverDate(messages: Turn[], i: number, text: string) {
+  return i >= 3 && messages[i].role === 'user' && calendarDate.test(text) &&
+    messages[i-1].role === 'assistant' && handover.test(messages[i-1].text) &&
+    messages[i-2].role === 'user' && maskedDate.test(messages[i-2].text) &&
+    messages[i-3].role === 'assistant' && personalDate.test(messages[i-3].text);
+}
+
 export function checkSerializedRequest(body: string) {
   if (body.length > 3_000_000) reject();
   const {messages} = JSON.parse(body);
@@ -59,10 +73,12 @@ export function checkSerializedRequest(body: string) {
   const data = JSON.parse(messages[1].content);
   inspect(data);
   let pending = 0;
-  for (const message of data.messages ?? []) {
+  const turns = data.messages ?? [];
+  for (const [i, message] of turns.entries()) {
     const text = scan(message.text).trim();
-    if (/(?:паспорт|серия|снилс|телефон|карта|дата рождения|дата выдачи|номер свидетельства)/i.test(text)) pending = 4;
-    if (pending && /^(?:(?:номер|дальше|продолжение|серия|от|дата)\s*)?[\s:№-]*[+(\d][\d \t()./-]{2,30}[.!]?$/i.test(text)) reject();
+    if (personalDate.test(text) || /(?:паспорт|серия|снилс|телефон|карта|номер свидетельства)/i.test(text)) pending = 4;
+    if (pending && /^(?:(?:номер|дальше|продолжение|серия|от|дата)\s*)?[\s:№-]*[+(\d][\d \t()./-]{2,30}[.!]?$/i.test(text)
+        && !isHandoverDate(turns,i,text)) reject();
     if (pending && message.role === 'user') pending--;
   }
 }
