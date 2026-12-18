@@ -90,7 +90,9 @@ test('Private signatures, placeholders and daily sanctions are checked in their 
   assert.deepEqual(codes(doc),['meaning-signature','meaning-template','meaning-penalty']);
   doc.sections[1].content='Сторона [вносит / не вносит] аванс.';
   doc.sections[2].content='За нарушение срока оплаты начисляются пени за каждый календарный день.';
-  assert.deepEqual(codes(doc,'Подписание через представителя по доверенности.'),[]);
+  const signing='Подписание через представителя по доверенности.';
+  assert.deepEqual(codes(doc,signing),['meaning-payment-penalty']);
+  assert.deepEqual(codes(doc,signing+' '+doc.sections[2].content),[]);
 });
 
 test('Sending the act needs its own confirmed deadline, even when review takes the same number of days',()=>{
@@ -127,6 +129,20 @@ test('Payment and service penalties require independent rates and one combined s
   assert.deepEqual(codes(doc,payment),['meaning-penalty']);
   assert.deepEqual(codes(doc,service),[]);
   doc.sections[0].content='Пени за просрочку оплаты в размере <…>%.';
+  assert.deepEqual(codes(doc),[]);
+});
+
+test('Leaving the rate blank does not settle how often a service penalty accrues',()=>{
+  const text='За нарушение срока оказания услуг начисляются пени в размере <…> от стоимости услуг за каждый день просрочки.';
+  const doc=example('Размер пеней ещё не согласован.',section('liability',text));
+  const result=consistencyIssues(doc);
+  assert.deepEqual(result.map(i=>i.id),['meaning-penalty']);
+  assert.match(result[0].detail,/ежедневное начисление/);
+  assert.doesNotMatch(result[0].detail,/ставку/);
+  assert.deepEqual(codes(doc,'За нарушение срока оказания услуг начисляются пени за каждый день.'),[]);
+  doc.sections[0].content=text.replace('срока оказания услуг','срока оплаты');
+  assert.deepEqual(codes(doc,text),['meaning-payment-penalty']);
+  doc.sections[0].content=text.replace('за каждый день просрочки','[за каждый день просрочки / однократно]');
   assert.deepEqual(codes(doc),[]);
 });
 

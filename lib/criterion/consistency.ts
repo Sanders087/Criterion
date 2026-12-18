@@ -221,20 +221,24 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
   const template = lines.find(({text})=>/\[иные (?:права|обязанности)[^\]]{0,110}императивн/.test(text));
   if (template) add('template', template.id, 'Осталась подсказка шаблона',
     'Проверьте незаполненные указания об иных правах или обязанностях. Замените их согласованным текстом или удалите.', 'medium');
+  // A blank rate does not make an explicit daily charge undecided.
+  const explicitPeriod = (text:string) => daily.test(text) &&
+    !uncertain.test(text.replace(/(?:в размере |ставк[аи] )<…>\s*%?/g, ''));
   const liability = [...evidence, ...(doc.mode === 'form' ? clauses(doc.facts.liability ?? '') : [])];
   for (const kind of ['service','payment'] as const) {
-    const terms = lines.filter(({text})=>penaltyKind(text)===kind && !uncertain.test(text));
+    const terms = lines.filter(({text})=>penaltyKind(text)===kind);
     if (!terms.length) continue;
     const source = liability.filter(line=>penaltyKind(line)===kind);
     const agreed = source.find(line=>uncertain.test(line) || penaltyRate(line)!==undefined);
     const rate = agreed && !uncertain.test(agreed) ? penaltyRate(agreed) : undefined;
-    const unconfirmed = terms.find(({text})=>penaltyRate(text)!==undefined && penaltyRate(text)!==rate);
-    const period = kind==='service' && terms.find(({text})=>daily.test(text)) &&
-      !source.some(line=>!uncertain.test(line) && daily.test(line));
-    if (!unconfirmed && !period) continue;
+    const unconfirmed = terms.find(({text})=>!uncertain.test(text) && penaltyRate(text)!==undefined && penaltyRate(text)!==rate);
+    const period = !source.some(explicitPeriod)
+      ? terms.find(({text})=>explicitPeriod(text)) : undefined;
+    const finding = unconfirmed ?? period;
+    if (!finding) continue;
     const reason = kind==='service' ? 'за просрочку исполнения' : 'за просрочку оплаты';
     const what = unconfirmed ? (period ? 'ставку и ежедневное начисление' : 'ставку') : 'ежедневное начисление';
-    add(kind==='service' ? 'penalty' : 'payment-penalty', (unconfirmed ?? terms[0]).id,
+    add(kind==='service' ? 'penalty' : 'payment-penalty', finding.id,
       'Сверьте неустойку ' + reason, 'Подтвердите ' + what + ' неустойки ' + reason +
       '. Согласование санкций за другое нарушение не определяет это условие.', 'medium');
   }
