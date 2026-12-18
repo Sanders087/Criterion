@@ -1,3 +1,4 @@
+import { CRITERION_TEMPLATE } from './templates.ts';
 import { PrivacyError } from './privacy.ts';
 
 export const ROLE_INSTRUCTION =
@@ -12,6 +13,32 @@ type Slot = typeof slots[number];
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 function invalid(): never { throw new PrivacyError('PII_ROLE_MISMATCH', 'pii_restoration'); }
+
+// Work only with the already protected data role. The same two references
+// must still pass checkRoleReferences in both responses, including the audit.
+export function bindPersonalSigners(request: unknown): unknown {
+  const data = record(request), facts = record(data?.facts);
+  if (!data || data.requestedChange || !Array.isArray(data.expectedSections) || !Array.isArray(data.messages)) return request;
+  const a = facts?.partyA, b = facts?.partyB;
+  if (typeof a !== 'string' || typeof b !== 'string' ||
+      !/^\[\[CRITERION_PII_[a-f0-9]{32}_PARTYA_\d+\]\]$/.test(a) ||
+      !/^\[\[CRITERION_PII_[a-f0-9]{32}_PARTYB_\d+\]\]$/.test(b)) return request;
+
+  const last = record(data.messages.findLast(m => record(m)?.role === 'user'))?.text;
+  if (typeof last !== 'string' ||
+      !/(?:^|[.!?\n])\s*(?:подписывать будем лично|подписываем лично|обе стороны действуют от своего имени)\s*(?:[.!]|$)/iu.test(last) ||
+      /доверенност|представител|в лице/iu.test(last)) return request;
+
+  const preamble = CRITERION_TEMPLATE.find(s => s.id === 'parties');
+  const sections = data.expectedSections.map(raw => {
+    const section = record(raw);
+    if (!preamble || section?.id !== preamble.id || section.content !== preamble.content) return raw;
+    const parts = preamble.content.split('<…>, в лице <…>, действующего на основании <…>');
+    if (parts.length !== 3) return raw;
+    return { ...section, content: parts[0] + a + parts[1] + b + parts[2] };
+  });
+  return { ...data, expectedSections: sections };
+}
 
 // Check the model's original references before releasing any restored data.
 // Only known fields and canonical section IDs have a server-defined layout.

@@ -217,15 +217,47 @@ test('Party slots stay distinct for namesakes and preserve the exact form used b
   assert.equal(calls.providerCalls,2);
 });
 
+test('Personal signing binds the two masked references in the built-in preamble only', async () => {
+  for (const scenario of ['personal', 'representative', 'revision', 'custom', 'assistant', 'negated']) {
+    const doc = document();
+    doc.facts.partyB = 'Другая сторона';
+    doc.messages.push({ id:'last', role:scenario === 'assistant' ? 'assistant' : 'user', at:'2026-12-18',
+      text:scenario === 'representative' ? 'Заказчик действует по доверенности.' :
+        scenario === 'negated' ? 'Не будем подписывать лично.' : 'Город оставьте незаполненным. Подписывать будем лично.' });
+    const template = [{id:'parties',title:'Стороны',content:'Свой текст'}, {id:'subject',title:'Предмет',content:'Работы'},
+      {id:'details',title:'Подписи',content:'Подписи'}];
+    const materials = {...EMPTY_MATERIALS, template:scenario === 'custom' ? JSON.stringify(template) : ''};
+    if (scenario === 'revision') doc.sections = template;
+    const calls = await withGateway(({facts:f,expectedSections},body) => {
+      const preamble = expectedSections[0].content;
+      assert.doesNotMatch(JSON.parse(body).messages[0].content, /CRITERION_PII_[a-f0-9]{32}/);
+      if (scenario === 'personal') {
+        assert.deepEqual(preamble.match(/\[\[CRITERION_PII_\w+\]\]/g),[f.partyA, f.partyB]);
+        assert.doesNotMatch(preamble, /в лице|на основании/);
+      } else if (['custom','revision'].includes(scenario)) assert.equal(preamble, 'Свой текст');
+      else assert.match(preamble, /^<…>, в лице/);
+      return completion({sections:expectedSections.map(s => ({ ...s,content:s.id === 'parties'
+        ? scenario === 'personal' ? preamble : f.partyA + ' и ' + f.partyB
+        : s.id === 'details' ? f.detailsA : s.content })),issues:[]});
+    },async () => {
+      const result = await generate(runtime,doc,materials,scenario === 'revision' ? 'Уточнить цену' : undefined);
+      assert.ok(result.sections[0].content.includes(doc.facts.partyA) && result.sections[0].content.includes(doc.facts.partyB));
+    });
+    assert.equal(calls.providerCalls,2);
+  }
+});
+
 test('Missing, duplicate, displaced or swapped references abort before the next request', async () => {
-  for (const scenario of ['missing','duplicate','swap','relocate','second','interview']) {
+  for (const scenario of ['missing','preamble','duplicate','swap','relocate','second','interview']) {
     const doc = document();
     doc.facts.partyB = 'Другой участник';
     doc.facts.detailsB = 'Реквизиты покупателя';
+    if (scenario === 'preamble') doc.messages.push({id:'sign',role:'user',text:'Подписывать будем лично.',at:'2026-12-18'});
     const before = structuredClone(doc);
     const calls = await withGateway(({facts:f,expectedSections},_body,call) => {
       if (scenario === 'interview') return completion({reply:'Готово', facts:{partyA:f.partyB}, ready:false});
-      const parties = scenario === 'swap' ? [f.partyB,f.partyA] : [f.partyA,f.partyB];
+      if (scenario === 'preamble') assert.ok(expectedSections[0].content.includes(f.partyA));
+      const parties = scenario === 'preamble' ? ['<…>', '<…>'] : scenario === 'swap' ? [f.partyB,f.partyA] : [f.partyA,f.partyB];
       const details = scenario === 'missing' ? [f.detailsB] : scenario === 'duplicate'
         ? [f.detailsB,f.detailsA,f.detailsA] : scenario === 'second' && call === 2
         ? [f.detailsA,f.detailsB] : [f.detailsB,f.detailsA];
