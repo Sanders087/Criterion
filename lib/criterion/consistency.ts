@@ -77,6 +77,22 @@ function advanceDue(line: string) {
   return /аванс|предоплат/.test(part) && deadline.test(part);
 }
 
+// Do not borrow the customer's review deadline for the supplier's delivery of
+// the act. Ambiguous clauses with several durations are left for manual review.
+const sendAct = /(?:представ|предостав|направ|отправ|высл|переда)[а-я]* (?:заказчику |клиенту )?акт(?:а)?(?![а-я])|акт (?:направля|представля|переда|отправля)[а-я]*/;
+const uncertain = /\[|<…>|(?:^| )или |не согласован|не определен|не утвержден|не применя|не начисля|не установ|не предусмотр/;
+const daily = /за каждый (?:календарный |рабочий )?день|ежедневно/;
+function penaltyKind(line:string) {
+  if (!/(?:^| )пен(?:и|ю|я|ей)(?![а-я])|неустойк/.test(line)) return;
+  const service = /(?:просрочк|срок)[а-я]* (?:выполнения работ|оказания услуг)/.test(line);
+  const payment = /(?:просрочк|срок)[а-я]* (?:оплат|платеж|расчет)|несвоевременн[а-я]* оплат/.test(line);
+  if (service !== payment) return service ? 'service' : 'payment';
+}
+function penaltyRate(line:string) {
+  const values = [...line.matchAll(/(?<![\d.,])(\d{1,3}(?:[.,]\d{1,4})?) *%/g)];
+  if (values.length === 1) return Number(values[0][1].replace(',','.'));
+}
+
 export function consistencyIssues(doc: Contract, sections: Section[] = doc.sections, change?: string): Issue[] {
   const result: Issue[] = [];
   const add = (code:string, sectionId:string, title:string, detail:string, severity:Issue['severity']='high') => {
@@ -122,6 +138,12 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
     add('advance-due', advanceTerm.id, 'Уточните срок внесения аванса',
       'В тексте указан срок предоплаты. Проверьте его отдельно от срока окончательного расчёта.', 'medium');
   if (doc.kind === 'services') {
+    const source = [...evidence, ...(doc.mode === 'form' ? clauses(doc.facts.acceptance ?? '') : [])];
+    const act = source.find(line=>sendAct.test(line) && (uncertain.test(line) || days(line,sendAct)));
+    const agreed = act && !uncertain.test(act) ? days(act,sendAct) : undefined;
+    const sent = lines.find(({text})=>!uncertain.test(text) && !!days(text,sendAct) && days(text,sendAct)!==agreed);
+    if (sent) add('act-delivery',sent.id,'Уточните срок передачи акта',
+      'Подтвердите срок, в который исполнитель направляет акт. Срок проверки акта заказчиком согласуется отдельно.', 'medium');
     compare('support', s=>duration(s,support), 'Расходятся часы удалённой поддержки',
       'Согласуйте количество часов и уточните, это точный объём, минимум или максимум.');
     compare('visit', s=>duration(s,visit), 'Проверьте длительность выезда',
@@ -138,6 +160,21 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
     if (extra && ![...evidence, ...clauses(doc.facts.payment ?? '')].some(excessPayment))
       add('extra-due', extra.id, 'Уточните оплату дополнительных выездов',
         'Отдельный срок оплаты выезда не подтверждён в исходных условиях. Уточните, действует ли общий порядок расчётов.', 'medium');
+  }
+
+  // Inspect the standard signature block independently of the preamble.
+  // A full-document name match alone misses omissions in this section.
+  const details = sections.find(s=>s.id==='details' && s.title.trim().toUpperCase()==='РЕКВИЗИТЫ И ПОДПИСИ СТОРОН');
+  if (details && doc.mode==='ai' && !doc.materialsSnapshot?.template?.trim()) {
+    const {partyA,partyB} = doc.facts;
+    if (partyA?.trim() && partyB?.trim()) {
+      const both = partyA===partyB ? details.content.indexOf(partyA)!==details.content.lastIndexOf(partyA)
+        : details.content.includes(partyA) && details.content.includes(partyB);
+      const signed = (details.content.match(/(?:^|[\s(])подпись(?=\s|[:)/_]|$)/giu) ?? []).length;
+      if (!both || signed < 2)
+        add('details', details.id, 'Проверьте реквизиты и подписи обеих сторон',
+          'В разделе должны быть указаны обе стороны и предусмотрено место для каждой подписи. Проверьте, кому принадлежат реквизиты.');
+    }
   }
 
   const parties = sections.find(s=>s.id==='parties');
@@ -158,12 +195,23 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
   const template = lines.find(({text})=>/\[иные (?:права|обязанности)[^\]]{0,110}императивн/.test(text));
   if (template) add('template', template.id, 'Осталась подсказка шаблона',
     'Проверьте незаполненные указания об иных правах или обязанностях. Замените их согласованным текстом или удалите.', 'medium');
-  const dailyServicePenalty = (s:string) => /просрочк[а-я]* оказания услуг|срок[а-я]* (?:выполнения работ|оказания услуг)/.test(s)
-    && /пени|пеню|неустойк/.test(s) && /за каждый (?:календарный |рабочий )?день|ежедневно/.test(s);
-  const penalty = lines.find(({text})=>dailyServicePenalty(text));
-  if (penalty && ![...evidence, ...clauses(doc.facts.liability ?? '')].some(dailyServicePenalty))
-    add('penalty', penalty.id, 'Сверьте период начисления неустойки',
-      'Подтвердите ежедневное начисление за просрочку исполнения. Условия о просрочке оплаты могут отличаться.', 'medium');
+  const liability = [...evidence, ...(doc.mode === 'form' ? clauses(doc.facts.liability ?? '') : [])];
+  for (const kind of ['service','payment'] as const) {
+    const terms = lines.filter(({text})=>penaltyKind(text)===kind && !uncertain.test(text));
+    if (!terms.length) continue;
+    const source = liability.filter(line=>penaltyKind(line)===kind);
+    const agreed = source.find(line=>uncertain.test(line) || penaltyRate(line)!==undefined);
+    const rate = agreed && !uncertain.test(agreed) ? penaltyRate(agreed) : undefined;
+    const unconfirmed = terms.find(({text})=>penaltyRate(text)!==undefined && penaltyRate(text)!==rate);
+    const period = kind==='service' && terms.find(({text})=>daily.test(text)) &&
+      !source.some(line=>!uncertain.test(line) && daily.test(line));
+    if (!unconfirmed && !period) continue;
+    const reason = kind==='service' ? 'за просрочку исполнения' : 'за просрочку оплаты';
+    const what = unconfirmed ? (period ? 'ставку и ежедневное начисление' : 'ставку') : 'ежедневное начисление';
+    add(kind==='service' ? 'penalty' : 'payment-penalty', (unconfirmed ?? terms[0]).id,
+      'Сверьте неустойку ' + reason, 'Подтвердите ' + what + ' неустойки ' + reason +
+      '. Согласование санкций за другое нарушение не определяет это условие.', 'medium');
+  }
   return result;
 }
 

@@ -221,6 +221,7 @@ test('Personal signing binds the two masked references in the built-in preamble 
   for (const scenario of ['personal', 'representative', 'revision', 'custom', 'assistant', 'negated']) {
     const doc = document();
     doc.facts.partyB = 'Другая сторона';
+    doc.facts.detailsB = 'Иные реквизиты';
     doc.messages.push({ id:'last', role:scenario === 'assistant' ? 'assistant' : 'user', at:'2026-12-18',
       text:scenario === 'representative' ? 'Заказчик действует по доверенности.' :
         scenario === 'negated' ? 'Не будем подписывать лично.' : 'Город оставьте незаполненным. Подписывать будем лично.' });
@@ -234,14 +235,23 @@ test('Personal signing binds the two masked references in the built-in preamble 
       if (scenario === 'personal') {
         assert.deepEqual(preamble.match(/\[\[CRITERION_PII_\w+\]\]/g),[f.partyA, f.partyB]);
         assert.doesNotMatch(preamble, /в лице|на основании/);
+        const details = expectedSections.find(s=>s.id==='details')!.content;
+        assert.deepEqual(details.match(/\[\[CRITERION_PII_\w+\]\]/g),[f.partyB,f.detailsB,f.partyA,f.detailsA]);
+        assert.equal(details.match(/Подпись: _+/g)?.length, 2);
+        assert.ok(details.startsWith('Заказчик: ' + f.partyB));
       } else if (['custom','revision'].includes(scenario)) assert.equal(preamble, 'Свой текст');
       else assert.match(preamble, /^<…>, в лице/);
       return completion({sections:expectedSections.map(s => ({ ...s,content:s.id === 'parties'
         ? scenario === 'personal' ? preamble : f.partyA + ' и ' + f.partyB
-        : s.id === 'details' ? f.detailsA : s.content })),issues:[]});
+        : s.id === 'details' && scenario !== 'personal' ? f.detailsB + ' и ' + f.detailsA : s.content })),issues:[]});
     },async () => {
       const result = await generate(runtime,doc,materials,scenario === 'revision' ? 'Уточнить цену' : undefined);
       assert.ok(result.sections[0].content.includes(doc.facts.partyA) && result.sections[0].content.includes(doc.facts.partyB));
+      if (scenario === 'personal') {
+        const details = result.sections.find(s=>s.id==='details')!.content;
+        assert.ok(details.includes('Исполнитель: ' + doc.facts.partyA + '\n' + doc.facts.detailsA));
+        assert.ok(details.includes('Заказчик: ' + doc.facts.partyB + '\n' + doc.facts.detailsB));
+      }
     });
     assert.equal(calls.providerCalls,2);
   }

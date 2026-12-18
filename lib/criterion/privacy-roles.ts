@@ -1,3 +1,4 @@
+import { fields, KINDS } from './domain.ts';
 import { CRITERION_TEMPLATE } from './templates.ts';
 import { PrivacyError } from './privacy.ts';
 
@@ -30,8 +31,20 @@ export function bindPersonalSigners(request: unknown): unknown {
       /доверенност|представител|в лице/iu.test(last)) return request;
 
   const preamble = CRITERION_TEMPLATE.find(s => s.id === 'parties');
+  const details = CRITERION_TEMPLATE.find(s => s.id === 'details');
+  const da = facts?.detailsA, db = facts?.detailsB;
+  const kind = KINDS.find(k => k.id === data.kind && k.id !== 'other');
   const sections = data.expectedSections.map(raw => {
     const section = record(raw);
+    if (kind && details && section?.id === details.id && section.content === details.content &&
+        typeof da === 'string' && typeof db === 'string' &&
+        /^\[\[CRITERION_PII_[a-f0-9]{32}_DETAILSA_\d+\]\]$/.test(da) &&
+        /^\[\[CRITERION_PII_[a-f0-9]{32}_DETAILSB_\d+\]\]$/.test(db)) {
+      const [roleA,roleB] = fields(kind.id);
+      const signature = '\nПодпись: ____________________';
+      return { ...section, content: roleB.label + ': ' + b + '\n' + db + signature + '\n\n' +
+        roleA.label + ': ' + a + '\n' + da + signature };
+    }
     if (!preamble || section?.id !== preamble.id || section.content !== preamble.content) return raw;
     const parts = preamble.content.split('<…>, в лице <…>, действующего на основании <…>');
     if (parts.length !== 3) return raw;

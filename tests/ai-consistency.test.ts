@@ -93,6 +93,52 @@ test('Private signatures, placeholders and daily sanctions are checked in their 
   assert.deepEqual(codes(doc,'Подписание через представителя по доверенности.'),[]);
 });
 
+test('Sending the act needs its own confirmed deadline, even when review takes the same number of days',()=>{
+  const doc=example('Заказчик рассматривает акт в течение 5 рабочих дней.',
+    section('dutiesA','2.1.2. Представлять Заказчику акт сдачи-приёмки ежемесячно в течение 5 (пяти) рабочих дней.'),
+    section('dutiesB','Заказчик рассматривает акт в течение пяти рабочих дней.'));
+  doc.facts.acceptance='Представить акт в течение 5 рабочих дней.';
+  assert.deepEqual(codes(doc),['meaning-act-delivery']);
+  assert.deepEqual(codes(doc,'Направить акт за 5 календарных дней.'),['meaning-act-delivery']);
+  assert.deepEqual(codes(doc,'Исполнитель направляет акт в течение пяти рабочих дней.'),[]);
+  doc.sections[0].content='Исполнитель направляет акт в течение <…> рабочих дней.';
+  assert.deepEqual(codes(doc),[]);
+});
+
+test('Payment and service penalties require independent rates and one combined service warning',()=>{
+  const service='За нарушение срока оказания услуг начисляются пени 0,1% за каждый день.';
+  const payment='В случае нарушения срока оплаты начисляются пени 0,1% за каждый календарный день.';
+  const doc=example('',section('liability',service+'\n'+payment));
+  doc.facts.liability=service+' '+payment;
+  assert.deepEqual(codes(doc),['meaning-penalty','meaning-payment-penalty']);
+  assert.match(consistencyIssues(doc)[0].detail,/ставку и ежедневное/);
+  assert.deepEqual(codes(doc,payment),['meaning-penalty']);
+  assert.deepEqual(codes(doc,service),['meaning-payment-penalty']);
+  assert.deepEqual(codes(doc,service+' '+payment.replace('0,1%','0.10 %')),[]);
+  assert.deepEqual(codes(doc,service+' '+payment.replace('0,1%','0,2%')),['meaning-payment-penalty']);
+  assert.deepEqual(codes(doc,service+' '+payment.replace('0,1%','[0,1% / 0,2%]')),['meaning-payment-penalty']);
+  doc.sections[0].content=service.replace(' за каждый день','');
+  assert.deepEqual(codes(doc,payment),['meaning-penalty']);
+  assert.deepEqual(codes(doc,service),[]);
+  doc.sections[0].content='Пени за просрочку оплаты в размере <…>%.';
+  assert.deepEqual(codes(doc),[]);
+});
+
+test('Names in the preamble alone do not satisfy the standard signature block',()=>{
+  const d=example('Подписывать будем лично.',section('parties','Иванов и Петров.'),section('details','Заказчик:\nТелефон\nИсполнитель:\nТелефон'));
+  d.sections[1].title='РЕКВИЗИТЫ И ПОДПИСИ СТОРОН';
+  d.facts={partyA:'Иванов',partyB:'Петров'};
+  assert.deepEqual(codes(d),['meaning-details']);
+  d.sections[1].content='Заказчик: Петров\nПодпись: ____\nИсполнитель: Иванов';
+  assert.deepEqual(codes(d),['meaning-details']);
+  d.sections[1].content+='\nПодпись: ____';
+  assert.deepEqual(codes(d),[]);
+  d.facts.partyB=d.facts.partyA;
+  assert.deepEqual(codes(d),['meaning-details']);
+  d.sections[1].content=d.sections[1].content.replace('Петров','Иванов');
+  assert.deepEqual(codes(d),[]);
+});
+
 test('Distinct SLA timers are compared independently, without echoing private text',()=>{
   const doc=example('Начать удалённую диагностику в течение 1 часа. Время прибытия — четыре часа. Контакт agent@example.test.',
     section('dutiesA','Начать удалённую диагностику в течение 4 часов. Прибыть в офис в течение 1 часа.'));
