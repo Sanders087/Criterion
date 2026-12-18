@@ -4,6 +4,7 @@ import { callJSON, aiError, type AIEnv } from '../server/ai-gateway.ts';
 export type { AIEnv } from '../server/ai-gateway.ts';
 import { CRITERION_TEMPLATE,resolveTemplateTitles } from './templates.ts';
 import { reconcileFirstDraft } from './draft-integrity.ts';
+import { checkedIssues } from './consistency.ts';
 import { draftingRules } from './ai-prompts.ts';
 import { LAWYER_PROMPT } from './legal-defaults.ts';
 import { fields, type Contract, type Section, type Materials, type Issue } from './domain.ts';
@@ -77,7 +78,7 @@ export async function generate(runtime:AIEnv,doc:Contract,materials:Materials,in
    }
    if(draft.sections.some(s=>s.content.length>18000)) return validateModelResult(draftSchema,draft);
   }
-  return draft;
+  return { sections:draft.sections, issues:checkedIssues(doc,draft.sections,draft.issues,instruction) };
  }
  const parsed=checkedDraft(await callJSON(runtime,requestData),false);
  const audited=await callJSON(runtime,{...requestData,originalTemplate:instruction?templateSections(materials):undefined,candidateDraft:parsed});
@@ -85,5 +86,6 @@ export async function generate(runtime:AIEnv,doc:Contract,materials:Materials,in
 }
 export async function reviewAI(runtime:AIEnv,doc:Contract,materials:Materials):Promise<Issue[]>{
  const data=await callJSON(runtime,{...modelContext(doc,materials),sections:projectSections(doc.sections),materialInstructions:materialRules(materials)});
- return validateModelResult(z.object({issues:z.array(issueSchema).max(80)}),data).issues;
+ const {issues}=validateModelResult(z.object({issues:z.array(issueSchema).max(80)}),data);
+ return checkedIssues(doc,doc.sections,issues);
 }

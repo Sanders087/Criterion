@@ -8,6 +8,7 @@ import { getDb } from '../../../../db';
 import { documents } from '../../../../db/schema';
 import { identity,json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
 import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../lib/criterion/domain';
+import { consistencyIssues } from '../../../../lib/criterion/consistency';
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
 import { presentPaymentDocument } from '../../../../lib/criterion/payments';
 import { hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
@@ -44,21 +45,22 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  if(data.action==='generate'){
   doc.materialsSnapshot=materials;
   if(doc.mode==='ai'||Boolean(runtime().OPENAI_API_KEY?.trim())){const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials));doc.sections=result.sections;doc.engine='ai';doc.issues=[...result.issues,...review(doc)];}
-  else{if(materials.template.trim())throw new HttpError(400,'Авторский шаблон подключён. Для его применения нужен ИИ. Базовая анкета не будет подменять этот шаблон.');doc.sections=draftTemplate(doc);doc.engine='template';doc.issues=review(doc)}
+  else{if(materials.template.trim())throw new HttpError(400,'Авторский шаблон подключён. Для его применения нужен ИИ. Базовая анкета не будет подменять этот шаблон.');doc.sections=draftTemplate(doc);doc.engine='template';doc.issues=[...consistencyIssues(doc),...review(doc)]}
   doc.stage='review';doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Первый черновик'));
  }
  if(['edit','revise','review','finalize'].includes(data.action)&&!doc.sections.length)throw new HttpError(400,'Сначала создайте черновик.');
  if(data.action==='edit'){
   if(!data.sections)throw new HttpError(400,'Нет текста для сохранения.');
   if(new Set(data.sections.map(s=>s.id)).size!==data.sections.length)throw new HttpError(400,'Разделы должны иметь уникальные id.');
-  doc.sections=data.sections;doc.issues=review(doc);doc.reviewedAt=undefined;doc.versions.push(snapshot(doc,'Ручные правки'));doc.stage='review';
+  doc.sections=data.sections;doc.issues=[...consistencyIssues(doc),...review(doc)];doc.reviewedAt=undefined;doc.versions.push(snapshot(doc,'Ручные правки'));doc.stage='review';
  }
  if(data.action==='revise'){
   if(!data.text)throw new HttpError(400,'Опишите изменение.');
   const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
  }
  if(data.action==='review'){
-  doc.issues=review(doc);if(aiReview)doc.issues=[...await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)),...doc.issues];doc.reviewedAt=at;doc.versions.push(snapshot(doc,aiReview?'ИИ-проверка':'Проверка заполненности'));
+  const findings=aiReview ? await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)) : consistencyIssues(doc);
+  doc.issues=[...findings,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,aiReview?'ИИ-проверка':'Проверка заполненности'));
  }
  if(data.action==='finalize'){
   if(!data.acknowledge)throw new HttpError(400,'Подтвердите, что просмотрели текст и замечания.');
@@ -66,7 +68,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  if(data.action==='reopen')doc.stage='review';
  if(data.action==='restore'){
-  const version=doc.versions.find(v=>v.number===data.version);if(!version)throw new HttpError(404,'Версия не найдена.');doc.sections=structuredClone(version.sections);doc.issues=review(doc);doc.reviewedAt=undefined;doc.stage='review';doc.versions.push(snapshot(doc,`Восстановлена версия ${version.number}`));
+  const version=doc.versions.find(v=>v.number===data.version);if(!version)throw new HttpError(404,'Версия не найдена.');doc.sections=structuredClone(version.sections);doc.issues=[...consistencyIssues(doc),...review(doc)];doc.reviewedAt=undefined;doc.stage='review';doc.versions.push(snapshot(doc,`Восстановлена версия ${version.number}`));
  }
  if(doc.versions.length>80)throw new HttpError(400,'Достигнут лимит 80 версий. Скачайте документ и создайте новую сессию.');
  doc.updatedAt=at;doc.revision=data.revision+1;
