@@ -1,5 +1,8 @@
 import { diagnostic } from '../diagnostics.mjs';
 import { technicalCause, AppError } from './app-error.ts';
+import { draftingRules } from './ai-prompts.ts';
+import { fields, KINDS } from './domain.ts';
+import { CRITERION_TEMPLATE, resolveTemplateTitles } from './templates.ts';
 /**
  * Request-scoped, reversible pseudonymization. Only the trusted detector sees
  * source text. The vault is kept in this closure, never sent to the LLM.
@@ -39,6 +42,23 @@ const SCHEMA_KEYS = new Set(['instruction', 'data', 'kind', 'allowedFields', 'fa
   'placeholder', 'group', 'severity', 'detail', 'sectionId', 'source', 'reply', 'ready',
   ...FACT_KEYS]);
 const SECTION_IDS = new Set(['parties','subject','dutiesA','dutiesB','payment','price','liability','other','details']);
+// Snapshot exact, public strings. Matching an id, a prefix or the name of a
+// field alone never exempts a custom template, a reply or a document.
+const templateText = new Set(CRITERION_TEMPLATE.map(section => section.content));
+const templateTitles = new Set(KINDS.flatMap(({ id }) =>
+  resolveTemplateTitles(CRITERION_TEMPLATE, id).map(section => section.title)));
+const fieldHelp = new Set(KINDS.flatMap(({ id }) =>
+  fields(id).flatMap(field => [field.label, field.placeholder])));
+
+function isBuiltInText(text: string, path: string[]) {
+  if (path[0] !== 'data') return false;
+  if (path.length === 2 && path[1] === 'materialInstructions') return text === draftingRules;
+  if (path.length !== 4) return false;
+  const [, container, , key] = path;
+  if (container === 'allowedFields') return (key === 'placeholder' || key === 'label') && fieldHelp.has(text);
+  if (container !== 'expectedSections' && container !== 'originalTemplate') return false;
+  return (key === 'content' && templateText.has(text)) || (key === 'title' && templateTitles.has(text));
+}
 function isProtocolValue(text: string, path: string[]) {
   const key = path.at(-1);
   // Protect unknown keys and custom titles normally. Only exact, built-in
@@ -164,7 +184,7 @@ export async function protectRequest(
       if (hasReservedMarker(text)) throw new PrivacyError('PII_RESERVED_MARKER', 'input_validation');
       chars += text.length;
       if (chars > LIMITS.chars || texts.length >= LIMITS.strings) throw new PrivacyError('PII_INPUT_LIMIT', 'input_validation');
-      if ((isKey && SCHEMA_KEYS.has(text)) || (!isKey && isProtocolValue(text, path))) {
+      if (isKey ? SCHEMA_KEYS.has(text) : isProtocolValue(text, path) || isBuiltInText(text, path)) {
         protocolStrings.add(texts.length);
       }
       if (!isKey && path.length === 4 && path[0] === 'data' && path[1] === 'messages' && path[3] === 'text') {
@@ -187,7 +207,9 @@ export async function protectRequest(
   const request = measure('detector_request');
   try {
     // A detector cannot change the texts which we later redact.
-    detection = await detect(Object.freeze([...texts]), Object.freeze(turns));
+    // Keep indexes stable for turn references and offsets. Do not spend the
+    // NER budget on fixed JSON keys, instructions and application templates.
+    detection = await detect(Object.freeze(texts.map((text, i) => protocolStrings.has(i) ? '' : text)), Object.freeze(turns));
     request.done();
   } catch (cause) {
     request.fail(cause, 'PII_HTTP_ERROR', true);
@@ -203,7 +225,7 @@ export async function protectRequest(
 
     for (const span of detection.spans) {
       if (!span || !Number.isInteger(span.textIndex) || span.textIndex < 0 ||
-          span.textIndex >= texts.length || !Number.isInteger(span.start) ||
+          span.textIndex >= texts.length || protocolStrings.has(span.textIndex) || !Number.isInteger(span.start) ||
           !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start ||
           span.end > texts[span.textIndex].length || typeof span.entityType !== 'string' ||
           !/^[A-Z][A-Z0-9_]{0,31}$/.test(span.entityType) ||
@@ -232,6 +254,7 @@ export async function protectRequest(
     // including their exact repetitions in messages, sources and templates.
     let extraSpans = 0;
     texts.forEach((text, textIndex) => {
+      if (protocolStrings.has(textIndex)) return;
       for (const value of knownValues) {
         let start = text.indexOf(value);
         while (start !== -1) {

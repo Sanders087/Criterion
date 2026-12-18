@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { protectRequest, PrivacyError, type PiiDetector, type PiiSpan } from '../lib/criterion/privacy.ts';
 import { trustedDetector } from '../lib/criterion/privacy-detector.ts';
+import { CRITERION_TEMPLATE } from '../lib/criterion/templates.ts';
+import { draftingRules } from '../lib/criterion/ai-prompts.ts';
 
 const none: PiiDetector = async () => ({ profile: 'ru-contract-v2', offsetUnit: 'utf16', spans: [] });
 const find = (...values: string[]): PiiDetector => async (texts) => {
@@ -67,6 +69,45 @@ test('Built-in headings and section ids survive NER, while custom metadata remai
   assert.equal(data.candidateDraft.sections[1].id,'dutiesB');
   assert.doesNotMatch(JSON.stringify(data),/Иванов|other@example/);
   assert.deepEqual(result.restore(result.payload),input);
+});
+
+test('Only exact application text is exempt, and only in its designated template field', async () => {
+  const section = CRITERION_TEMPLATE[0];
+  const extra = ' Связаться с Ивановым: test-person@example.test.';
+  const extension = { ...section, title: section.title + extra, content: section.content + extra };
+  const input = {
+    instruction: 'Иванов передаёт Договор',
+    data: {
+      expectedSections: [section, extension],
+      originalTemplate: [extension],
+      candidateDraft: {sections:[section]},
+      materialInstructions: draftingRules + extra,
+      legalPackage: draftingRules,
+      allowedFields: [{key:'partyA',placeholder:'ФИО или название организации' + extra}],
+      messages:[{role:'user',text:'Иванов передаёт Договор'}],
+    },
+  };
+  const detect = find('Иванов', 'Стороны', 'Договор', 'название организации', 'test-person@example.test');
+  const result = await protectRequest(input, async (texts, turns) => {
+    assert.equal(texts[turns![0].textIndex], input.data.messages[0].text);
+    assert.ok(texts.includes(extension.content));
+    assert.ok(texts.includes(extension.title));
+    assert.ok(texts.includes(input.data.materialInstructions));
+    return detect(texts, turns);
+  });
+  const data = result.payload.data as typeof input.data;
+  assert.deepEqual(data.expectedSections[0], section);
+  assert.notEqual(data.candidateDraft.sections[0].content, section.content);
+  assert.notEqual(data.legalPackage, draftingRules);
+  assert.doesNotMatch(JSON.stringify(result.payload), /Иванов|test-person@example/);
+  assert.deepEqual(result.restore(result.payload), input);
+});
+
+test('A detector cannot manufacture a span for a skipped protocol string', async () => {
+  await assert.rejects(() => protectRequest({instruction:'rules',data:{context:'protected'}}, async texts => {
+    assert.equal(texts[0], '');
+    return {profile:'ru-contract-v2',offsetUnit:'utf16',spans:[{textIndex:0,start:0,end:1,entityType:'PERSON'}]};
+  }), {code:'PII_SPAN_INVALID'});
 });
 
 test('Overlapping spans are unioned without leaking tails; adjacent spans stay separate', async () => {

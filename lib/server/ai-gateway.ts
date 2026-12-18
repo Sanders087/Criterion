@@ -6,6 +6,7 @@ import { PrivacyError, protectRequest, PII_INSTRUCTION } from '../criterion/priv
 import { trustedDetector, type PrivacyEnv } from '../criterion/privacy-detector.ts';
 import { approvedModel, requireAiContent } from '../criterion/ai-policy.ts';
 import { checkRoleReferences, ROLE_INSTRUCTION } from '../criterion/privacy-roles.ts';
+import { draftPrompt, interviewPrompt, reviewPrompt } from '../criterion/ai-prompts.ts';
 
 export type AIEnv=PrivacyEnv & {OPENAI_API_KEY?:string;OPENAI_MODEL?:string;AI_CONTENT_ENABLED?:string};
 
@@ -25,7 +26,13 @@ export function aiError(code: string, message: string, cause?: unknown, upstream
   service: 'ai', stage: 'ai_processing', cause, upstreamStatus });
 }
 
-export async function callJSON(runtime:AIEnv,instruction:string,data:Input){
+function systemPrompt(data: Input) {
+ if ('allowedFields' in data) return interviewPrompt;
+ if ('sections' in data) return reviewPrompt;
+ return draftPrompt(data.expectedSections.length, Boolean(data.requestedChange), 'candidateDraft' in data);
+}
+
+export async function callJSON(runtime:AIEnv,data:Input){
  const model = runtime.OPENAI_MODEL || 'gpt-4.1';
  if (!runtime.OPENAI_API_KEY) {
   diagnostic('ai.request_failed', {model,stage:'ai_processing',errorCode:'AI_CONFIG_INVALID',durationMs:0}, 'error');
@@ -33,9 +40,12 @@ export async function callJSON(runtime:AIEnv,instruction:string,data:Input){
  }
  requireAiContent(runtime);
  if (!approvedModel(model)) throw aiError('AI_CONFIG_INVALID', 'Модель не разрешена настройками сервиса.');
- const protectedRequest = await protectRequest({instruction,data}, trustedDetector(runtime));
+ // Only the operation and a bounded section count select the system text.
+ // Every user-controlled string goes through the detector in the data role.
+ const instruction = systemPrompt(data);
+ const protectedRequest = await protectRequest({instruction:'',data}, trustedDetector(runtime));
  // Strings are immutable. Do not reserialize or change the request after validation.
- const body = JSON.stringify({model,messages:[{role:'system',content:protectedRequest.payload.instruction+'\n'+PII_INSTRUCTION+'\n'+ROLE_INSTRUCTION},{role:'user',content:JSON.stringify(protectedRequest.payload.data)}],response_format:{type:'json_object'},max_completion_tokens:12000});
+ const body = JSON.stringify({model,messages:[{role:'system',content:instruction+'\n'+PII_INSTRUCTION+'\n'+ROLE_INSTRUCTION},{role:'user',content:JSON.stringify(protectedRequest.payload.data)}],response_format:{type:'json_object'},max_completion_tokens:12000});
  const started = performance.now();
  try {
   checkSerializedRequest(body);

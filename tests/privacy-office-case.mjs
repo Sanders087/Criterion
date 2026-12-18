@@ -33,6 +33,13 @@ export async function checkOfficeCase(runtime, realFetch) {
       for (const { text } of fixture.sensitive) assert.ok(!unprotectedText.includes(text), 'PII in model request: ' + text);
       assert.ok(!options.body.includes(runtime.PII_ANALYZER_TOKEN));
       const request = JSON.parse(options.body), input = JSON.parse(request.messages[1].content);
+      // The privacy instructions contain an example prefix, never a scoped token.
+      assert.doesNotMatch(request.messages[0].content, markers, 'Detector damaged a server instruction');
+      if (input.allowedFields) assert.doesNotMatch(JSON.stringify(input.allowedFields), markers);
+      if (input.materialInstructions) assert.doesNotMatch(input.materialInstructions, markers);
+      if (input.expectedSections && !input.requestedChange) {
+        assert.doesNotMatch(JSON.stringify(input.expectedSections), markers, 'Detector damaged a built-in template');
+      }
       for (const { text } of fixture.keep) assert.ok(input.context.includes(text), 'A contract condition was masked');
       let answer;
       if (request.messages[0].content.includes('Режим интервью')) {

@@ -32,7 +32,7 @@ try {
     // Reuse the fresh real detector spans for every occurrence of the source text.
     const detect = async texts => ({ profile: 'ru-contract-v2', offsetUnit: 'utf16',
       spans: texts.flatMap((text, textIndex) => {
-        if (['instruction', 'data', 'context', 'messages', 'role', 'text', 'user'].includes(text)) return [];
+        if (text === '') return []; // Application protocol strings keep their positions but skip detection.
         assert.equal(text, row.text, 'Unexpected free-text input bypassed corpus detection');
         return detection.detection.spans.map(span => ({ ...span, textIndex }));
       }) });
