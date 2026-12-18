@@ -5,7 +5,7 @@ import type { Contract, Section, Issue, fields } from '../criterion/domain.ts';
 import { PrivacyError, protectRequest, PII_INSTRUCTION } from '../criterion/privacy.ts';
 import { trustedDetector, type PrivacyEnv } from '../criterion/privacy-detector.ts';
 import { approvedModel, requireAiContent } from '../criterion/ai-policy.ts';
-import { bindPersonalSigners, checkRoleReferences, ROLE_INSTRUCTION } from '../criterion/privacy-roles.ts';
+import { bindPersonalSigners, checkRoleReferences, ROLE_INSTRUCTION, standardSignaturePositions } from '../criterion/privacy-roles.ts';
 import { draftPrompt, interviewPrompt, reviewPrompt } from '../criterion/ai-prompts.ts';
 
 export type AIEnv=PrivacyEnv & {OPENAI_API_KEY?:string;OPENAI_MODEL?:string;AI_CONTENT_ENABLED?:string};
@@ -43,9 +43,10 @@ export async function callJSON(runtime:AIEnv,data:Input){
  // Only the operation and a bounded section count select the system text.
  // Every user-controlled string goes through the detector in the data role.
  const instruction = systemPrompt(data);
+ const signaturePositions = standardSignaturePositions(data);
  const protectedRequest = await protectRequest({instruction:'',data}, trustedDetector(runtime));
  // Strings are immutable. Do not reserialize or change the request after validation.
- const body = JSON.stringify({model,messages:[{role:'system',content:instruction+'\n'+PII_INSTRUCTION+'\n'+ROLE_INSTRUCTION},{role:'user',content:JSON.stringify(bindPersonalSigners(protectedRequest.payload.data))}],response_format:{type:'json_object'},max_completion_tokens:12000});
+ const body = JSON.stringify({model,messages:[{role:'system',content:instruction+'\n'+PII_INSTRUCTION+'\n'+ROLE_INSTRUCTION},{role:'user',content:JSON.stringify(bindPersonalSigners(protectedRequest.payload.data,signaturePositions))}],response_format:{type:'json_object'},max_completion_tokens:12000});
  const started = performance.now();
  try {
   checkSerializedRequest(body);

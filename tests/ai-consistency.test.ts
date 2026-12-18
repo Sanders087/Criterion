@@ -145,6 +145,19 @@ test('Names in the preamble alone do not satisfy the standard signature block',(
   assert.deepEqual(codes(d),[]);
 });
 
+test('An arrival time does not imply a starting event or a deadline to hand over documents',()=>{
+  const docs='Предоставить Исполнителю необходимую информацию и документацию для оказания услуг не позднее 5 (пяти) рабочих дней с даты подписания настоящего Договора.';
+  const visit='Прибыть по критической заявке не позднее 4 часов с момента согласования такого выезда с Заказчиком.';
+  const doc=example('Время прибытия по критической заявке — четыре часа. Акт рассматривают 5 рабочих дней.',
+    section('dutiesB',docs),section('dutiesA',visit));
+  assert.deepEqual(codes(doc),['meaning-input-documents','meaning-arrival-trigger']);
+  assert.deepEqual(codes(doc,docs+' '+visit),[]);
+  assert.deepEqual(codes(doc,docs+' Прибыть в течение 4 часов с момента поступления заявки.'),['meaning-arrival-trigger']);
+  doc.sections[0].content=docs.replace('5 (пяти)','<…>');
+  doc.sections[1].content='Прибыть в течение 4 часов.';
+  assert.deepEqual(codes(doc),[]);
+});
+
 test('Distinct SLA timers are compared independently, without echoing private text',()=>{
   const doc=example('Начать удалённую диагностику в течение 1 часа. Время прибытия — четыре часа. Контакт agent@example.test.',
     section('dutiesA','Начать удалённую диагностику в течение 4 часов. Прибыть в офис в течение 1 часа.'));

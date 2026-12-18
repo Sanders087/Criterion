@@ -86,6 +86,13 @@ function actDelivery(line:string) {
     !/(?:^| )(?:заказчик|клиент)(?![а-я])|акт(?:а)? исполнителю|(?:подписанн[а-я]*|возврат[а-я]*) акт|направлени[а-я]* исполнителю/.test(line);
 }
 const uncertain = /\[|<…>|(?:^| )или |не согласован|не определен|не утвержден|не применя|не начисля|не установ|не предусмотр/;
+const inputDocuments = /(?:предостав|переда|представ)[а-я]* [^.;]{0,80}(?:документаци[юи]|(?:исходн|необходим)[а-я]* документ[а-я]*)/;
+function arrivalTrigger(line:string) {
+  if (!arrival.test(line) || uncertain.test(line)) return;
+  const after = line.slice(line.search(arrival));
+  if (/(?:с (?:момента|даты|времени)|после) (?:предварительного )?согласования (?:такого )?выезда/.test(after)) return 'approval';
+  if (/(?:с (?:момента|даты|времени)|после) (?:поступления|получения|регистрации) (?:такой |критической )?заявки/.test(after)) return 'request';
+}
 const daily = /за каждый (?:календарный |рабочий )?день|ежедневно/;
 function penaltyKind(line:string) {
   if (!/(?:^| )пен(?:и|ю|я|ей)(?![а-я])|неустойк/.test(line)) return;
@@ -144,15 +151,25 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
       'В тексте указан срок предоплаты. Проверьте его отдельно от срока окончательного расчёта.', 'medium');
   if (doc.kind === 'services') {
     const source = [...evidence, ...(doc.mode === 'form' ? clauses(doc.facts.acceptance ?? '') : [])];
-    const act = source.find(line=>actDelivery(line) && (uncertain.test(line) || days(line,sendAct)));
-    const agreed = act && !uncertain.test(act) ? days(act,sendAct) : undefined;
-    const sent = lines.find(({text})=>{
-      if (uncertain.test(text) || !actDelivery(text)) return false;
-      const term = days(text,sendAct);
-      return term !== undefined && term !== agreed;
-    });
-    if (sent) add('act-delivery',sent.id,'Уточните срок передачи акта',
-      'Подтвердите срок, в который исполнитель направляет акт. Срок проверки акта заказчиком согласуется отдельно.', 'medium');
+    function checkDue(action:RegExp, relevant:(text:string)=>boolean, code:string, title:string, detail:string) {
+      const term = source.find(line=>relevant(line) && (uncertain.test(line) || days(line,action)));
+      const agreed = term && !uncertain.test(term) ? days(term,action) : undefined;
+      const clause = lines.find(({text})=>{
+        if (uncertain.test(text) || !relevant(text)) return false;
+        const actual = days(text,action);
+        return actual !== undefined && actual !== agreed;
+      });
+      if (clause) add(code,clause.id,title,detail,'medium');
+    }
+    checkDue(sendAct,actDelivery,'act-delivery','Уточните срок передачи акта',
+      'Подтвердите срок, в который исполнитель направляет акт. Срок проверки акта заказчиком согласуется отдельно.');
+    checkDue(inputDocuments,s=>inputDocuments.test(s) && /подписан[а-я]* (?:настоящего )?договора/.test(s),
+      'input-documents','Уточните срок передачи исходных документов',
+      'Подтвердите срок передачи исходных документов после подписания договора. Он не следует из срока приёмки услуг.');
+    const agreedTrigger = evidence.map(arrivalTrigger).find(Boolean);
+    const trigger = lines.find(({text})=>arrivalTrigger(text) && arrivalTrigger(text)!==agreedTrigger);
+    if (trigger) add('arrival-trigger',trigger.id,'С какого момента считать срок прибытия?',
+      'Получение заявки и согласование выезда могут произойти в разное время. Уточните, какое событие запускает отсчёт.');
     compare('support', s=>duration(s,support), 'Расходятся часы удалённой поддержки',
       'Согласуйте количество часов и уточните, это точный объём, минимум или максимум.');
     compare('visit', s=>duration(s,visit), 'Проверьте длительность выезда',

@@ -22,6 +22,7 @@ async function withGateway(
   respond: (data: FixtureData, providerBody: string, call: number) => Response,
   run: () => Promise<void>,
   analyzerFailure = false,
+  mergedValues: string[] = [],
 ) {
   const original = globalThis.fetch;
   let providerCalls = 0, analyzerCalls = 0;
@@ -31,7 +32,7 @@ async function withGateway(
       if (analyzerFailure) return new Response('input could appear here', { status: 503 });
       const { texts } = JSON.parse(options?.body as string) as { texts: string[] };
       const spans: PiiSpan[] = [];
-      texts.forEach((text, textIndex) => privateValues.forEach(value => {
+      texts.forEach((text, textIndex) => [...privateValues,...mergedValues].forEach(value => {
         for (let start = text.indexOf(value); start >= 0; start = text.indexOf(value, start + value.length)) {
           spans.push({ textIndex, start, end: start + value.length, entityType: 'PERSON' });
         }
@@ -253,6 +254,37 @@ test('Personal signing binds the two masked references in the built-in preamble 
         assert.ok(details.includes('Заказчик: ' + doc.facts.partyB + '\n' + doc.facts.detailsB));
       }
     });
+    assert.equal(calls.providerCalls,2);
+  }
+});
+
+test('Revision and audit retain role tokens even when NER merges each name with its full details', async () => {
+  for (const custom of [false,true]) {
+    const doc = document();
+    const [partyA,partyB,detailsA,detailsB] = privateValues;
+    doc.facts = {partyA,partyB,detailsA,detailsB};
+    const joined = [partyB+'\n'+detailsB,partyA+'\n'+detailsA];
+    const line = '\nПодпись: ____________________';
+    const layout = 'Заказчик: '+joined[0]+line+'\n\nИсполнитель: '+joined[1]+line;
+    const suffix = custom ? '\nСохранить особую строку' : '';
+    doc.sections = [{id:'parties',title:'Стороны',content:partyA+' и '+partyB},
+      {id:'subject',title:'Предмет',content:'Услуги'},{id:'details',title:'Подписи',content:layout+suffix}];
+    const before = structuredClone(doc);
+    const calls = await withGateway(({facts:f,expectedSections,candidateDraft})=>{
+      const expected = 'Заказчик: '+f.partyB+'\n'+f.detailsB+line+'\n\nИсполнитель: '+f.partyA+'\n'+f.detailsA+line;
+      for (const item of [expectedSections,candidateDraft?.sections]) {
+        if (!item) continue;
+        if (custom) {
+          assert.ok(item[2].content.endsWith(suffix));
+          assert.ok(!item[2].content.includes(f.detailsB));
+        } else assert.equal(item[2].content,expected);
+      }
+      return completion({sections:expectedSections.map(s=>s.id==='details'?{...s,content:expected+suffix}:s),issues:[]});
+    },async()=>{
+      const result = await generate(runtime,doc,EMPTY_MATERIALS,'Сохранить остальные условия');
+      assert.equal(result.sections[2].content,layout+suffix);
+      assert.deepEqual(doc,before);
+    },false,joined);
     assert.equal(calls.providerCalls,2);
   }
 });
