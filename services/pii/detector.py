@@ -371,6 +371,9 @@ _SECTION_LIST = regex.compile(
     r"\b(?:контрольные\s+этапы\s+по\s+смете|пункты\s+договора|подпункты)"
     r"[\s:]{1,6}(?P<section>\d{1,2}(?:\.\d{1,2}){3})(?:,\s*(?P<section>\d{1,2}(?:\.\d{1,2}){3}))*"
     r"(?=[.;\s]|$)", regex.I)
+_STOCK_ORDER = regex.compile(
+    r"\bидентификатор[ \t]+(?P<qualifier>складской)[ \t]+заявки[ \t:№—–-]{1,6}"
+    r"\d{10}(?=$|[\s,;!?]|\.(?!\w))", regex.I)
 
 
 def business_terms(text, deadline):
@@ -407,6 +410,10 @@ def business_terms(text, deadline):
     for match in find(_BUSINESS_NUMBER):
         allow(*match.span("number"), "CONTEXT", "PASSPORT_NUMBER", "ORGANIZATION")
         allow(*match.span("field"), "ORGANIZATION")
+    # IDENTIFIER captures the first word after the label. Only the adjective
+    # in this complete label is public. Leave all numeric detections intact.
+    for match in find(_STOCK_ORDER):
+        allow(*match.span("qualifier"), "IDENTIFIER")
     for match in find(_PLACE):
         for part in ("field", "city", "region"):
             allow(*match.span(part), "LOCATION", "ADDRESS_DETAIL", "NAME_PAIR")

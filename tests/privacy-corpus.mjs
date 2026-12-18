@@ -24,7 +24,26 @@ assert.equal(corpus.length,limit);
 const imageId=embedded ? 'isolated-local-runtime' :
   execFileSync('docker',['image','inspect','--format','{{.Id}}',image],{encoding:'utf8'}).trim();
 const source = path=>pathToFileURL(resolve(here,path)).href;
-const marker = /\[\[CRITERION_PII_[0-9a-f]{32}_[A-Z0-9_]+_\d+\]\]/g;
+const marker = /\[\[CRITERION_PII_[0-9a-f]{32}_([A-Z0-9_]+)_\d+\]\]/g;
+// Independent [start, end, role] expectations for the fixed, single-turn
+// negatives. Only the numbers may be masked, never their labels or units.
+const business = new Map([
+  ['C176',[[7,17,'QUANTITY']]],
+  ['C184',[[15,27,'SKU'],[51,62,'SERIAL']]],
+  ['C188',[[31,51,'MARKING']]],
+  ['C195',[[22,38,'TECH_SHEET']]],
+  ['C199',[[17,25,'PLAN_REF'],[28,36,'PLAN_REF']]],
+  ['C206',[[11,25,'LAYOUT_CODE']]],
+  ['C262',[[25,39,'INVENTORY']]],
+  ['C263',[[16,31,'STATEMENT_REF']]],
+  ['C265',[[12,24,'ADVANCE']]],
+  ['C266',[[16,23,'PLAN_REF']]],
+]);
+function matchesBusiness(id,spans) {
+  const expected=business.get(id)??[];
+  return spans.length===expected.length && expected.every(([start,end,role],i)=>
+    spans[i].start===start && spans[i].end===end && spans[i].type==='TERM_'+role);
+}
 const detectorURL = 'http://127.0.0.1:8100/analyze';
 const config = {
   AI_CONTENT_ENABLED:'true', OPENAI_MODEL:'gpt-4.1', OPENAI_API_KEY:'synthetic-fixture',
@@ -93,7 +112,7 @@ function coverage(original, masked) {
     const secret=observedRestore(match[0]);
     assert.ok(secret.length>0);
     assert.equal(original.slice(sourceOffset,sourceOffset+secret.length),secret,'mask maps to wrong source range');
-    spans.push({start:sourceOffset,end:sourceOffset+secret.length});
+    spans.push({start:sourceOffset,end:sourceOffset+secret.length,type:match[1]});
     sourceOffset+=secret.length;
     maskedOffset=match.index+match[0].length;
   }
@@ -123,9 +142,14 @@ globalThis.fetch=async (url, options)=>{
   const residual=[];
   const normalized=normalize(JSON.stringify({...body,messages:[body.messages[0],data]}));
   let replacements=0;
+  const negative=current.messages.every(m=>!m.expected.length);
+  // No positive fixture contains a business number. Check the entire request,
+  // including repeated values in the draft submitted for the second pass.
+  let misclassified=!negative && [...raw.matchAll(marker)].some(m=>m[1].startsWith('TERM_'));
   for (const [index,{text,expected}] of current.messages.entries()) {
     const spans=coverage(text,texts[index]);
     replacements+=spans.length;
+    if(negative && !matchesBusiness(current.id,spans)) misclassified=true;
     for(const entity of expected) {
       const {category,start,end}=entity;
       const hit=spans.filter(s=>s.end>start && s.start<end);
@@ -138,7 +162,12 @@ globalThis.fetch=async (url, options)=>{
         whole:hit.length===0 || copied, copied,visibleUnits:visible.length});
     }
   }
-  calls.push({phase,replacements,residual});
+  if(negative && phase==='audit') {
+    const original=current.messages.map(m=>m.text).join('\n');
+    const spans=coverage(original,data.candidateDraft.sections[0].content);
+    if(!matchesBusiness(current.id,spans)) misclassified=true;
+  }
+  calls.push({phase,replacements,residual,misclassified});
   totalProvider++;
   observedRestore=null;
   const joined=texts.join('\n');
@@ -203,10 +232,17 @@ try {
     }
   } else {
     const categories=[...new Set(results.flatMap(r=>r.categories))].sort();
+    const misclassified=results.filter(r=>r.calls.some(c=>c.misclassified) ||
+      r.calls.map(c=>c.phase).join(',')!=='interview,draft,audit');
+    // Count each verified source span once, not once per request or draft copy.
+    const verified=results.filter(r=>business.has(r.id) && !misclassified.includes(r) &&
+      r.interview.restored && r.generate.restored);
     const summary={image,imageId,detector:meta,corpusSha256:sha256(input),totalDetector,totalProvider,
       all:counts(results),sensitive:counts(results.filter(r=>r.categories.length)),
       negative:counts(results.filter(r=>!r.categories.length)),
       falsePositiveCases:results.filter(r=>!r.categories.length && r.calls.some(c=>c.replacements>0)).length,
+      businessCases:verified.length,businessSpans:verified.reduce((n,r)=>n+r.calls[0].replacements,0),
+      misclassifiedCases:misclassified.length,misclassifiedIds:misclassified.map(r=>r.id),
       multi:counts(results.filter(r=>r.turns==='multi')),
       control:counts(results.filter(r=>r.split==='control' && r.categories.length)),
       byCategory:Object.fromEntries(categories.map(c=>[c,counts(results.filter(r=>r.categories.includes(c)),c)]))};
@@ -219,12 +255,16 @@ try {
     assert.ok(samples.has('ai_transport_attempts_total '+totalProvider),'transport count mismatch');
     assert.ok(samples.has('pii_egress_decisions_total{decision="approve"} '+totalProvider),'approval count mismatch');
     assert.ok(samples.has('pii_unapproved_attempts_total 0'),'missing approval for a model request');
-    console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases});
+    const {businessCases,businessSpans,misclassifiedCases}=summary;
+    console.log({totalDetector,totalProvider,falsePositiveCases:summary.falsePositiveCases,
+      businessCases,businessSpans,misclassifiedCases,misclassifiedIds:summary.misclassifiedIds});
     if(summary.all.leakedCases || summary.all.restoreMismatch || summary.negative.blocked ||
+      businessCases!==10 || businessSpans!==12 || misclassifiedCases!==0 ||
       summary.falsePositiveCases > 10 || totalProvider!==3*limit || totalDetector!==3*limit)
       process.exitCode=1;
     else console.log('PRIVACY_SUMMARY '+JSON.stringify({cases:limit,requests:totalProvider,
       leaks:summary.all.leakedCases,restorationErrors:summary.all.restoreMismatch,
+      businessCases,businessSpans,misclassifiedCases,
       falsePositiveCases:summary.falsePositiveCases,fixtureHash:summary.corpusSha256,detectorHash:meta.detectorSha256}));
   }
 } finally {

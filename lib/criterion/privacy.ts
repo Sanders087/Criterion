@@ -3,6 +3,7 @@ import { technicalCause, AppError } from './app-error.ts';
 import { draftingRules } from './ai-prompts.ts';
 import { fields, KINDS } from './domain.ts';
 import { CRITERION_TEMPLATE, resolveTemplateTitles } from './templates.ts';
+import { isNumericDetection, protectedNumberPurpose, requestsPersonalNumber } from './privacy-terms.ts';
 /**
  * Request-scoped, reversible pseudonymization. Only the trusted detector sees
  * source text. The vault is kept in this closure, never sent to the LLM.
@@ -27,6 +28,8 @@ export const PII_INSTRUCTION =
   'Значения [[CRITERION_PII_...]] — защищённые обозначения. Копируй их целиком ' +
   'без изменения, склонения или расшифровки. Не придумывай скрытые сведения. ' +
   'Не определяй правовой статус стороны по обозначению PARTY. ' +
+  'Метки TERM_ обозначают условия сделки или номера объектов. Сохраняй их назначение и единицы измерения. ' +
+  'Не переноси их в данные сторон и реквизиты, не вычисляй по ним суммы. ' +
   'Ответ — JSON; имена свойств схемы сохраняй.';
 
 const LIMITS = { strings: 4000, chars: 500_000, depth: 40, spans: 20_000 };
@@ -145,6 +148,7 @@ export async function protectRequest(
   const texts: string[] = [];
   const turns: Turn[] = [];
   const protocolStrings = new Set<number>();
+  const termEligible = new Set<number>();
   const knownValues = new Set<string>();
   const factSlots = new Map<number, string>();
   let chars = 0;
@@ -187,10 +191,15 @@ export async function protectRequest(
       if (isKey ? SCHEMA_KEYS.has(text) : isProtocolValue(text, path) || isBuiltInText(text, path)) {
         protocolStrings.add(texts.length);
       }
+      if (!isKey && path[0] === 'data') termEligible.add(texts.length);
       if (!isKey && path.length === 4 && path[0] === 'data' && path[1] === 'messages' && path[3] === 'text') {
         const messages = (input.data as { messages?: { role: unknown }[] }).messages;
         const role = messages?.[Number(path[2])]?.role;
         if (role !== 'user' && role !== 'assistant') throw new PrivacyError();
+        const previous = turns.at(-1);
+        if (role === 'assistant' || (previous?.role === 'assistant' && requestsPersonalNumber(texts[previous.textIndex]))) {
+          termEligible.delete(texts.length);
+        }
         turns.push(Object.freeze({ textIndex: texts.length, role }));
       }
       texts.push(text);
@@ -228,7 +237,7 @@ export async function protectRequest(
           span.textIndex >= texts.length || protocolStrings.has(span.textIndex) || !Number.isInteger(span.start) ||
           !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start ||
           span.end > texts[span.textIndex].length || typeof span.entityType !== 'string' ||
-          !/^[A-Z][A-Z0-9_]{0,31}$/.test(span.entityType) ||
+          !/^[A-Z][A-Z0-9_]{0,31}$/.test(span.entityType) || span.entityType.startsWith('TERM_') ||
           (span.propagate !== undefined && span.propagate !== true) ||
           !isBoundary(texts[span.textIndex], span.start) ||
           !isBoundary(texts[span.textIndex], span.end)) throw new PrivacyError('PII_SPAN_INVALID', 'detector_response_validation');
@@ -273,17 +282,20 @@ export async function protectRequest(
       // Union overlapping spans; selecting one would leave part of a detected PII.
       const sorted = perText[textIndex].sort((a, b) => a.start - b.start || b.end - a.end);
       candidateCount += sorted.length;
-      const merged: PiiSpan[] = [];
+      const merged: (PiiSpan & { numeric: boolean })[] = [];
       for (const span of sorted) {
         const last = merged.at(-1);
         if (last && span.start < last.end) {
           // Propagating a known answer back onto its exact source must not
           // erase the detector type. A wider overlap still uses the union.
           if (span.entityType === 'KNOWN' && span.start === last.start && span.end === last.end) continue;
+          // Two rules may cover the exact same number (e.g. phone and SNILS).
+          // A wider overlap always keeps the conservative, generic label.
+          last.numeric &&= span.start === last.start && span.end === last.end && isNumericDetection(span.entityType);
           last.end = Math.max(last.end, span.end);
           if (last.entityType !== span.entityType) last.entityType = 'VALUE';
         } else {
-          merged.push({ ...span });
+          merged.push({ ...span, numeric: isNumericDetection(span.entityType) });
         }
       }
       let result = '', from = 0;
@@ -293,12 +305,17 @@ export async function protectRequest(
         // Distinct positions can have equal names or shared addresses.
         // Never let one role's token stand in for the other role.
         const slot = factSlots.get(textIndex);
-        let token = slot ? undefined : tokensByValue.get(original);
+        const purpose = !slot && span.numeric && termEligible.has(textIndex)
+          ? protectedNumberPurpose(text, span.start, span.end) : undefined;
+        // A SKU can coincide with a real tax ID in the very same request.
+        // Scope reuse by purpose, leaving ordinary private references shared.
+        const key = JSON.stringify([purpose, original]);
+        let token = slot ? undefined : tokensByValue.get(key);
         if (!token) {
-          const type = slot ? slot.toUpperCase() : span.entityType;
+          const type = slot ? slot.toUpperCase() : purpose ?? span.entityType;
           token = PII_PREFIX + scope + '_' + type + '_' + (originals.size + 1) + ']]';
           originals.set(token, original);
-          if (!tokensByValue.has(original)) tokensByValue.set(original, token);
+          if (!tokensByValue.has(key)) tokensByValue.set(key, token);
         }
         result += text.slice(from, span.start) + token;
         from = span.end;

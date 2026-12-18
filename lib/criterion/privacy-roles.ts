@@ -84,6 +84,14 @@ export function bindPersonalSigners(request:unknown, positions:ReturnType<typeof
 export function checkRoleReferences(request: unknown, answer: unknown) {
   const data = record(request), response = record(answer);
   const source = record(data?.facts), returned = record(response?.facts);
+  // Even an initially empty interview has no place for a product reference
+  // in a party's personal details. Validate before the known-slot shortcut.
+  const containsTerm = (s: unknown) => typeof s === 'string' && /\[\[CRITERION_PII_[a-f0-9]{32}_TERM_/.test(s);
+  if (slots.some(key => containsTerm(returned?.[key]))) invalid();
+  if (Array.isArray(response?.sections) && response.sections.some(raw => {
+    const section = record(raw);
+    return section?.id === 'details' && containsTerm(section.content);
+  })) invalid();
   if (!source || !response) return;
   const known = new Map<Slot, string>();
   for (const key of slots) {

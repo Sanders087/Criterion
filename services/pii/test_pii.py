@@ -225,6 +225,16 @@ class DetectionTests(unittest.TestCase):
             text = "Артикул " + value
             self.assertIn(value, extracts(text, self.detector.detect([text])["spans"]))
 
+    def test_only_the_warehouse_label_is_public(self):
+        text = "Идентификатор складской заявки — 9001842756. Идентификатор пользователя складской."
+        spans = self.detector.detect([text])["spans"]
+        self.assertIn("9001842756", extracts(text, spans))
+        self.assertTrue(all(s["start"] >= text.index("9001842756") for s in spans))
+        self.assertIn(text.rindex("складской"), [s["start"] for s in spans])
+        for text in ["Идентификатор складской", "Идентификатор складской_01 заявки — 9001842756",
+                     "Идентификатор складской заявки — 123"]:
+            self.assertTrue(any("складской" in s for s in extracts(text, self.detector.detect([text])["spans"])))
+
     def test_split_replies_each_prefix_and_independent_requests(self):
         examples = [
             [("Паспорт покупателя", ""), ("00 83", "00 83"), ("192075", "192075"),

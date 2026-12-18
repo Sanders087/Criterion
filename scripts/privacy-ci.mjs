@@ -101,6 +101,7 @@ try {
   assert.ok(holdout.recheck?.examples===32 && holdout.recheck.requests===40 && holdout.recheck.leaks===0 &&
     holdout.recheck.secretRanges===24 && holdout.recheck.keepRanges===48 &&
     holdout.recheck.changedCases===3 && holdout.recheck.changedTerms===3);
+  assert.deepEqual([holdout.typedTerms,holdout.precision.typedTerms,holdout.recheck.typedTerms],[0,11,3]);
   const command=[...base,check,'tests/privacy-corpus.mjs','--embedded-python'];
   progress('negative control');
   run('docker',[...command,'--reject-control'],{status:42,marker:'SYNTHETIC_LEAK_REJECTED'});
@@ -112,6 +113,7 @@ try {
   assert.equal(counts.fixtureHash,digest(fixture));
   assert.equal(counts.detectorHash,digest('services/pii/detector.py'));
   assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0 && counts.falsePositiveCases<=10);
+  assert.deepEqual([counts.businessCases,counts.businessSpans,counts.misclassifiedCases],[10,12,0]);
   assert.equal(cleanRevision(),revision);
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
     monitoring:{promtool,rules:digest('deploy/monitoring/alerts.yml'),scenarios:digest('deploy/monitoring/alerts.test.yml')},

@@ -94,7 +94,7 @@ globalThis.fetch=()=>{throw new Error('Offline test');};
 const {protectRequest}=await import('../lib/criterion/privacy.ts');
 const {checkSerializedRequest}=await import('../lib/server/ai-egress.ts');
 const leaks=new Set(), misses=new Set(), damaged=new Set(), blocks=new Set();
-const originalStats={examplesHash,examples:original.length,requests:0,secretRanges:0,keepRanges:0,changedTerms:0,leaks:0};
+const originalStats={examplesHash,examples:original.length,requests:0,secretRanges:0,keepRanges:0,changedTerms:0,typedTerms:0,leaks:0};
 const extraStats={...originalStats,examplesHash:precisionHash,examples:precision.length,changedCases:0};
 const recheckStats={...originalStats,examplesHash:recheckHash,examples:recheckCases.length,changedCases:0};
 const changedCases=new Set(), changedRechecks=new Set();
@@ -103,6 +103,40 @@ const changedCases=new Set(), changedRechecks=new Set();
 const protectedNumbers=new Map([
   ['R18-tax-article','000000976432'], ['R20-stock-order','9001842756'], ['R23-batch','4812 935610'],
 ]);
+// Independent expectations for the long commercial numbers in the fixed
+// fixtures. They are still masked and counted in changedTerms as before.
+const termTypes=new Map([
+  ['P01-item-tax',['SKU']], ['P02-tax-item',['PRODUCT_CODE']],
+  ['P03-serial-mobile',['SERIAL']], ['P04-card-stock',['SERIAL']],
+  ['P05-label-account',['MARKING']], ['P06-scheme-snils',['DRAWING']],
+  ['P24-currency',['PRICE']], ['Q01-art',['SKU','SKU']],
+  ['Q03-reference',['TECH_SHEET']], ['Q05-factory',['SERIAL']],
+  ['R18-tax-article',['SKU']], ['R20-stock-order',['STOCK_ORDER']], ['R23-batch',['SERIAL']],
+]);
+function checkTermMasks(label,text,ranges,aligned,observed) {
+  const expected=[];
+  const types=termTypes.get(label);
+  if(types) {
+    const visible=text.split('');
+    for(const {secret,start,end} of ranges) {
+      if(secret) {
+        visible.fill('\0',start,end);
+        continue;
+      }
+      const number=text.slice(start,end).replace(/ рублей$/u,'');
+      if(!/^[\d -]+$/.test(number) || number.replace(/\D/g,'').length<10)continue;
+      const limit=start+number.length;
+      expected.push({start,end:limit,type:types[expected.length]});
+      visible.fill('\0',start,limit);
+    }
+    assert.equal(expected.length,types.length,label);
+    // Include all labels, separators and units, not only marked keep ranges.
+    assert.ok(aligned===visible.join(''),label+' masked extra text or exposed a value');
+  }
+  // Any TERM token over a private span, a split number or an unexpected
+  // occurrence (including in a different fixture) is a failure.
+  assert.deepEqual(observed,expected,label);
+}
 for (const [i,{label,index,turns}] of samples.entries()) {
   const stats=recheckIds.has(label)?recheckStats:extraIds.has(label)?extraStats:originalStats;
   stats.requests++;
@@ -121,9 +155,24 @@ for (const [i,{label,index,turns}] of samples.entries()) {
     blocked=true;blocks.add(label);
   }
   for(const [j,{text,ranges}] of turns.entries()) {
+    const terms=[];
+    let shift=0;
     const aligned=safe.payload.data.messages[j].text.replace(/\[\[CRITERION_PII_[A-Za-z0-9_]+\]\]/g,
-      token=>'\0'.repeat(safe.restore(token).length));
+      (token,offset)=>{
+        const value=safe.restore(token);
+        const start=offset+shift, end=start+value.length;
+        assert.ok(text.slice(start,end)===value,label+' token does not restore its source');
+        if(token.includes('_TERM_')) {
+          const term=/^\[\[CRITERION_PII_[a-f0-9]{32}_TERM_([A-Z_]+)_\d+\]\]$/.exec(token);
+          assert.ok(term,label);
+          terms.push({start,end,type:term[1]});
+        }
+        shift+=value.length-token.length;
+        return '\0'.repeat(value.length);
+      });
     assert.equal(aligned.length,text.length);
+    checkTermMasks(label,text,ranges,aligned,terms);
+    if(j===index) stats.typedTerms+=terms.length;
     for(const {secret,start,end} of ranges) {
       if(j===index) { if(secret)stats.secretRanges++;else stats.keepRanges++; }
       const part=aligned.slice(start,end);
@@ -157,6 +206,7 @@ assert.deepEqual(sizes(originalStats),[36,45,40,38]);
 assert.deepEqual(sizes(extraStats),[40,50,33,68]);
 extraStats.changedCases=changedCases.size;
 assert.deepEqual(sizes(recheckStats),[32,40,24,48]);
+assert.deepEqual([originalStats.typedTerms,extraStats.typedTerms,recheckStats.typedTerms],[0,11,3]);
 recheckStats.changedCases=changedRechecks.size;
 assert.equal(recheckStats.changedCases,3);
 assert.equal(recheckStats.changedTerms,3);
