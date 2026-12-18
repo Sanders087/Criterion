@@ -7,7 +7,7 @@ const receiptEmails=[];const bankPayments=new Map();let initCount=0,checks=0,fai
 let failDetector=false,modelCalls=0,malformedDenial=false,lostCancel=false,cancelCount=0;
 let detectorCalls=0,revisionResult='requested';
 const revisionPasses=[];
-const priceChange='Замените «PRIVATE-GENERATED-price» на «PRIVATE-UPDATED-price»';
+const priceChange='Замените «GENERATED-price» на «UPDATED-price»';
 const piiToken='fixture-pii-token-with-at-least-32-characters';
 fetchMock.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
   detectorCalls++;
