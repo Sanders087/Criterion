@@ -66,6 +66,38 @@ test('Price, advance and capped visits are separate values and must match the re
   assert.deepEqual(restrictRevision(doc,next,'Два плановых выезда до 3 часов.'),[doc[0],doc[1],next[2]]);
 });
 
+test('Review of the act and settlement use independent deadlines. A point narrows an ambiguous period',()=>{
+  const base=[section('a','1.1. Проверить акт в течение 5 рабочих дней.\r\n1.2. Оплатить остаток за 5 рабочих дней.'),
+    section('b','2.1. Срок оплаты составляет 5 рабочих дней.')];
+  const next=base.map(s=>({...s,content:s.content.replaceAll('5 рабочих дней','7 календарных дней')}));
+  assert.deepEqual(restrictRevision(base,next,'Срок оплаты 7 календарных дней.'),base);
+  assert.deepEqual(restrictRevision(base,next,'В пункте 2.1 установите срок оплаты 7 календарных дней.'),[base[0],next[1]]);
+  assert.equal(restrictRevision(base,next,'Срок проверки акта 7 календарных дней.')[0].content,
+    base[0].content.replace('5 рабочих дней','7 календарных дней'));
+  for (const instruction of ['Не меняйте срок оплаты в пункте 2.1 на 7 календарных дней.',
+    'В пункте 2.1 срок оплаты 7 календарных дней?', 'В пункте 2.1 срок оплаты 7 или 10 календарных дней.',
+    'В пункте 8.8 срок оплаты 7 календарных дней.'])
+    assert.deepEqual(restrictRevision(base,next,instruction),base);
+});
+
+test('Complete point text can only come from the request and its original number is immutable',()=>{
+  const doc=[section('other','  7.1. Первое условие.\n  7.2. Второе условие.')];
+  const wanted='Договор может быть расторгнут по соглашению.';
+  const proposal=[section('other','7.1. Иное условие.\n7.2. '+wanted+' Добавлен штраф.')];
+  assert.equal(restrictRevision(doc,proposal,'Пункт 7.2 изложить в редакции: «'+wanted+'»')[0].content,
+    '  7.1. Первое условие.\n  7.2. '+wanted);
+  assert.deepEqual(restrictRevision(doc,proposal,'Пункт 7.2 изложить в редакции: «9.1. '+wanted+'»'),doc);
+});
+
+test('An omitted explicit point and a protected role cannot accidentally broaden a request',()=>{
+  const doc=[section('price','5.1. Цена за месяц 45 000 рублей.'),section('details','Банк. Цена 20 000 рублей.')];
+  const changed=doc.map(s=>({...s,content:s.content.replace(/\d+ 000/,'50 000')}));
+  for(const text of ['Изменить цену в п. 9.1 на 50 000 рублей.', 'В п. 9.1 цена 50 000 рублей.',
+    'Например, цена 50 000 рублей.', 'Цена 50 000 рублей или 45 000 рублей.', 'Цена 50 000 рублей?'])
+    assert.deepEqual(restrictRevision(doc,changed,text),doc);
+  assert.deepEqual(restrictRevision(doc,changed,'Установите цену в п. 5.1 на 50 000 рублей.'),[changed[0],doc[1]]);
+});
+
 test('Review only sees approved edits. Its own additional changes are quarantined too',async t=>{
   const doc=makeContract('services','ai');
   doc.sections=structuredClone(before);

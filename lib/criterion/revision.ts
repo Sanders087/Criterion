@@ -52,16 +52,35 @@ function editsFor(original:Section[], instruction:string): Edit[] {
     add(line,offset,old,next);
     return edits;
   }
+  // A complete point can be replaced only by the user's own wording.
+  const full=/^пункт\s+(\d+(?:\.\d+)*)\s+(?:изложить|изложите)\s+в\s+(?:следующей |новой )?редакции\s*:\s*[«"]([^»"\r\n]+)[»"][.!]?$/iu.exec(instruction.trim());
+  if (full) {
+    const matches=lines.filter(line=>line.number===full[1]);
+    if (matches.length!==1 || !full[2].trim() || numberOf(full[2])) return [];
+    const line=matches[0];
+    const head=/^\s*\d+(?:\.\d+)*[.)]\s+/.exec(line.text);
+    if (!head || !line.text.slice(head[0].length).trim()) return [];
+    add(line,head[0].length,line.text.slice(head[0].length),full[2]);
+    return edits;
+  }
   if (/[«»"]/.test(instruction)) return [];
-  const sentences=instruction.split(/[\r\n;!?]+|\.(?=\s|$)/u);
+  // Don't detach a point reference from the instruction that follows it.
+  if (instruction.includes('?')) return [];
+  const sentences=instruction.replace(/(?<![а-яё])п\.\s*(?=\d)/giu,'пункт ')
+    .split(/[\r\n;!]+|\.(?=\s|$)/u).filter(s=>s.trim());
+  if (sentences.length>32) return [];
   for (const raw of sentences) {
     const s=norm(raw);
     if (!s || negated.test(s)) continue;
-    const ref=/^(?:в )?пункт(?:е|а)?\s+(\d+(?:\.\d+)*)/.exec(s)?.[1];
+    if (/(?:^| )(?:или|либо|например|допустим|возможно)(?![а-я])/.test(s)) return [];
+    const refs=[...s.matchAll(/(?:^| )пункт(?:е|а)?\s+№?\s*(\d+(?:\.\d+)*)/g)];
+    if (refs.length>1 || (/пункт[а-я]*\s+№?\s*\d/.test(s) && !refs.length)) return [];
+    const ref=refs[0]?.[1];
+    if (ref && lines.filter(l=>l.number===ref).length!==1) return [];
     const candidates=lines.filter(line=>(!ref || line.number===ref) && !['parties','details'].includes(original[line.section].id));
     const set=(relevant:(text:string)=>boolean, pattern:RegExp, next:string, multiple=false)=>{
       const matches=candidates.filter(line=>relevant(norm(line.text)));
-      if (!multiple && matches.length>1) { ambiguous=true; return; }
+      if (!matches.length || (!multiple && matches.length>1)) { ambiguous=true; return; }
       for (const line of matches) {
         const match=uniqueMatch(line.text,pattern);
         if (!match) {
@@ -88,6 +107,22 @@ function editsFor(original:Section[], instruction:string): Edit[] {
       add(line,hit.index+hit[0].length-hit[1].length,hit[1],next);
     }
     const clear=/(?:остав|сдела|постав|замен|укаж|убер)[а-я]*[^.!?]{0,80}(?:пропуск|незаполн|пуст|<…>)|не заполня[а-я]*/.test(s);
+    const term=uniqueMatch(s,duration);
+    if (term && !clear && !/(?:не согласован|не определен|возможно|например|предположим|^если )/.test(s)) {
+      // Only a named action or an explicit point with a single period.
+      const actions=[
+        {ask:/рассмотр[а-я]* акта?|проверк[а-я]* акта?/,find:/рассмотр[а-я]* акт|рассматрива[а-я]* акт|провер[а-я]* акт/},
+        {ask:/устран[а-я]* (?:недостатк|замечан)|исправлен[а-я]* недостатк/,find:/устран[а-я]* .{0,35}(?:недостат|замечан)|(?:замечан|недостат).{0,55}устран/},
+        {ask:/оплат[а-я]* остатк|окончательн[а-я]* расчет/,find:/остат(?:ок|к[а-я]+)|оставш[а-я]* част|окончательн[а-я]* расчет/},
+        {ask:/срок оплаты(?! (?:аванс|дополнительн|остатк))/,find:/оплат[а-я]*|расчет[а-я]*|перечисл[а-я]*/},
+        {ask:/аванс|предоплат/,find:advance},
+        {ask:/уведомлен[а-я]*.{0,30}(?:расторжен|прекращен)/,find:/уведом[а-я]*.{0,40}(?:расторжен|прекращен)|(?:расторг|прекрат).{0,98}уведом/},
+      ];
+      const chosen=actions.filter(a=>a.ask.test(s));
+      if (chosen.length>1) return [];
+      if (chosen.length===1 || (ref && /срок/.test(s)))
+        set(t=>(!chosen.length || chosen[0].find.test(t)) && duration.test(t),duration,term[0]);
+    }
     if (clear) {
       if (/срок[а-я]* (?:передач|предоставлен)/.test(s) && documents.test(s))
         set(t=>documents.test(t) && /предостав|переда/.test(t) && !/расторг|отказ/.test(t),duration,'<…>');
@@ -104,12 +139,12 @@ function editsFor(original:Section[], instruction:string): Edit[] {
     if (share && advance.test(s) && !penalty.test(s) && !/не согласован[а-я]* (?:размер|дол)/.test(s))
       set(t=>advance.test(t),percent,share[0]);
     const price=uniqueMatch(s,money);
-    if (price && /цен[ауые]|стоимост|плат[ау]|рублей в месяц/.test(s) && !/дополнительн|пен[ия]|неустойк|аванс/.test(s))
+    if (price && /цен[ауые]|стоимост|плат[ау]|рублей в месяц/.test(s) && !/дополнительн|пен[ия]|неустойк|аванс|выезд|штраф/.test(s))
       set(t=>/цен[ауые]|стоимост|за месяц|в месяц/.test(t) && !/выезд|неустойк|аванс|убыт|штраф/.test(t),money,price[0]);
     const cap=/планов[а-я]* выезд[а-я]*.{0,70}?(?:до|не более) (\d{1,3}) час/.exec(s);
     if (cap) {
       const visits=candidates.filter(l=>/планов[а-я]* выезд/.test(norm(l.text)));
-      if (visits.length>1) ambiguous=true;
+      if (visits.length!==1) ambiguous=true;
       for (const line of visits) {
         const index=line.text.search(/планов[а-яё]*\s+выезд/iu);
         const m=index>=0 && hours.exec(line.text.slice(index));
@@ -128,7 +163,13 @@ export function restrictRevision(original:Section[], proposal:Section[], instruc
   const output=original.map(s=>({...s}));
   // A multi-part request is atomic. If the model drops one required change
   // or renumbers its target, don't silently save only the remaining parts.
+  const sourceLines = new Map<string,number>();
+  for (const line of linesOf(original)) if (line.number) {
+    const key=line.section+':'+line.number;
+    sourceLines.set(key,(sourceLines.get(key)??0)+1);
+  }
   for (const {line,old,next} of edits) {
+    if (line.number && sourceLines.get(line.section+':'+line.number)!==1) return original;
     const options=proposed.filter(l=>l.section===line.section && (line.number ? l.number===line.number : !l.number));
     const matches=options.filter(l=>count(l.text,next)>count(line.text,next) && count(l.text,old)<count(line.text,old));
     if (matches.length!==1 || (line.number && options.length!==1)) return original;
