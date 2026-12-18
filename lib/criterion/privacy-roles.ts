@@ -90,7 +90,7 @@ export function checkRoleReferences(request: unknown, answer: unknown) {
   if (slots.some(key => containsTerm(returned?.[key]))) invalid();
   if (Array.isArray(response?.sections) && response.sections.some(raw => {
     const section = record(raw);
-    return section?.id === 'details' && containsTerm(section.content);
+    return (section?.id === 'details' || section?.id === 'parties') && containsTerm(section.content);
   })) invalid();
   if (!source || !response) return;
   const known = new Map<Slot, string>();

@@ -3,7 +3,7 @@ import { technicalCause, AppError } from './app-error.ts';
 import { draftingRules } from './ai-prompts.ts';
 import { fields, KINDS } from './domain.ts';
 import { CRITERION_TEMPLATE, resolveTemplateTitles } from './templates.ts';
-import { isNumericDetection, protectedNumberPurpose, requestsPersonalNumber } from './privacy-terms.ts';
+import { followsPersonalLabel, isNumericDetection, protectedNumberPurpose, requestsPersonalNumber } from './privacy-terms.ts';
 /**
  * Request-scoped, reversible pseudonymization. Only the trusted detector sees
  * source text. The vault is kept in this closure, never sent to the LLM.
@@ -102,13 +102,14 @@ function validText(text: string) {
 // Undefined object properties follow JSON.stringify's omission semantics.
 function mapStrings(
   value: unknown,
-  visit: (text: string, path: string[], isKey: boolean) => string,
+  visit: (text: string, path: string[], isKey: boolean, owner?: Record<string, unknown>) => string,
   path: string[] = [],
   ancestors = new Set<object>(),
   depth = 0,
+  owner?: Record<string, unknown>,
 ): unknown {
   if (depth > LIMITS.depth) throw new PrivacyError('PII_INPUT_LIMIT', 'input_validation');
-  if (typeof value === 'string') return visit(value, path, false);
+  if (typeof value === 'string') return visit(value, path, false, owner);
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (!value || typeof value !== 'object' || ancestors.has(value)) throw new PrivacyError();
@@ -125,7 +126,7 @@ function mapStrings(
       const newKey = visit(key, [...path, key], true);
       if (own(result, newKey)) throw new PrivacyError();
       Object.defineProperty(result, newKey, {
-        value: mapStrings(item, visit, [...path, key], ancestors, depth + 1),
+        value: mapStrings(item, visit, [...path, key], ancestors, depth + 1, value as Record<string, unknown>),
         writable: true, enumerable: true, configurable: true,
       });
     }
@@ -174,7 +175,7 @@ export async function protectRequest(
   }
   const validation = measure('input_validation');
   try {
-    mapStrings(input, (text, path, isKey) => {
+    mapStrings(input, (text, path, isKey, owner) => {
       validText(text);
       // Only fixed application field names identify a pass. Never use text,
       // role labels, document keys or user identifiers as metric dimensions.
@@ -191,7 +192,11 @@ export async function protectRequest(
       if (isKey ? SCHEMA_KEYS.has(text) : isProtocolValue(text, path) || isBuiltInText(text, path)) {
         protocolStrings.add(texts.length);
       }
-      if (!isKey && path[0] === 'data') termEligible.add(texts.length);
+      // Keep user-edited identity sections conservative, even if they already
+      // contain product numbers. Copying an existing section must stay valid.
+      if (!isKey && path[0] === 'data' && owner?.id !== 'details' && owner?.id !== 'parties') {
+        termEligible.add(texts.length);
+      }
       if (!isKey && path.length === 4 && path[0] === 'data' && path[1] === 'messages' && path[3] === 'text') {
         const messages = (input.data as { messages?: { role: unknown }[] }).messages;
         const role = messages?.[Number(path[2])]?.role;
@@ -346,8 +351,15 @@ export async function protectRequest(
         // One pass only: restored source text is never interpreted as a new token.
         restoredChars += withoutTokens.length;
         if (restoredChars > LIMITS.chars * 4) throw new PrivacyError();
-        return text.replace(pattern, (token) => {
+        return text.replace(pattern, (token, offset: number) => {
           const original = originals.get(token)!;
+          // Both tokens may be valid individually yet swapped. Enforce an
+          // explicit destination label, without guessing at unlabelled prose.
+          const term = /^\[\[CRITERION_PII_[a-f0-9]{32}_(TERM_[A-Z_]+)_\d+\]\]$/.exec(token)?.[1];
+          if (term) {
+            const destination = protectedNumberPurpose(text, offset, offset + token.length, original);
+            if (followsPersonalLabel(text, offset) || (destination && destination !== term)) throw new PrivacyError();
+          }
           restoredChars += original.length;
           if (restoredChars > LIMITS.chars * 4) throw new PrivacyError();
           return original;

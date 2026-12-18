@@ -8,6 +8,13 @@ export function requestsPersonalNumber(question: string) {
   return personalCue.test(question);
 }
 
+// A model can put a product number next to a personal label in free text,
+// even outside the canonical details section. Match only a direct label.
+export function followsPersonalLabel(text: string, start: number) {
+  const prefix = text.slice(Math.max(0, start - 96), start).replace(/[ \t\u00a0]+/gu, ' ');
+  return /(?<![\p{L}\d])(?:инн|снилс|паспорт(?: рф)?|номер паспорта|телефон|банковская карта|номер карты|расч[её]тный сч[её]т|ip(?:-адрес)?)(?: (?:продавца|покупателя|заказчика|исполнителя))?[ :№—–-]*$/iu.test(prefix);
+}
+
 // Require the noun phrase immediately before the number. A generic "номер",
 // "код" or "карта" is not sufficient. All lookups use bounded local context.
 const labels: [RegExp, string][] = [
@@ -23,14 +30,15 @@ const labels: [RegExp, string][] = [
   [/(?<![\p{L}\d])идентификатор складской заявки$/u, 'TERM_STOCK_ORDER'],
 ];
 
-export function protectedNumberPurpose(text: string, start: number, end: number) {
-  if (end - start > 32) return;
-  const number = text.slice(start, end);
+export function protectedNumberPurpose(text: string, start: number, end: number, number = text.slice(start, end)) {
+  if (number.length > 32) return;
   const prefix = text.slice(Math.max(0, start - 144), start).toLowerCase().replace(/[ \t\u00a0]+/gu, ' ');
   const suffix = text.slice(end, end + 96).toLowerCase().replace(/[ \t\u00a0]+/gu, ' ');
   if (!/[ :№—–-]$/u.test(prefix) || !/^(?:$|[\s,;!?)]|\.(?![\p{L}\d]))/u.test(suffix)) return;
   const label = prefix.replace(/[ :№—–-]+$/u, '');
-  if (personalCue.test(label.split(/[.!?;,\n]/u).at(-1)!) || personalCue.test(suffix.split(/[.!?;,\n]/u, 1)[0])) return;
+  // Dots inside a network address do not start a new clause.
+  const separator = /[!?;,\n]|\.(?!\d)/u;
+  if (personalCue.test(label.split(separator).at(-1)!) || personalCue.test(suffix.split(separator, 1)[0])) return;
 
   // Four dotted groups can be a network address. A drawing/plan and the
   // object being labelled must both be explicit, including in a pair.
