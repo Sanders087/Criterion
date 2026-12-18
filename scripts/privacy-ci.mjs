@@ -112,7 +112,11 @@ try {
   const counts=JSON.parse(reports[0].slice('PRIVACY_SUMMARY '.length));
   assert.equal(counts.fixtureHash,digest(fixture));
   assert.equal(counts.detectorHash,digest('services/pii/detector.py'));
-  assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0 && counts.falsePositiveCases<=10);
+  assert.ok(counts.cases===272 && counts.requests===816 && counts.leaks===0 && counts.restorationErrors===0);
+  assert.equal(counts.maskedNegativeCases,10);
+  assert.equal(counts.unexpectedMaskCases,0);
+  assert.equal(counts.missingMaskCases,0);
+  assert.equal(counts.plaintextCopyCases,0);
   assert.deepEqual([counts.businessCases,counts.businessSpans,counts.misclassifiedCases],[10,12,0]);
   assert.equal(cleanRevision(),revision);
   const summary={status:'passed',revision,runtime,check,test,negativeControl:'rejected',
