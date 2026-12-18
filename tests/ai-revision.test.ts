@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {generate} from '../lib/criterion/ai.ts';
 import {makeContract,EMPTY_MATERIALS,type Section} from '../lib/criterion/domain.ts';
-import {restrictRevision} from '../lib/criterion/revision.ts';
+import {prepareRevision,resolveRevision} from '../lib/criterion/revision-preview.ts';
+import {applyChanges,restrictRevision} from '../lib/criterion/revision.ts';
 
 const section=(id:string,content:string):Section=>({id,title:id,content});
 const before=[
@@ -118,4 +119,94 @@ test('Review only sees approved edits. Its own additional changes are quarantine
   assert.equal(calls,2);
   assert.deepEqual(result.sections,wanted);
   assert.deepEqual(doc.sections,before);
+});
+
+test('Each combination of the four office edits changes only the chosen values, even in one section',()=>{
+  for (let mask=0;mask<16;mask++) {
+    const doc=makeContract('services','ai');
+    doc.stage='review';
+    doc.sections=structuredClone(before);
+    doc.issues=[{id:'old',severity:'info',title:'old',detail:'old'}];
+    const initial=structuredClone(doc);
+    prepareRevision(doc,request,{sections:wanted,issues:[{id:'audited',severity:'info',title:'all',detail:'all'}]});
+    const p=doc.pendingRevision!;
+    assert.deepEqual(p.changes.map(c=>c.point),['2.1.2','3.1.1','6.2','6.3']);
+    for (const change of p.changes) {
+      const current=doc.sections.find(s=>s.id===change.sectionId)!;
+      assert.equal(current.content.slice(change.start,change.start+change.before.length),change.before);
+      assert.equal(change.after,'<…>');
+    }
+    const selected=p.changes.filter((_,index)=>mask & (1<<index)).reverse();
+    assert.deepEqual(doc.sections,initial.sections);
+    assert.deepEqual(doc.messages,initial.messages);
+    assert.deepEqual(doc.issues,initial.issues);
+    assert.deepEqual(doc.versions,initial.versions);
+    const expected=structuredClone(before);
+    if(mask&1)expected[2]=wanted[2];
+    if(mask&2)expected[3]=wanted[3];
+    expected[5].content=before[5].content.split('\n').map((line,i)=>
+      mask & (4<<i)?line.replace('0,1%','<…>'):line).join('\n');
+    resolveRevision(doc,p.id,selected.map(c=>c.id),'2026-12-18T12:00:00Z');
+    assert.equal(doc.pendingRevision,undefined);
+    assert.deepEqual(doc.sections,expected);
+    assert.equal(doc.versions.length,mask?1:0);
+    if(!mask)assert.deepEqual(doc,initial);
+    else {
+      assert.deepEqual(doc.versions.at(-1)?.sections,expected);
+      assert.equal(doc.issues.some(i=>i.id==='audited'),mask===15);
+      assert.equal(!!doc.reviewedAt,mask===15);
+      assert.equal(doc.messages.at(-1)?.text.includes(request),mask===15);
+      if(mask!==15)for (const change of p.changes)
+        assert.equal(doc.messages.at(-1)?.text.includes(change.point),selected.includes(change));
+    }
+  }
+});
+
+test('Partial confirmation supersedes the earlier advance without approving a rejected price',()=>{
+  const doc=makeContract('services','ai');
+  doc.facts={payment:'Аванс 20%',price:'Стоимость 45 000 рублей в месяц.'};
+  doc.sections=[section('payment','4.1. Аванс 20%.'),section('price','5.1. Стоимость 45 000 рублей в месяц.')];
+  const sections=[section('payment','4.1. Аванс 30%.'),section('price','5.1. Стоимость 60 000 рублей в месяц.')];
+  prepareRevision(doc,'Аванс 30%. Стоимость 60 000 рублей в месяц.',{sections,issues:[]});
+  const p=doc.pendingRevision!;
+  resolveRevision(doc,p.id,[p.changes[0].id],'now');
+  assert.match(doc.messages.at(-1)!.text,/аванс 30%/);
+  assert.doesNotMatch(doc.messages.at(-1)!.text,/60 000/);
+  assert.equal(doc.sections[1].content,'5.1. Стоимость 45 000 рублей в месяц.');
+  assert.ok(!doc.issues.some(i=>i.id==='meaning-advance'||i.id==='meaning-monthly'));
+});
+
+test('Offsets use UTF-16 and the original source for multiple replacements within one line',()=>{
+  const text='📎 В течение 5 рабочих дней предоставить акт, ставка 0,1%.';
+  const base=[section('a',text)];
+  const changes=['5 рабочих дней','0,1%'].map(before=>({
+    before,start:text.indexOf(before),sectionId:'a',point:'',after:'<…>',
+  }));
+  assert.equal(applyChanges(base,changes.slice().reverse())?.[0].content,'📎 В течение <…> предоставить акт, ставка <…>.');
+  assert.equal(applyChanges(base,[changes[1]])?.[0].content,text.replace('0,1%','<…>'));
+  assert.equal(base[0].content,text);
+  assert.equal(applyChanges(base,[changes[0],changes[0]]),undefined);
+  assert.equal(applyChanges(base,[{...changes[0],sectionId:'missing'}]),undefined);
+  assert.equal(applyChanges(base,[{...changes[1],after:'x'.repeat(18000)}]),undefined);
+  assert.equal(applyChanges(base,[{...changes[1],start:changes[1].start-1}]),undefined);
+});
+
+test('An unexpected proposal, stale text or invalid decision cannot change or lose the preview',()=>{
+  const doc=makeContract('services','ai');
+  doc.sections=structuredClone(before);
+  assert.throws(()=>prepareRevision(doc,request,{sections:noisy,issues:[]}));
+  assert.equal(doc.pendingRevision,undefined);
+  prepareRevision(doc,request,{sections:wanted,issues:[]});
+  const p=doc.pendingRevision!,chosen=p.changes[0].id;
+  for(const selection of [['unknown'],[chosen,chosen],[chosen,'unknown']]) {
+    const prior=structuredClone(doc);
+    assert.throws(()=>resolveRevision(doc,p.id,selection,'now'));
+    assert.deepEqual(doc,prior);
+  }
+  doc.sections[2].content='Версия уже поменялась.';
+  const prior=structuredClone(doc);
+  assert.throws(()=>resolveRevision(doc,p.id,[chosen],'now'));
+  assert.deepEqual(doc,prior);
+  assert.throws(()=>resolveRevision(doc,'other',[],'now'));
+  assert.deepEqual(doc,prior);
 });

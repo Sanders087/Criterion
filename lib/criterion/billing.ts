@@ -16,7 +16,12 @@ export function presentContract(row:BillingRow):Contract {
   delete doc.order;
   const locked=!hasAccess(row.billingState)&&doc.sections.length>0;
   doc.billing={state:row.billingState,locked,price:packageById(row.selectedPackage)?.amount||CONTRACT_PRICE,aiRemaining:row.billingState==='legacy'?null:Math.max(0,INCLUDED_AI_OPERATIONS-row.aiOperationsUsed)};
-  if(!locked)return doc;
+  if(!locked){
+    // Full-draft issues apply only after accepting the entire suggestion.
+    if(doc.pendingRevision)delete doc.pendingRevision.issues;
+    return doc;
+  }
+  delete doc.pendingRevision;
   // No generated text, historic text, review excerpts or material copies reach the browser.
   return {...doc,sections:doc.sections.map(s=>({id:s.id,title:s.title,content:''})),issues:[],versions:[],materialsSnapshot:undefined,reviewedAt:undefined};
 }

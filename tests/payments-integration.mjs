@@ -8,6 +8,7 @@ let failDetector=false,modelCalls=0,malformedDenial=false,lostCancel=false,cance
 let detectorCalls=0,revisionResult='requested';
 const revisionPasses=[];
 const priceChange='Замените «GENERATED-price» на «UPDATED-price»';
+const penaltiesChange='Размеры пеней не согласованы, оставьте пропуски.';
 const piiToken='fixture-pii-token-with-at-least-32-characters';
 fetchMock.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
   detectorCalls++;
@@ -38,10 +39,12 @@ fetchMock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',m
   const request=await new Response(options.body).json(),input=JSON.parse(request.messages[1].content);
   let value;
   if(input.requestedChange){
-    assert.equal(input.requestedChange,priceChange);
+    assert.ok([priceChange,penaltiesChange].includes(input.requestedChange));
     revisionPasses.push(input.candidateDraft?'audit':'revision');
     value={sections:input.expectedSections.map(s=>{
-      if(s.id==='price'&&revisionResult==='requested')return {...s,content:'PRIVATE-UPDATED-price'};
+      if(input.requestedChange===penaltiesChange && s.id==='liability')
+        return {...s,content:s.content.replace('0,1%','<…>').replace('0,2%','<…>')};
+      if(input.requestedChange===priceChange&&s.id==='price'&&revisionResult==='requested')return {...s,content:'PRIVATE-UPDATED-price'};
       // The auditor also tries to rewrite an unrelated section.
       if(s.id==='other'&&revisionResult!=='unchanged')return {...s,content:'PRIVATE-UNREQUESTED-other'};
       return s;
@@ -58,6 +61,13 @@ async function request(path,method='GET',body,status=200,headers={}){
   if(path==='/api/payments/checkout')body={packageId:'contract',...body};
   const response=await mf.dispatchFetch('https://criterion.test'+path,{method,headers:{cookie,Origin:'https://criterion.test',...(body?{'content-type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});
   const data=await response.json();assert.equal(response.status,status,JSON.stringify(data));checks++;return data;
+}
+function assertUnchangedContract(original,actual) {
+  for(const field of ['stage','sections','facts','issues','messages','versions','reviewedAt'])
+    assert.deepEqual(actual[field],original[field],field);
+}
+function decision(preview,acceptedIds) {
+  return {action:'resolveRevision',revision:preview.revision,previewId:preview.pendingRevision.id,acceptedIds};
 }
 async function notification(payment,changes={},expected=200){const body={...payment,...changes};delete body.PaymentURL;body.Token=token(body);const response=await mf.dispatchFetch('https://criterion.test/api/payments/tbank/notification',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(response.status,expected,await response.clone().text());if(expected===200)assert.equal(await response.text(),'OK');checks++;return response.headers.get('X-Request-ID');}
 try{
@@ -158,10 +168,55 @@ try{
   assert.deepEqual(unchanged.versions,doc.versions);
   const expected=doc.sections.map(s=>s.id==='price'?{...s,content:'PRIVATE-UPDATED-price'}:s);
   revisionResult='requested';revisionPasses.length=0;
-  const revised=await request(path,'PATCH',revise);
+  const preview=await request(path,'PATCH',revise);
   assert.deepEqual(revisionPasses,['revision','audit']);
+  assertUnchangedContract(doc,preview);
+  assert.equal(preview.revision,doc.revision+1);
+  assert.equal(preview.billing.aiRemaining,1);
+  assert.equal(preview.pendingRevision.text,priceChange);
+  assert.ok(preview.pendingRevision.id);
+  assert.equal(preview.pendingRevision.changes.length,1);
+  const [change]=preview.pendingRevision.changes;
+  assert.ok(change.id);
+  assert.equal(change.sectionId,'price');
+  const source=doc.sections.find(s=>s.id==='price').content;
+  assert.equal(source.slice(change.start,change.start+change.before.length),change.before);
+  assert.equal(source.slice(0,change.start)+change.after+source.slice(change.start+change.before.length),'PRIVATE-UPDATED-price');
+  assert.ok(!JSON.stringify(preview).includes('PRIVATE-UNREQUESTED-other'));
+  const savedPreview=storedDocument();
+  assert.equal(savedPreview.ai_operations_used,beforeRevision.ai_operations_used+1);
+  assert.equal(savedPreview.lock_token,null);
+  assert.equal(savedPreview.lock_until,null);
+  const callsAtPreview=[modelCalls,detectorCalls];
+  const reopened=await request(path);
+  assertUnchangedContract(doc,reopened);
+  assert.deepEqual(reopened.pendingRevision,preview.pendingRevision);
+  const originalExport=await mf.dispatchFetch('https://criterion.test'+path+'/export?format=txt',{headers:{cookie}});
+  assert.equal(originalExport.status,200);
+  const originalText=await originalExport.text();
+  assert.match(originalText,/PRIVATE-GENERATED-price/);
+  assert.doesNotMatch(originalText,/UPDATED-price/);
+  const accept=decision(reopened,[change.id]);
+  // Only ids from this persisted preview may be used. No replacement text can come from the client.
+  for (const extra of [{acceptedIds:[randomUUID()]},{acceptedIds:[change.id,change.id]},
+    {text:'tampered'},{sections:expected},{changes:[{...change,after:'tampered'}]}])
+    await request(path,'PATCH',{...accept,...extra},400);
+  await request(path,'PATCH',{...accept,previewId:randomUUID()},409);
+  await request(path,'PATCH',{...accept,revision:doc.revision},409);
+  await request(path,'PATCH',accept,403,{Origin:'https://evil.test'});
+  await request(path,'PATCH',accept,401,{cookie:''});
+  for(const attempt of [revise,{action:'edit',sections:expected},{action:'finalize',acknowledge:true},{action:'restore',version:1}])
+    await request(path,'PATCH',{...attempt,revision:preview.revision},409);
+  assert.deepEqual(storedDocument(),savedPreview);
+  // A double-click or two tabs can commit only one snapshot.
+  const concurrent=await Promise.all([0,1].map(()=>mf.dispatchFetch('https://criterion.test'+path,{
+    method:'PATCH',headers:{cookie,Origin:'https://criterion.test','content-type':'application/json'},body:JSON.stringify(accept)
+  })));
+  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);checks++;
+  const revised=await concurrent.find(r=>r.ok).json();
+  assert.equal(revised.pendingRevision,undefined);
   assert.deepEqual(revised.sections,expected);
-  assert.equal(revised.revision,doc.revision+1);
+  assert.equal(revised.revision,preview.revision+1);
   assert.equal(revised.versions.length,doc.versions.length+1);
   assert.deepEqual(revised.versions.slice(0,-1),doc.versions);
   assert.deepEqual(revised.versions.at(-1).sections,expected);
@@ -169,6 +224,9 @@ try{
   const stored=storedDocument();
   assert.equal(stored.ai_operations_used,beforeRevision.ai_operations_used+1);
   assert.equal(stored.lock_token,null);assert.equal(stored.lock_until,null);
+  await request(path,'PATCH',{...accept,revision:revised.revision},409);
+  assert.deepEqual(storedDocument(),stored);
+  assert.deepEqual([modelCalls,detectorCalls],callsAtPreview);
   doc=await request(path);
   assert.deepEqual(doc.sections,expected);
   assert.deepEqual(doc.versions,revised.versions);
@@ -205,8 +263,49 @@ try{
   assert.ok(readEvents().some(e=>e.event==='payment.init_outcome_unknown' && e.errorCode==='BANK_TIMEOUT' && e.requestId===timeoutResult.requestId));
   const lost=[...bankPayments.values()].at(-1);lost.Status='CONFIRMED';await db.prepare('UPDATE payment_orders SET created_at=?,checked_at=0 WHERE id=?').bind(Date.now()-60000,lost.OrderId).run();
   const recovered=await request('/api/payments/status','POST',{documentId:second.id});assert.equal(recovered.document.billing.state,'paid');assert.equal(initCount,beforeLost+1);checks++;
+  // Reject all, request the same changes again, and accept just the second edit in one section.
+  const secondPath='/api/documents/'+second.id;
+  const rates='6.2. Пени за нарушение срока оказания услуг 0,1% от стоимости.\n6.3. Пени за просрочку оплаты 0,2% в день.';
+  const baseline=await request(secondPath,'PATCH',{action:'edit',revision:recovered.document.revision,
+    sections:recovered.document.sections.map(s=>s.id==='liability'?{...s,content:rates}:s)});
+  const proposeRates=revision=>request(secondPath,'PATCH',{action:'revise',revision,text:penaltiesChange});
+  const firstRates=await proposeRates(baseline.revision);
+  assertUnchangedContract(baseline,firstRates);
+  assert.equal(firstRates.pendingRevision.changes.length,2);
+  assert.equal(firstRates.billing.aiRemaining,1);
+  const callsAtReject=[modelCalls,detectorCalls];
+  const dismissed=await request(secondPath,'PATCH',decision(firstRates,[]));
+  assert.equal(dismissed.pendingRevision,undefined);
+  assert.equal(dismissed.revision,firstRates.revision+1);
+  assert.equal(dismissed.billing.aiRemaining,1);
+  assertUnchangedContract(baseline,dismissed);
+  assert.deepEqual([modelCalls,detectorCalls],callsAtReject);
+  const lastRates=await proposeRates(dismissed.revision);
+  assertUnchangedContract(baseline,lastRates);
+  assert.equal(lastRates.billing.aiRemaining,0);
+  assert.notEqual(lastRates.pendingRevision.id,firstRates.pendingRevision.id);
+  const changes=lastRates.pendingRevision.changes;
+  assert.equal(changes.length,2);
+  assert.equal(new Set(changes.map(c=>c.id)).size,2);
+  for(const c of changes){
+    assert.equal(c.sectionId,'liability');
+    assert.equal(rates.slice(c.start,c.start+c.before.length),c.before);
+  }
+  const callsAtPartial=[modelCalls,detectorCalls];
+  await request(secondPath,'PATCH',{...decision(firstRates,[]),revision:lastRates.revision},409);
+  const chosen=changes.find(c=>c.before==='0,2%');
+  assert.ok(chosen);
+  const partial=await request(secondPath,'PATCH',decision(lastRates,[chosen.id]));
+  const expectedPartial=baseline.sections.map(s=>s.id==='liability'?{...s,content:rates.replace('0,2%','<…>')}:s);
+  assert.equal(partial.pendingRevision,undefined);
+  assert.equal(partial.revision,lastRates.revision+1);
+  assert.equal(partial.billing.aiRemaining,0);
+  assert.deepEqual(partial.sections,expectedPartial);
+  assert.equal(partial.versions.length,baseline.versions.length+1);
+  assert.deepEqual(partial.versions.at(-1).sections,expectedPartial);
+  assert.deepEqual([modelCalls,detectorCalls],callsAtPartial);
   // The original committed event survives legitimate deletion. A duplicate never recreates the document.
-  await request('/api/documents/'+second.id,'PATCH',{action:'delete',revision:recovered.document.revision});
+  await request(secondPath,'PATCH',{action:'delete',revision:partial.revision});
   const archivedNotification=await notification(lost);
   assert.ok(readEvents().some(e=>e.event==='payment.notification_duplicate'&&e.requestId===archivedNotification));
   assert.equal(db.prepare('SELECT id FROM documents WHERE id=?').bind(second.id).first(),null);
@@ -229,6 +328,21 @@ try{
   await db.prepare('UPDATE payment_orders SET checked_at=0 WHERE id=?').bind(orphan.OrderId).run();
   const canceled=await request('/api/payments/status','POST',{documentId:third.id});assert.equal(cancelCount,cancelsBefore+1);assert.equal(canceled.status,'CANCELED');assert.equal(canceled.document.billing.state,'unpaid');
   const retry=await request('/api/payments/checkout','POST',{documentId:third.id});assert.ok(retry.paymentUrl);assert.notEqual(retry.paymentUrl,orphan.PaymentURL);
+  // A refund invalidates access to an existing preview, including its source, proposed text and ids.
+  const retriedPayment=[...bankPayments.values()].find(p=>p.PaymentURL===retry.paymentUrl);
+  await notification(retriedPayment,{Status:'CONFIRMED'});
+  const thirdPath='/api/documents/'+third.id;
+  const thirdPaid=await request(thirdPath);
+  const pendingRefund=await request(thirdPath,'PATCH',{...revise,revision:thirdPaid.revision});
+  assert.equal(pendingRefund.pendingRevision.changes.length,1);
+  const applyRefunded=decision(pendingRefund,pendingRefund.pendingRevision.changes.map(c=>c.id));
+  await notification(retriedPayment,{Status:'REFUNDED'});
+  const refunded=await request(thirdPath);
+  assert.equal(refunded.billing.locked,true);
+  assert.equal(refunded.pendingRevision,undefined);
+  assert.ok(!JSON.stringify(refunded).includes(pendingRefund.pendingRevision.id));
+  assert.ok(!JSON.stringify(refunded).includes('UPDATED-price'));
+  await request(thirdPath,'PATCH',{...applyRefunded,revision:refunded.revision},402);
   // A request that never reached the bank may recover only after an explicit 335,
   // beyond the grace period. A generic failure must not create a second payment.
   let fourth=await request('/api/documents','POST',{kind:'services',mode:'ai'},201);fourth=await request('/api/documents/'+fourth.id,'PATCH',{action:'generate',revision:0});

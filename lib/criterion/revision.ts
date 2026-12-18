@@ -1,4 +1,4 @@
-import type { Section } from './domain.ts';
+import type { RevisionChange, Section } from './domain.ts';
 
 // A proposal never supplies the surrounding text. Addresses and replacement
 // boundaries belong to the saved version, even on the second model pass.
@@ -160,7 +160,6 @@ function editsFor(original:Section[], instruction:string): Edit[] {
 export function restrictRevision(original:Section[], proposal:Section[], instruction:string) {
   const edits=editsFor(original,instruction);
   const proposed=linesOf(proposal);
-  const output=original.map(s=>({...s}));
   // A multi-part request is atomic. If the model drops one required change
   // or renumbers its target, don't silently save only the remaining parts.
   const sourceLines = new Map<string,number>();
@@ -174,9 +173,53 @@ export function restrictRevision(original:Section[], proposal:Section[], instruc
     const matches=options.filter(l=>count(l.text,next)>count(line.text,next) && count(l.text,old)<count(line.text,old));
     if (matches.length!==1 || (line.number && options.length!==1)) return original;
   }
-  for (const {line,offset,old,next} of edits.sort((a,b)=>b.line.start+b.offset-a.line.start-a.offset)) {
-    const target=output[line.section], at=line.start+offset;
-    target.content=target.content.slice(0,at)+next+target.content.slice(at+old.length);
+  return applyChanges(original,addresses(original,edits)) ?? original;
+}
+
+function addresses(original:Section[], edits:Edit[]) {
+  return edits.sort((a,b)=>a.line.section-b.line.section || a.line.start+a.offset-b.line.start-b.offset)
+    .map(({line,offset,old,next})=>({
+      sectionId:original[line.section].id, point:line.number,
+      start:line.start+offset, before:old, after:next,
+    }));
+}
+
+// Produce stable offsets from the user's approved scope, not from a diff
+// guessed between two model outputs. Called only after both AI passes.
+export function previewChanges(original:Section[], filtered:Section[], instruction:string): RevisionChange[] {
+  const changes=addresses(original,editsFor(original,instruction)).map(change=>({...change,id:crypto.randomUUID()}));
+  if (!changes.length || changes.length>100) return [];
+  const all=applyChanges(original,changes);
+  if (!all || all.length!==filtered.length || all.some((s,i)=>s.id!==filtered[i].id ||
+      s.title!==filtered[i].title || s.content!==filtered[i].content)) return [];
+  return changes;
+}
+
+// The original document stays immutable. Resolve offsets in the original UTF-16
+// strings and append unchanged slices, so lengths of earlier edits don't matter.
+type Replacement = Omit<RevisionChange,'id'>;
+export function applyChanges(original:Section[], changes:Replacement[]): Section[] | undefined {
+  const result=original.map(section=>({...section}));
+  const targets=new Map(result.map(section=>[section.id,section]));
+  if (targets.size!==result.length) return;
+  const bySection=new Map<string,Replacement[]>();
+  for (const change of changes) {
+    if (!targets.has(change.sectionId)) return;
+    const items=bySection.get(change.sectionId) ?? [];
+    items.push(change);
+    bySection.set(change.sectionId,items);
   }
-  return output;
+  for (const [id,items] of bySection) {
+    const target=targets.get(id)!;
+    let offset=0, content='';
+    for (const {start,before,after} of items.sort((a,b)=>a.start-b.start)) {
+      if (!Number.isSafeInteger(start) || start<offset || !before || before===after ||
+          !target.content.startsWith(before,start)) return;
+      content+=target.content.slice(offset,start)+after;
+      offset=start+before.length;
+    }
+    target.content=content+target.content.slice(offset);
+    if (!target.content.trim() || target.content.length>18000) return;
+  }
+  return result;
 }

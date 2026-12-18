@@ -8,15 +8,21 @@ import { getDb } from '../../../../db';
 import { documents } from '../../../../db/schema';
 import { identity,json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
 import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../lib/criterion/domain';
+import { prepareRevision,resolveRevision } from '../../../../lib/criterion/revision-preview';
 import { consistencyIssues } from '../../../../lib/criterion/consistency';
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
 import { presentPaymentDocument } from '../../../../lib/criterion/payments';
 import { hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
-const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string(),z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().trim().min(1).max(200),content:z.string().max(18000)})).min(1).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional(),localReview:z.boolean().optional()});
+const schema=z.object({action:z.enum(['save','message','generate','revise','resolveRevision','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string(),z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().trim().min(1).max(200),content:z.string().max(18000)})).min(1).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional(),localReview:z.boolean().optional()});
+const revisionInput=z.object({action:z.literal('revise'),revision:z.number().int().nonnegative(),text:z.string().trim().min(1).max(12000)}).strict();
+const decisionInput=z.object({
+ action:z.literal('resolveRevision'),revision:z.number().int().nonnegative(),
+ previewId:z.string().min(1).max(100),acceptedIds:z.array(z.string().min(1).max(100)).max(100),
+}).strict();
 type Context={params:Promise<{id:string}>};
 export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await presentPaymentDocument(row,user.userId))});
 export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Context) => runOperation(async () => {let lockToken:string|undefined;let id='';let owner='';try{
- const user=await identity();owner=user.userId;id=(await context.params).id;const data=schema.parse(await readBody(req));const db=getDb();
+ const user=await identity();owner=user.userId;id=(await context.params).id;const raw=await readBody(req);const data=schema.parse(raw);const db=getDb();
  const [row]=await db.select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));if(!row)throw new HttpError(404,'Документ не найден.');
  if(row.revision!==data.revision)throw new HttpError(409,'Документ изменён в другой вкладке. Откройте его заново, чтобы не потерять изменения.');
  const now=Date.now();lockToken=crypto.randomUUID();
@@ -28,14 +34,19 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  const doc:Contract=unpack(row);
  if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть полный текст, редактирование и скачивание.');
+ if(doc.pendingRevision && data.action!=='resolveRevision')
+  throw new HttpError(409,'Сначала примите или отклоните предложенные правки.');
+ const decision=data.action==='resolveRevision'?decisionInput.parse(raw):undefined;
  if (row.isTest && ['revise','message','generate'].includes(data.action)) throw new HttpError(409,'Внешний ИИ в тестовом заказе отключён.');
  const aiReview=!row.isTest && !data.localReview && Boolean(runtime().OPENAI_API_KEY?.trim());
  const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&aiReview));
  if(usesPaidAI&&row.aiOperationsUsed>=INCLUDED_AI_OPERATIONS)throw new HttpError(402,'Две включённые ИИ-операции использованы. Ручное редактирование и скачивание остаются доступны.');
  if(doc.stage==='final'&&!['reopen','restore'].includes(data.action))throw new HttpError(409,'Сначала верните итоговый документ в редактирование.');
  if(['generate','message','save'].includes(data.action)&&!['interview','ready'].includes(doc.stage))throw new HttpError(409,'Этот этап уже завершён. Редактируйте готовый черновик.');
- if(data.action==='revise' && (!data.text?.trim() || Object.keys(data).some(k=>!['action','text','revision'].includes(k))))
-  throw new HttpError(400,'Для правки укажите только текст изменения.');
+ if(data.action==='revise'){
+  revisionInput.parse(raw);
+  if(doc.versions.length>=80)throw new HttpError(400,'Достигнут лимит 80 версий. Скачайте документ и создайте новую сессию.');
+ }
  if(data.facts){const keys=new Set(fields(doc.kind).map(f=>f.key));if(Object.keys(data.facts).some(k=>!keys.has(k)))throw new HttpError(400,'Неизвестное поле анкеты.');doc.facts={...doc.facts,...data.facts}}
  if(data.context!==undefined)doc.context=data.context;if(data.title)doc.title=data.title;
  const at=new Date().toISOString();const materials=doc.materialsSnapshot||await getMaterials(owner,doc.kind,doc.templateVersion);
@@ -59,10 +70,9 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  if(data.action==='revise'){
   if(!data.text)throw new HttpError(400,'Опишите изменение.');
   const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));
-  if(result.sections.every((s,i)=>s.content===doc.sections[i].content))
-   throw new HttpError(400,'Текст не изменён. Укажите точную замену в формате «Замените \"старый текст\" на \"новый текст\"».');
-  doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
+  prepareRevision(doc,data.text,result);
  }
+ if(decision)resolveRevision(doc,decision.previewId,decision.acceptedIds,at);
  if(data.action==='review'){
   const findings=aiReview ? await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)) : consistencyIssues(doc);
   doc.issues=[...findings,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,aiReview?'ИИ-проверка':'Проверка заполненности'));
