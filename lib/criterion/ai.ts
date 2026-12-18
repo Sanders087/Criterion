@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { callJSON, aiError, type AIEnv } from '../server/ai-gateway.ts';
 export type { AIEnv } from '../server/ai-gateway.ts';
 import { CRITERION_TEMPLATE,resolveTemplateTitles } from './templates.ts';
+import { restrictRevision } from './revision.ts';
 import { reconcileFirstDraft } from './draft-integrity.ts';
 import { checkedIssues } from './consistency.ts';
 import { draftingRules } from './ai-prompts.ts';
@@ -70,7 +71,10 @@ export async function generate(runtime:AIEnv,doc:Contract,materials:Materials,in
  function checkedDraft(value:unknown, final:boolean){
   const draft=validateModelResult(draftSchema,value);
   ensureStructure(draft.sections,expected);
-  if(!instruction){
+  if(instruction){
+   draft.sections=restrictRevision(expected,draft.sections,instruction);
+   if(draft.sections.some(s=>s.content.length>18000)) return validateModelResult(draftSchema,draft);
+  }else{
    const conflict=reconcileFirstDraft(doc,draft.sections);
    if(conflict && final){
     diagnostic('ai.response_validation_failed',{stage:'ai_processing',schemaValid:false,errorCode:'AI_DOCUMENT_STRUCTURE_INVALID'},'error');

@@ -34,6 +34,8 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  if(usesPaidAI&&row.aiOperationsUsed>=INCLUDED_AI_OPERATIONS)throw new HttpError(402,'Две включённые ИИ-операции использованы. Ручное редактирование и скачивание остаются доступны.');
  if(doc.stage==='final'&&!['reopen','restore'].includes(data.action))throw new HttpError(409,'Сначала верните итоговый документ в редактирование.');
  if(['generate','message','save'].includes(data.action)&&!['interview','ready'].includes(doc.stage))throw new HttpError(409,'Этот этап уже завершён. Редактируйте готовый черновик.');
+ if(data.action==='revise' && (!data.text?.trim() || Object.keys(data).some(k=>!['action','text','revision'].includes(k))))
+  throw new HttpError(400,'Для правки укажите только текст изменения.');
  if(data.facts){const keys=new Set(fields(doc.kind).map(f=>f.key));if(Object.keys(data.facts).some(k=>!keys.has(k)))throw new HttpError(400,'Неизвестное поле анкеты.');doc.facts={...doc.facts,...data.facts}}
  if(data.context!==undefined)doc.context=data.context;if(data.title)doc.title=data.title;
  const at=new Date().toISOString();const materials=doc.materialsSnapshot||await getMaterials(owner,doc.kind,doc.templateVersion);
@@ -56,7 +58,10 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  if(data.action==='revise'){
   if(!data.text)throw new HttpError(400,'Опишите изменение.');
-  const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
+  const result=await observeOperation('ai', 'generation', () => generate(runtime(),doc,materials,data.text));
+  if(result.sections.every((s,i)=>s.content===doc.sections[i].content))
+   throw new HttpError(400,'Текст не изменён. Укажите точную замену в формате «Замените \"старый текст\" на \"новый текст\"».');
+  doc.sections=result.sections;doc.engine='ai';doc.messages.push({id:crypto.randomUUID(),role:'user',text:'Правка: '+data.text,at});doc.issues=[...result.issues,...review(doc)];doc.reviewedAt=at;doc.versions.push(snapshot(doc,'Правка по запросу'));doc.stage='review';
  }
  if(data.action==='review'){
   const findings=aiReview ? await observeOperation('ai', 'generation', () => reviewAI(runtime(),doc,materials)) : consistencyIssues(doc);

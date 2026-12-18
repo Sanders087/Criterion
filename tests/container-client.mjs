@@ -56,7 +56,8 @@ if (process.argv.includes('--persisted')) {
   assert.equal(doc.messages.at(-1).text, fixture.text);
   doc = await api(path, 'PATCH', { action: 'generate', revision: doc.revision });
   assert.ok(doc.sections.length >= 3); assert.ok(doc.sections[0].content.includes(fixture.sensitive[0].text));
-  doc = await api(path, 'PATCH', { action: 'revise', revision: doc.revision, text: 'Сохраните согласованные условия.' });
+  await api(path, 'PATCH', { action: 'revise', revision: doc.revision, text: 'Сохраните согласованные условия.' }, 400);
+  assert.deepEqual((await api(path)).sections,doc.sections);
   doc = await api(path, 'PATCH', { action: 'review', revision: doc.revision });
   assert.ok(!JSON.stringify(doc).includes('CRITERION_PII'));
   const exported = await fetch(base + path + '/export?format=docx', { headers: { cookie } });

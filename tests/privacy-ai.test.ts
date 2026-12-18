@@ -144,6 +144,7 @@ test('A conflicting term fails after audit but an explicit revision is allowed t
     await assert.rejects(() => generate(runtime, doc, EMPTY_MATERIALS), /Срок исполнения/);
     assert.equal(doc.sections.length, 0);
     doc.sections = ['subject', 'price', 'payment'].map(id => ({ id, title: id, content: 'Текст' }));
+    doc.sections[0].content=changed.replace('30.06.2027','31.05.2027');
     const revised = await generate(runtime, doc, EMPTY_MATERIALS, 'Продлить до 30 июня 2027 г.');
     assert.equal(revised.sections[0].content, changed);
   });
@@ -247,7 +248,8 @@ test('Personal signing binds the two masked references in the built-in preamble 
         : s.id === 'details' && scenario !== 'personal' ? f.detailsB + ' и ' + f.detailsA : s.content })),issues:[]});
     },async () => {
       const result = await generate(runtime,doc,materials,scenario === 'revision' ? 'Уточнить цену' : undefined);
-      assert.ok(result.sections[0].content.includes(doc.facts.partyA) && result.sections[0].content.includes(doc.facts.partyB));
+      if (scenario === 'revision') assert.deepEqual(result.sections,doc.sections);
+      else assert.ok(result.sections[0].content.includes(doc.facts.partyA) && result.sections[0].content.includes(doc.facts.partyB));
       if (scenario === 'personal') {
         const details = result.sections.find(s=>s.id==='details')!.content;
         assert.ok(details.includes('Исполнитель: ' + doc.facts.partyA + '\n' + doc.facts.detailsA));

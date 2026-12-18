@@ -5,8 +5,12 @@ const fetchMock=createFetchMock();fetchMock.disableNetConnect();
 const terminal='fixtureDEMO',password='!fixture-not-real-Ж$"',cookie='__Host-criterion_session='+'a'.repeat(64),owner='payment-user';
 const receiptEmails=[];const bankPayments=new Map();let initCount=0,checks=0,failAI=false,failInit=false,lostInit=false,unreceivedInit=false,failCheckOrder=false;
 let failDetector=false,modelCalls=0,malformedDenial=false,lostCancel=false,cancelCount=0;
+let detectorCalls=0,revisionResult='requested';
+const revisionPasses=[];
+const priceChange='Замените «PRIVATE-GENERATED-price» на «PRIVATE-UPDATED-price»';
 const piiToken='fixture-pii-token-with-at-least-32-characters';
 fetchMock.get('http://127.0.0.1:8100').intercept({path:'/analyze',method:'POST',headers:{authorization:'Bearer '+piiToken}}).reply(200,()=>{
+  detectorCalls++;
   return JSON.stringify(failDetector?{error:'fixture failure'}:{profile:'ru-contract-v2',offsetUnit:'utf16',spans:[]});
 }).persist();
 const token=data=>createHash('sha256').update(Object.entries({...data,Password:password}).filter(([key,val])=>key!=='Token'&&val!==null&&['string','number','boolean'].includes(typeof val)).sort(([a],[b])=>a.localeCompare(b,'en')).map(([,val])=>String(val)).join('')).digest('hex');
@@ -29,9 +33,24 @@ for(const method of ['Init','GetState','CheckOrder','Cancel'])fetchMock.get('htt
 }).persist();
 fetchMock.get('https://api.openai.com').intercept({path:'/v1/chat/completions',method:'POST'}).reply(200,async options=>{
   modelCalls++;
+  if(failAI==='timeout')throw new DOMException('Fixture model deadline','TimeoutError');
   if(failAI)return JSON.stringify({error:'fixture failure'});
   const request=await new Response(options.body).json(),input=JSON.parse(request.messages[1].content);
-  const value=request.messages[0].content.includes('Режим интервью')?{reply:'Какой срок согласован?',facts:{subject:'Тестовая услуга'},ready:true}:input.expectedSections?{sections:input.expectedSections.map(s=>({...s,content:'PRIVATE-GENERATED-'+s.id})),issues:[{id:'private',severity:'info',title:'Review',detail:'PRIVATE-REVIEW'}]}:{issues:[{id:'check',severity:'info',title:'Проверено',detail:'PRIVATE-REVIEW'}]};
+  let value;
+  if(input.requestedChange){
+    assert.equal(input.requestedChange,priceChange);
+    revisionPasses.push(input.candidateDraft?'audit':'revision');
+    value={sections:input.expectedSections.map(s=>{
+      if(s.id==='price'&&revisionResult==='requested')return {...s,content:'PRIVATE-UPDATED-price'};
+      // The auditor also tries to rewrite an unrelated section.
+      if(s.id==='other'&&revisionResult!=='unchanged')return {...s,content:'PRIVATE-UNREQUESTED-other'};
+      return s;
+    }),issues:[]};
+  }else if(input.expectedSections){
+    value={sections:input.expectedSections.map(s=>({...s,content:'PRIVATE-GENERATED-'+s.id})),issues:[{id:'private',severity:'info',title:'Review',detail:'PRIVATE-REVIEW'}]};
+  }else if(input.allowedFields){
+    value={reply:'Какой срок согласован?',facts:{subject:'Тестовая услуга'},ready:true};
+  }else value={issues:[{id:'check',severity:'info',title:'Проверено',detail:'PRIVATE-REVIEW'}]};
   return JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]});
 }).persist();
 const mf=await createTestApp({bindings:{PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',PII_ANALYZER_TOKEN:piiToken,OPENAI_API_KEY:'fixture-only',TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD_BASE64:Buffer.from(password,'utf8').toString('base64'),TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'intellectual_activity'},fetchMock});
@@ -103,16 +122,57 @@ try{
   assert.equal((await db.prepare('SELECT status FROM payment_orders WHERE id=?').bind(payment.OrderId).first()).status,'CONFIRMED');checks++;
   doc=await request(path);assert.equal(doc.billing.locked,false);assert.equal(doc.billing.aiRemaining,2);assert.match(JSON.stringify(doc),/PRIVATE-GENERATED/);
   assert.equal((await db.prepare("SELECT COUNT(*) count FROM payment_events WHERE order_id=? AND status='CONFIRMED'").bind(payment.OrderId).first()).count,1);
-  // A detector failure must not spend a paid operation or save a partial document.
-  const beforePrivacy=await db.prepare('SELECT body,revision,ai_operations_used FROM documents WHERE id=?').bind(doc.id).first();
+  // A rejected revision cannot change the document, history, lock or paid quota.
+  const revise={action:'revise',revision:doc.revision,text:priceChange};
+  const storedDocument=()=>db.prepare('SELECT body,title,revision,ai_operations_used,lock_token,lock_until FROM documents WHERE id=?').bind(doc.id).first();
+  const beforeRevision=storedDocument();
+  assert.equal(beforeRevision.lock_token,null);assert.equal(beforeRevision.lock_until,null);
+  assert.equal(doc.sections.filter(s=>s.id==='price'&&s.content==='PRIVATE-GENERATED-price').length,1);
+  assert.equal(doc.sections.filter(s=>s.id==='other'&&s.content==='PRIVATE-GENERATED-other').length,1);
+  const beforeValidation=[detectorCalls,modelCalls];
+  for(const extra of [{facts:{price:'unrequested'}},{sections:doc.sections},{title:'unrequested'},{context:'unrequested'},{text:'  \n\t '}]){
+    await request(path,'PATCH',{...revise,...extra},400);
+    assert.deepEqual(storedDocument(),beforeRevision);
+  }
+  assert.deepEqual([detectorCalls,modelCalls],beforeValidation);
   const callsBeforePrivacy=modelCalls;failDetector=true;
-  await request(path,'PATCH',{action:'revise',revision:doc.revision,text:'Уточните срок'},500);failDetector=false;
+  await request(path,'PATCH',revise,500);failDetector=false;
   assert.equal(modelCalls,callsBeforePrivacy);
-  assert.deepEqual(await db.prepare('SELECT body,revision,ai_operations_used FROM documents WHERE id=?').bind(doc.id).first(),beforePrivacy);
-  const unlocked=await db.prepare('SELECT lock_token,lock_until FROM documents WHERE id=?').bind(doc.id).first();
-  assert.equal(unlocked.lock_token,null);assert.equal(unlocked.lock_until,null);checks++;
-  failAI=true;await request(path,'PATCH',{action:'revise',revision:doc.revision,text:'Уточните срок'},500);failAI=false;doc=await request(path);assert.equal(doc.billing.aiRemaining,2);
-  doc=await request(path,'PATCH',{action:'revise',revision:doc.revision,text:'Уточните срок'});assert.equal(doc.billing.aiRemaining,1);
+  assert.deepEqual(storedDocument(),beforeRevision);
+  for(const [failure,status] of [['invalid',500],['timeout',504]]){
+    const calls=modelCalls;
+    failAI=failure;await request(path,'PATCH',revise,status);failAI=false;
+    assert.equal(modelCalls,calls+1);
+    assert.deepEqual(storedDocument(),beforeRevision);
+  }
+  for(const result of ['other-only','unchanged']){
+    const calls=modelCalls;
+    revisionResult=result;
+    await request(path,'PATCH',revise,400);
+    assert.ok(modelCalls>calls);
+    assert.deepEqual(storedDocument(),beforeRevision);
+  }
+  const unchanged=await request(path);
+  assert.equal(unchanged.billing.aiRemaining,2);
+  assert.deepEqual(unchanged.messages,doc.messages);
+  assert.deepEqual(unchanged.versions,doc.versions);
+  const expected=doc.sections.map(s=>s.id==='price'?{...s,content:'PRIVATE-UPDATED-price'}:s);
+  revisionResult='requested';revisionPasses.length=0;
+  const revised=await request(path,'PATCH',revise);
+  assert.deepEqual(revisionPasses,['revision','audit']);
+  assert.deepEqual(revised.sections,expected);
+  assert.equal(revised.revision,doc.revision+1);
+  assert.equal(revised.versions.length,doc.versions.length+1);
+  assert.deepEqual(revised.versions.slice(0,-1),doc.versions);
+  assert.deepEqual(revised.versions.at(-1).sections,expected);
+  assert.equal(revised.billing.aiRemaining,1);
+  const stored=storedDocument();
+  assert.equal(stored.ai_operations_used,beforeRevision.ai_operations_used+1);
+  assert.equal(stored.lock_token,null);assert.equal(stored.lock_until,null);
+  doc=await request(path);
+  assert.deepEqual(doc.sections,expected);
+  assert.deepEqual(doc.versions,revised.versions);
+  assert.equal(doc.billing.aiRemaining,1);
   const rev=doc.revision;const race=await Promise.all([0,1].map(()=>mf.dispatchFetch('https://criterion.test'+path,{method:'PATCH',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({action:'review',revision:rev})})));assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);checks++;
   doc=await request(path);assert.equal(doc.billing.aiRemaining,0);
   await request(path,'PATCH',{action:'revise',revision:doc.revision,text:'Ещё правка'},402);await request(path,'PATCH',{action:'review',revision:doc.revision},402);
