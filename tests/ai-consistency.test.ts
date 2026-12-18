@@ -101,6 +101,12 @@ test('Sending the act needs its own confirmed deadline, even when review takes t
   assert.deepEqual(codes(doc),['meaning-act-delivery']);
   assert.deepEqual(codes(doc,'Направить акт за 5 календарных дней.'),['meaning-act-delivery']);
   assert.deepEqual(codes(doc,'Исполнитель направляет акт в течение пяти рабочих дней.'),[]);
+  const returned='Заказчик направляет акт исполнителю в течение 5 рабочих дней.';
+  assert.deepEqual(codes(doc,returned),['meaning-act-delivery']);
+  doc.sections[0].content=returned;
+  assert.deepEqual(codes(doc),[]);
+  doc.sections[0].content='Направить акт исполнителю в течение 5 рабочих дней.';
+  assert.deepEqual(codes(doc),[]);
   doc.sections[0].content='Исполнитель направляет акт в течение <…> рабочих дней.';
   assert.deepEqual(codes(doc),[]);
 });

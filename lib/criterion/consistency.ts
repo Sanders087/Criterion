@@ -80,6 +80,11 @@ function advanceDue(line: string) {
 // Do not borrow the customer's review deadline for the supplier's delivery of
 // the act. Ambiguous clauses with several durations are left for manual review.
 const sendAct = /(?:представ|предостав|направ|отправ|высл|переда)[а-я]* (?:заказчику |клиенту )?акт(?:а)?(?![а-я])|акт (?:направля|представля|переда|отправля)[а-я]*/;
+function actDelivery(line:string) {
+  // A signed copy sent back by the customer has a separate deadline.
+  return sendAct.test(line) &&
+    !/(?:^| )(?:заказчик|клиент)(?![а-я])|акт(?:а)? исполнителю|(?:подписанн[а-я]*|возврат[а-я]*) акт|направлени[а-я]* исполнителю/.test(line);
+}
 const uncertain = /\[|<…>|(?:^| )или |не согласован|не определен|не утвержден|не применя|не начисля|не установ|не предусмотр/;
 const daily = /за каждый (?:календарный |рабочий )?день|ежедневно/;
 function penaltyKind(line:string) {
@@ -139,9 +144,13 @@ export function consistencyIssues(doc: Contract, sections: Section[] = doc.secti
       'В тексте указан срок предоплаты. Проверьте его отдельно от срока окончательного расчёта.', 'medium');
   if (doc.kind === 'services') {
     const source = [...evidence, ...(doc.mode === 'form' ? clauses(doc.facts.acceptance ?? '') : [])];
-    const act = source.find(line=>sendAct.test(line) && (uncertain.test(line) || days(line,sendAct)));
+    const act = source.find(line=>actDelivery(line) && (uncertain.test(line) || days(line,sendAct)));
     const agreed = act && !uncertain.test(act) ? days(act,sendAct) : undefined;
-    const sent = lines.find(({text})=>!uncertain.test(text) && !!days(text,sendAct) && days(text,sendAct)!==agreed);
+    const sent = lines.find(({text})=>{
+      if (uncertain.test(text) || !actDelivery(text)) return false;
+      const term = days(text,sendAct);
+      return term !== undefined && term !== agreed;
+    });
     if (sent) add('act-delivery',sent.id,'Уточните срок передачи акта',
       'Подтвердите срок, в который исполнитель направляет акт. Срок проверки акта заказчиком согласуется отдельно.', 'medium');
     compare('support', s=>duration(s,support), 'Расходятся часы удалённой поддержки',
