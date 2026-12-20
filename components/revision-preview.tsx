@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {ArrowRight, Check, ChevronDown, FilePenLine, LoaderCircle, X} from 'lucide-react';
 import type {Contract, Section} from '../lib/criterion/domain';
-import {signInPath, type ApiError} from '../lib/criterion/client-session';
+import {logClientError, signInPath, type ApiError} from '../lib/criterion/client-session';
 import './revision-preview.css';
 
 type Preview = NonNullable<Contract['pendingRevision']>;
@@ -55,6 +55,12 @@ export function RevisionPreview({documentId,preview,sections,busy,error,onConfir
     element.showModal();
     return ()=>element.close();
   },[open]);
+
+  useEffect(()=>{
+    if(!open||!error)return;
+    logClientError(error);
+    dialog.current?.querySelector('.revision-error')?.scrollIntoView({block:'nearest',behavior:'instant'});
+  },[open,error]);
 
   function choose(id:string, keep:boolean) {
     setChoices(current=>{

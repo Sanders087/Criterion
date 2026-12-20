@@ -121,7 +121,7 @@ export function Onboarding({ready,welcomeAllowed,paused,step}:{ready:boolean;wel
 
  if(!preference)return null;
  const hint=eligible&&geometry&&geometry.stepId===stepId&&step;
- return createPortal(<>
+ return <>{createPortal(<>
   {welcome&&<div className="criterion-welcome-backdrop"><div ref={modal} className="criterion-welcome" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}>
    <div className="welcome-brand" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="M28 10a14 14 0 1 0 0 20M11 16h20M11 24h20" stroke="currentColor" strokeWidth="2.3"/></svg><span>CRITERION<span>.</span></span></div>
    <h2 id={titleId}>Добро пожаловать в Критерион!</h2>
@@ -132,6 +132,7 @@ export function Onboarding({ready,welcomeAllowed,paused,step}:{ready:boolean;wel
    <svg className="guide-dimmer" width={geometry.viewportWidth} height={geometry.viewportHeight} aria-hidden="true"><defs><mask id={maskId}><rect width="100%" height="100%" fill="white"/><rect x={geometry.left} y={geometry.top} width={geometry.width} height={geometry.height} rx="12" fill="black"/></mask></defs>{!geometry.docked&&<rect width="100%" height="100%" fill="#030911" fillOpacity=".72" mask={`url(#${maskId})`}/>}<rect x={geometry.left} y={geometry.top} width={geometry.width} height={geometry.height} rx="12" fill="none" stroke="#8bcdff" strokeWidth="2"/></svg>
    <div ref={tip} className={`criterion-guide-tip ${geometry.docked?'is-docked':''}`} style={{left:geometry.tipLeft,top:geometry.tipTop}} role="region" aria-label="Подсказка к текущему шагу"><div className="guide-tip-heading"><span><Sparkles size={15}/>СЛЕДУЮЩИЙ ШАГ</span><button className="guide-close" aria-label="Закрыть эту подсказку" onClick={dismiss}><X size={18}/></button></div><h3>{step.title}</h3><p id={descriptionId} aria-live="polite">{step.body}</p><div className="guide-tip-actions"><button className="guide-primary" onClick={dismiss}>Понятно</button><button className="guide-quiet" onClick={()=>choose('disabled')}>Отключить подсказки</button></div></div>
   </div></>}
+ </>,document.body)}
   {ready&&!paused&&!introActive&&!welcome&&!hint&&<div className="criterion-guide-controls"><button className="guide-help" onClick={showCurrent}><CircleHelp size={18}/>{step?'Помочь с этим шагом':enabled?'Подсказки включены':'Включить подсказки'}</button>{enabled&&<button className="guide-help-stop" aria-label="Отключить подсказки" title="Отключить подсказки" onClick={()=>choose('disabled')}><X size={17}/></button>}</div>}
- </>,document.body);
+ </>;
 }

@@ -94,7 +94,7 @@ export async function createTestApp({ bindings = {}, fetchMock = createFetchMock
     stdoutLines.off('line', collectStartupEvent);
     return { database: () => database, startupEvents, origin, dispatchFetch(url, init) {
       const target = new URL(url); target.protocol = 'http:'; target.host = '127.0.0.1:' + port;
-      return fetch(target, { ...init, signal: AbortSignal.timeout(20000) });
+      return fetch(target, { ...init, redirect: 'manual', signal: AbortSignal.timeout(20000) });
     }, dispose, logs: () => output };
   } catch (error) { await dispose(); throw error; }
 }

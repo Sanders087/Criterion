@@ -3,6 +3,7 @@ import {useId,useRef,useState,type FormEvent} from 'react';
 import {CirclePause,Mail} from 'lucide-react';
 import {asClientError,requestJson,type ApiError} from '../lib/criterion/client-session';
 import {CriterionError} from './criterion-error';
+import {useDeliveryEmailLimit} from './delivery-email-limit';
 import './delivery-correction.css';
 
 type Props={documentId:string;orderId?:string;held?:boolean;busy:boolean};
@@ -12,6 +13,7 @@ export function DeliveryCorrection({documentId,orderId,held,busy}:Props){
   const panelId=useId(), warningId=useId();
   const [editing,setEditing]=useState(false);
   const [email,setEmail]=useState('');
+  const addressLimit=useDeliveryEmailLimit(email,warningId);
   const [confirmed,setConfirmed]=useState(false);
   const [saving,setSaving]=useState(false);
   const [error,setError]=useState<ApiError|null>(null);
@@ -30,7 +32,7 @@ export function DeliveryCorrection({documentId,orderId,held,busy}:Props){
   }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(disabled||sending.current||!confirmed||!email.trim())return;
+    if(disabled||sending.current||!confirmed||!email.trim()||addressLimit.tooLong)return;
     sending.current=true;
     setSaving(true);
     setError(null);
@@ -72,18 +74,19 @@ export function DeliveryCorrection({documentId,orderId,held,busy}:Props){
         <p id={warningId}>Пока поддержка проверяет адрес, мы остановим отправку договора и привязку заказа к кабинету. Платёж не отменится. Уже отправленное письмо отозвать нельзя.</p>
         <label className="receipt-email">Верный адрес электронной почты
           <input type="email" inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false}
-            className="ym-disable-keys" value={email} required maxLength={64} disabled={disabled}
-            aria-describedby={warningId} placeholder="name@example.ru" onChange={event=>{
+            className="ym-disable-keys" value={email} required disabled={disabled}
+            {...addressLimit.inputProps} placeholder="name@example.ru" onChange={event=>{
               setEmail(event.target.value);setConfirmed(false);setError(null);requestId.current=null;
             }}/>
         </label>
+        {addressLimit.warning}
         <label className="delivery-consent">
           <input type="checkbox" checked={confirmed} required disabled={disabled}
             onChange={event=>setConfirmed(event.target.checked)}/>
           Я проверил адрес и прошу приостановить отправку до проверки.
         </label>
         <CriterionError error={error}/>
-        <button type="submit" className="button primary" disabled={disabled||!email.trim()||!confirmed}>
+        <button type="submit" className="button primary" disabled={disabled||!email.trim()||addressLimit.tooLong||!confirmed}>
           {saving?'Отправляем запрос…':paused?'Обновить запрос':'Приостановить отправку'}
         </button>
       </form>}

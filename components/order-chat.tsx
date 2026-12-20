@@ -1,5 +1,6 @@
 'use client';
 
+import {useVisibleField} from './use-visible-field';
 import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {ArrowDown, CalendarDays, CalendarX2, CheckCircle2, Download, FileText, MessageCircle, Paperclip, Send, Video, X} from 'lucide-react';
 import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
@@ -88,22 +89,12 @@ function Composer({endpoint,canAttach,onSent,onDenied}:{
   const [file,setFile]=useState<File|null>(null);
   const [error,setError]=useState<ApiError|null>(null);
   const [sending,setSending]=useState(false);
-  const input=useRef<HTMLTextAreaElement>(null);
+  const input=useVisibleField<HTMLTextAreaElement>();
   const sendingRequest=useRef<AbortController|null>(null);
   const previous=useRef<{requestId:string;text:string;file:File|null}|null>(null);
   const attachment=canAttach?file:null;
   const ready=!!(text.trim()||attachment)&&!sending;
-  useEffect(()=>{
-    // Mobile browsers may resize only the visual viewport when the keyboard opens.
-    function showInput(){
-      if(document.activeElement===input.current)input.current?.form?.scrollIntoView({block:'nearest'});
-    }
-    window.visualViewport?.addEventListener('resize',showInput);
-    return ()=>{
-      sendingRequest.current?.abort();
-      window.visualViewport?.removeEventListener('resize',showInput);
-    };
-  },[]);
+  useEffect(()=>()=>sendingRequest.current?.abort(),[]);
 
   function chooseFile(next:File|null){
     setError(null);

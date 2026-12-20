@@ -1,11 +1,13 @@
 'use client';
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
+import {useDeliveryEmailLimit} from './delivery-email-limit';
 import {resultAccess} from './order-access';
 import {OrderVideo} from './order-video';
 import {ConsultationTime,consultationMethods,missedConsultation} from './consultation-schedule';
 import {ReviewResults,hasReviewResults} from './review-results';
-import {useId,useRef,useState} from 'react';
+import {useId,useState} from 'react';
+import {useVisibleField} from './use-visible-field';
 import {fields,type Contract} from '../lib/criterion/domain';
 import {PACKAGES,PACKAGE_INTRO,packageContents,packageById,rubles,type PackageAvailability,type PackageId,type ServiceOrder} from '../lib/criterion/packages';
 
@@ -24,12 +26,13 @@ export function PackagesOverview({availability,onStart}:{availability?:PackageAv
 export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;guest?:boolean;mailEnabled?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
  const [receiptEmail,setReceiptEmail]=useState<string|null>(null);
  const deliveryHintId=useId(), addressId=useId();
- const addressField=useRef<HTMLInputElement>(null);
+ const addressField=useVisibleField<HTMLInputElement>();
  const confirmed=Boolean(doc.selectedPackage)||comparing;
  const selected=packageById(doc.selectedPackage),refunded=doc.billing?.state==='refunded';
  const verifying=Boolean(checking||doc.billing?.checkRequired);
  const active=doc.billing?.activePayment;
  const address=active?.deliveryEmail??receiptEmail??email;
+ const addressLimit=useDeliveryEmailLimit(address,deliveryHintId);
  const differentPayment=Boolean(active&&active.packageId!==selected?.id);
  const snapshot=active&&!differentPayment&&doc.order?.snapshot.id===active.packageId ? doc.order.snapshot : undefined;
  const test=doc.billing?.testOrder;
@@ -62,25 +65,26 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
   {(!selected||comparing)?<><h2>Как вы хотите получить договор?</h2><p>Во все пакеты входит договор на основе шаблонов из более чем десятилетней юридической практики Андрея Витько.</p><PackageCards availability={availability} selected={doc.selectedPackage} disabled={busy||!confirmed} onSelect={async id=>{if(await onSelect(id))onCompare(false)}}/></>:<div data-guide="order-confirmation" className="order-confirmation"><span className="eyebrow">ПРОВЕРЬТЕ ЗАКАЗ</span><h2>{snapshot?.name||selected.name}</h2><ul>{(snapshot?.contents||packageContents(selected)).map(t=><li key={t}>{t}</li>)}</ul><p>Копирование текста, ручные правки и скачивание Word / TXT. Две ИИ-операции после оплаты.</p><div className="order-terms">{(snapshot?.terms||availability?.[selected.id].terms||[]).map(t=><p key={t}>{t}</p>)}</div><p className="package-price">Итого: {rubles(snapshot?.amount||selected.amount)}</p><p>Разовая оплата за один договор. Без подписки и автоматического продления.</p><button className="text-button" disabled={busy} onClick={()=>onCompare(true)}>Сменить пакет</button>
    {!snapshot&&availability&&!availability[selected.id].available&&<p role="status">Продажа этого пакета приостановлена. Нажмите «Сменить пакет», чтобы выбрать доступный вариант.</p>}
    {testMode&&<p role="status">Тестовый режим Т-Банка. Только тестовая карта.</p>}
-   {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();onPay(address.trim(),selected.id,snapshot?doc.order?.id:undefined)}}>
+   {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();if(!addressLimit.tooLong)onPay(address.trim(),selected.id,snapshot?doc.order?.id:undefined)}}>
     <div className="receipt-email ym-hide-content">
       <label htmlFor={addressId}>{guest?(active?.deliveryEmail?'Адрес при оформлении платежа':'На какой адрес отправить готовый договор?'):'Email для чека'}</label>
       <div className="receipt-address">
         <input ref={addressField} id={addressId} type="email" name="receiptEmail" autoComplete="email" inputMode="email"
-          className="ym-disable-keys" placeholder="name@example.ru" aria-describedby={deliveryHintId} maxLength={64}
+          className="ym-disable-keys" placeholder="name@example.ru" autoCapitalize="none" spellCheck={false} {...addressLimit.inputProps}
           required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
           onChange={e=>setReceiptEmail(e.target.value)}/>
         {guest&&!active&&address.trim()&&<button type="button" className="text-button" disabled={busy}
           onClick={()=>{addressField.current?.focus();addressField.current?.select();}}>Изменить</button>}
       </div>
     </div>
+    {addressLimit.warning}
     <p id={deliveryHintId} className="muted delivery-hint">
       {guest
         ? (active?.deliveryEmail?<>Адрес закреплён за платежом. <a href="#guest-delivery" className="text-button">Проверить доставку</a></>:'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.')
         : !mailEnabled ? 'Отправка договоров на почту временно недоступна. После оплаты скачайте Word в личном кабинете.'
         : <>После подтверждения оплаты отправим договор в Word на почту аккаунта{email&&<> <bdi dir="ltr" className="ym-hide-content">{email}</bdi></>}. {!active&&'Для чека можно указать другой адрес.'}</>}
     </p>
-    <button className="button primary full" disabled={busy||!ready||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button>
+    <button className="button primary full" disabled={busy||!ready||addressLimit.tooLong||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button>
    </form>}
   </div>}
   {active&&(differentPayment||comparing)?<div className="order-terms">

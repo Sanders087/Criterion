@@ -25,3 +25,13 @@
     bottom: calc(32px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Keep help in the page flow on touch screens, away from form controls. */
+@media screen and (max-width: 760px), screen and (pointer: coarse) {
+  .criterion-guide-controls {
+    position: static;
+    width: fit-content;
+    margin: 10px 17px 0 auto;
+    box-shadow: none;
+  }
+}

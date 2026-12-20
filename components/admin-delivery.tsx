@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {AdminConfirmation} from './admin-confirmation';
 import {CriterionError} from './criterion-error';
+import {useDeliveryEmailLimit} from './delivery-email-limit';
 import {asClientError,requestJson,type ApiError} from '../lib/criterion/client-session';
 import type {DeliverySummary} from '../lib/criterion/delivery-support';
 import './admin-delivery.css';
@@ -67,6 +68,7 @@ function DeliveryDialog({action,data,url,busy,close,refresh}:{
   action:Action;data:DeliverySummary;url:string;busy:boolean;close:()=>void;refresh:Props['refresh'];
 }){
   const [email,setEmail]=useState('');
+  const addressLimit=useDeliveryEmailLimit(email);
   const [reason,setReason]=useState('');
   const [checked,setChecked]=useState(false);
   const [saving,setSaving]=useState(false);
@@ -82,7 +84,7 @@ function DeliveryDialog({action,data,url,busy,close,refresh}:{
   const mail=action.endsWith('_issue')?data.issue:data.contract;
   const verify=dismiss||(retry&&mail?.uncertain===true);
   const locked=busy||saving;
-  const ready=!locked&&!invalid&&text.length>=5&&text.length<=300&&(!correct||/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
+  const ready=!locked&&!invalid&&text.length>=5&&text.length<=300&&(!correct||(!addressLimit.tooLong&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())))
     &&(!(verify||correct)||checked);
   async function submit(){
     if(!ready||sending.current)return;
@@ -116,9 +118,10 @@ function DeliveryDialog({action,data,url,busy,close,refresh}:{
       {correct&&<>
         <p>Меняйте адрес только по заявке клиента из исходной сессии. Нужен аккаунт с уже подтверждённым новым адресом. Отправка останется на паузе.</p>
         <label>Новый адрес доставки
-          <input type="email" autoComplete="off" autoCapitalize="none" spellCheck={false} required maxLength={64}
+          <input type="email" autoComplete="off" autoCapitalize="none" spellCheck={false} required className="ym-disable-keys" {...addressLimit.inputProps}
             value={email} disabled={locked} onChange={event=>{requestId.current=null;setChecked(false);setEmail(event.target.value);}}/>
         </label>
+        {addressLimit.warning}
       </>}
       {dismiss&&<p>Сервис уже принял письмо. Повторные попытки будут остановлены. Это не подтверждает, что клиент открыл письмо.</p>}
       {retry&&<p>Повторно отправится {action==='retry_issue'?'тот же комплект Word и PDF':'тот же файл Word'}. Оплата и содержимое документов не изменятся.</p>}

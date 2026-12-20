@@ -1,4 +1,21 @@
-// Test-process-only network boundary: every outbound fetch must be mocked by the parent.
+import { isIP, Socket } from 'node:net';
+
+// Only loaded by the isolated test server. http(s).request, including direct
+// bank transport, bypasses fetch. Stop TCP before DNS or a real connection.
+const connect=Socket.prototype.connect;
+Socket.prototype.connect=function(...args){
+  // Node also calls connect with one already-normalized [options, callback].
+  const [first,second,third]=Array.isArray(args[0])?args[0]:args;
+  const options=typeof first==='object' ? first : {port:first,host:typeof second==='string'?second:undefined};
+  const host=options.host??'localhost';
+  const address=host==='localhost'?(options.family===6?'::1':'127.0.0.1'):host;
+  if(options.path || !/^\d+$/.test(options.port) ||
+      !(address==='::1'||(typeof address==='string'&&isIP(address)===4&&address.startsWith('127.'))))
+    throw new Error('Non-loopback connection blocked in isolated server test');
+  return connect.call(this,{...options,host:address},typeof second==='function'?second:third);
+};
+
+// Every outbound fetch must be mocked by the parent.
 let nextId = 0;
 const pending = new Map();
 process.on('message', message => {

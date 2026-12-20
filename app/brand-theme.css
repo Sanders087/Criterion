@@ -306,3 +306,16 @@ button, a, input, textarea { touch-action: manipulation; }
   .contract-paper textarea { background: #fff; color: #000; border: 0; }
   .hero-card::before, .hero-card::after, .backdrop { display: none !important; }
 }
+
+.interview-panel .error-box, .modal .error-box, .document-workspace > .error-box {
+  margin: 12px 0;
+  scroll-margin-block: 16px;
+  overflow-wrap: anywhere;
+}
+.error-box > svg, .error-box .icon-button { flex-shrink: 0; }
+@media (max-width: 359px) {
+  .modal-kind-grid { grid-template-columns: minmax(0, 1fr); }
+  .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
+  .steps > div { flex-direction: column; font-size: 10px; }
+  .steps > div > div { display: none; }
+}
