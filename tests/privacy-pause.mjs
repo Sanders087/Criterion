@@ -46,6 +46,12 @@ async function checkPause(setting) {
 
     const workspace = await (await request('/api/workspace')).json();
     assert.equal(workspace.ai, false);
+    const guest = await app.dispatchFetch(origin + '/api/documents', {
+      method:'POST', headers:{Origin:origin, 'Content-Type':'application/json', 'X-Criterion-Guest':'1'},
+      body:JSON.stringify({kind:'services',mode:'ai'}),
+    });
+    assert.equal(guest.status,503);
+    assert.equal((await guest.json()).code,'AI_CONTENT_PAUSED');
     await request('/api/documents', 'POST', { kind: 'services', mode: 'ai' }, 503);
     assert.equal(db.prepare('SELECT count(*) AS n FROM documents').first().n, 0);
 

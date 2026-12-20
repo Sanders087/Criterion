@@ -342,6 +342,7 @@ try{
   assert.equal(refunded.pendingRevision,undefined);
   assert.ok(!JSON.stringify(refunded).includes(pendingRefund.pendingRevision.id));
   assert.ok(!JSON.stringify(refunded).includes('UPDATED-price'));
+  await request(thirdPath+'?preview=1','GET',undefined,403);
   await request(thirdPath,'PATCH',{...applyRefunded,revision:refunded.revision},402);
   // A request that never reached the bank may recover only after an explicit 335,
   // beyond the grace period. A generic failure must not create a second payment.
@@ -381,5 +382,35 @@ try{
   assert.equal(uncertain.code,'PAYMENT_CHECK_REQUIRED');
   assert.equal((await db.prepare('SELECT status FROM payment_orders WHERE active_document=?').bind(rejected.id).first()).status,'INIT_OUTCOME_UNKNOWN');
   failInit=false;
+  const guestResponse=await mf.dispatchFetch('https://criterion.test/api/documents',{method:'POST',headers:{Origin:'https://criterion.test','Content-Type':'application/json','X-Criterion-Guest':'1'},body:JSON.stringify({kind:'services',mode:'ai'})});
+  assert.equal(guestResponse.status,201,await guestResponse.clone().text());
+  assert.match(guestResponse.headers.get('set-cookie'),/__Host-criterion_guest=.*HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=86400/);
+  const guestCookie=guestResponse.headers.get('set-cookie').split(';')[0];
+  const guest={cookie:guestCookie},draft=await guestResponse.json(),draftPath='/api/documents/'+draft.id;
+  const answer=await request(draftPath,'PATCH',{action:'message',revision:0,text:'Подготовьте договор на услугу.'},200,guest);
+  const generated=await request(draftPath,'PATCH',{action:'generate',revision:answer.revision},200,guest);
+  assert.ok(generated.billing.locked);
+  const guestPreview=await request(draftPath+'?preview=1','GET',undefined,200,guest);
+  assert.equal(guestPreview.length,generated.sections.length);
+  assert.ok(guestPreview.length>0);
+  assert.deepEqual(Object.keys(guestPreview[0]).sort(),['content','title']);
+  assert.ok(guestPreview.every(s=>s.content.startsWith('PRIVATE-GENERATED-')));
+  await request(draftPath+'?preview=1','GET',undefined,404);
+  await request(draftPath+'?preview=1','GET',undefined,401,{cookie:''});
+  await request(draftPath+'/export?format=txt','GET',undefined,401,guest);
+  await request(draftPath,'PATCH',{action:'finalize',revision:generated.revision},402,guest);
+  await request('/api/documents','POST',{id:draft.id},401,{...guest,'X-Criterion-Claim':'1'});
+  await request('/api/documents','POST',{id:draft.id},404,{'X-Criterion-Claim':'1'});
+  await request('/api/documents','POST',{id:draft.id},200,{cookie:cookie+'; '+guestCookie,'X-Criterion-Claim':'1'});
+  await request(draftPath,'GET',undefined,401,guest);
+  assert.deepEqual(await request(draftPath+'?preview=1'),guestPreview);
+  await request(draftPath+'/export?format=docx','GET',undefined,402);
+  // A stale guest cookie must not grant access or let the account claim an expired draft.
+  const expiring=await request('/api/documents','POST',{kind:'services',mode:'form'},201,{...guest,'X-Criterion-Guest':'1'});
+  await db.prepare('UPDATE documents SET created_at=? WHERE id=?').bind(new Date(Date.now()-86401000).toISOString(),expiring.id).run();
+  await request('/api/documents/'+expiring.id+'?preview=1','GET',undefined,401,guest);
+  await request('/api/documents','POST',{id:expiring.id},404,{cookie:cookie+'; '+guestCookie,'X-Criterion-Claim':'1'});
+  await request('/api/documents','POST',{kind:'sale',mode:'form'},201,{...guest,'X-Criterion-Guest':'1'});
+  assert.ok(db.prepare('SELECT id FROM documents WHERE id=?').bind(expiring.id).first());
   console.log(`Payment integration checks passed: ${checks}. No real bank or AI calls.`);
 }finally{await mf.dispose()}

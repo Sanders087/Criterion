@@ -1,2 +1,2 @@
-import {version} from '../../package.json';
-export const APP_VERSION=version.replace(/\.0$/,'');
+import manifest from '../../package.json';
+export const APP_VERSION=manifest.version.replace(/\.0$/,'');

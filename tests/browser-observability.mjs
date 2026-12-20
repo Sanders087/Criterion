@@ -196,11 +196,11 @@ try {
   await page.setViewportSize({width:1440,height:900});
   async function chooseBasePackage() {
     const checkoutPanel=page.getByRole('region',{name:'Выбор пакета и оплата'});
-    const choose=checkoutPanel.locator('article').first().getByRole('button',{name:'Выбрать пакет'});
+    const choose=checkoutPanel.locator('.package-card').first().getByRole('button',{name:'Выбрать пакет'});
     assert.equal(await choose.isDisabled(),true);
     await checkHint(checkoutPanel.locator('[data-guide="confirm-conditions"]'));
     await checkoutPanel.getByRole('checkbox').check();
-    assert.equal(await checkoutPanel.locator('article').nth(1).getByRole('button').isDisabled(),true);
+    assert.equal(await checkoutPanel.locator('.package-card').nth(1).getByRole('button').isDisabled(),true);
     const saved=page.waitForResponse(r=>r.url()===app.origin+'/api/payments/package' && r.request().method()==='POST');
     await choose.click();
     assert.equal((await saved).status(),200);
