@@ -1,4 +1,5 @@
 import {deadlineRule,fulfillmentDueAt} from './deadlines';
+import {kickChatMail,queueChatMail} from './chat-mail';
 import {chatEvent} from './chat-events';
 import {orderAccess} from './refund-access';
 import {env} from '../runtime';
@@ -86,7 +87,7 @@ export function getReview(id:string,actor:string) {
 type Choice = {requestId:string;revision:number;number:number};
 export function submitReview(id:string,actor:string,choice:Choice) {
   const db=env.DB;
-  return db.writeTransaction(()=>{
+  const result=db.writeTransaction(()=>{
     const row=reviewAccess(id,actor,true);
     if(row.owner!==actor||!(row.access.review||row.access.video||row.access.consultation))throw unavailable();
     if(row.review_state!=='waiting'){
@@ -115,9 +116,18 @@ export function submitReview(id:string,actor:string,choice:Choice) {
       .bind(reviewer,choice.requestId,choice.revision,choice.number,JSON.stringify(frozen),now,id).run();
     if(!updated.meta.changes)throw new HttpError(409,'Договор уже передан.');
     recordStep(id,actor,'review_submitted',now);
-    chatEvent(id,'submitted',now);
+    const seq=chatEvent(id,'submitted',now);
+    // An unanswered client prompt must not be retried after submission.
+    db.prepare(`UPDATE handoff_reminders SET state='cancelled',updated_at=?
+      WHERE order_id=? AND state='pending'`).bind(now,id).run();
+    if(seq&&row.due_at!==null&&now>=row.due_at){
+      queueChatMail(id,seq,now);
+    }
     return {review:summary(reviewAccess(id,actor,true))};
   });
+  const review=result.review;
+  if(review?.submittedAt&&review.submittedAt>=review.dueAt)kickChatMail();
+  return result;
 }
 function recordStep(id:string,actor:string,action:string,now:number) {
   env.DB.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')

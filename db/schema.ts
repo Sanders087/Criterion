@@ -238,6 +238,20 @@ export const deadlineReminders=sqliteTable('deadline_reminders',{
   check('deadline_reminders_kind',sql`kind IN ('customer_day','customer_soon','reviewer_soon','reviewer_overdue')`),
   check('deadline_reminders_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
 
+// Manual follow-ups are distinct from the fixed deadline thresholds. Only
+// contact-independent metadata and a delivery fingerprint are persisted.
+export const handoffReminders=sqliteTable('handoff_reminders',{
+  requestId:text('request_id').primaryKey(),
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  actor:text('actor').notNull(),state:text('state').notNull(),
+  attempts:integer('attempts').notNull().default(0),nextAt:integer('next_at').notNull(),
+  createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),lastError:text('last_error'),fingerprint:text('fingerprint').notNull(),
+},t=>[index('handoff_reminders_order').on(t.orderId,t.updatedAt),
+  index('handoff_reminders_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  uniqueIndex('handoff_reminders_active').on(t.orderId).where(sql`state IN ('pending','sending')`),
+  check('handoff_reminders_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
+
 export const orderChatMail = sqliteTable('order_chat_mail',{
   orderId:text('order_id').notNull(),seq:integer('seq').notNull(),
   state:text('state').notNull(),attempts:integer('attempts').notNull().default(0),

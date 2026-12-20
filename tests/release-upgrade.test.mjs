@@ -284,3 +284,34 @@ test('0030 preserves the original review clock and a single receipt per order an
     }finally{db.close();}
   }
 });
+
+test('0031 preserves the waiting order and old cooldown, allows only one active prompt and retains receipts', t=>{
+  const f=fixture(t,30),before=seed(f.path,f.migrationsDir);
+  before.prepare("INSERT INTO order_reviews(order_id,paid_at,due_at) VALUES('order-paid',11,22)").run();
+  before.prepare(`INSERT INTO deadline_reminders(order_id,kind,state,attempts,next_at,created_at,updated_at,fingerprint)
+    VALUES('order-paid','customer_soon','accepted',1,21,19,20,'prior')`).run();
+  before.close();
+  const insert=`INSERT INTO handoff_reminders(order_id,request_id,actor,created_at,updated_at,next_at,state,fingerprint)
+    VALUES('order-paid',?,'reviewer',30,30,30,'pending','mock')`;
+  for(let turn=0;turn<2;turn++){
+    const db=openDatabase(f.path);
+    try{
+      const order=db.prepare("SELECT * FROM order_reviews WHERE order_id='order-paid'").first();
+      assert.equal(order.state,'waiting');
+      assert.equal(order.snapshot,null);
+      assert.equal(order.due_at,22);
+      assert.equal(order.paid_at,11);
+      assert.equal(db.prepare('SELECT updated_at FROM deadline_reminders').first().updated_at,20);
+      if(!turn){
+        assert.equal(db.prepare('SELECT count(*) n FROM handoff_reminders').first().n,0);
+        db.prepare(insert).bind('a').run();
+        assert.throws(()=>db.prepare(insert).bind('b').run(),/UNIQUE/);
+        db.prepare("UPDATE handoff_reminders SET state='accepted'").run();
+        db.prepare(insert).bind('b').run();
+      }
+      assert.equal(db.prepare('SELECT count(*) n FROM handoff_reminders').first().n,2);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all().results,[]);
+      assert.equal(db.prepare('PRAGMA integrity_check').first().integrity_check,'ok');
+    }finally{db.close();}
+  }
+});

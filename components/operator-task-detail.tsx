@@ -7,6 +7,7 @@ import { deadlineState, type ServiceDeadline } from '../lib/criterion/deadlines'
 import type { ReviewSnapshot } from '../lib/criterion/order-review';
 import { rubles,type ServiceOrder } from '../lib/criterion/packages';
 import {accessKey,resultAccess} from './order-access';
+import { AdminConfirmation } from './admin-confirmation';
 import { CriterionError } from './criterion-error';
 import { OperatorConsultation } from './operator-consultation';
 import { OrderChat } from './order-chat';
@@ -18,6 +19,7 @@ import '../app/operator-detail.css';
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
 const events:Record<string,string> = {
   refund_review:'Права приостановлены до сверки',refund_allocated:'Права обновлены после сверки',refund:'Оплата возвращена',
+  handoff_reminder:'Напоминание о выборе версии поставлено в очередь',
   review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
   issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
@@ -100,6 +102,60 @@ function AwaitingVersion({paidAt,dueAt,asOf}:{paidAt:number;dueAt:number;asOf:nu
       :'Срок исполнения идёт с момента оплаты, в том числе во время ожидания.'}</p>
     <p>Клиенту нужно открыть заказ в «Моих документах», выбрать версию и нажать «Отправить Андрею». Только после этого проверяющему откроются текст договора и чат.</p>
   </div>;
+}
+
+type ReminderInfo=NonNullable<TaskDetail['handoff']>;
+const reminderReason:Record<NonNullable<ReminderInfo['reason']>,string>={
+  hold:'Доставка писем по заказу приостановлена.',
+  test:'Для тестового заказа письма отключены.',
+  disabled:'Отправка напоминаний отключена. Проверьте настройки почты.',
+  recipient:'Адрес получателя недоступен. Проверьте доставку в карточке заказа.',
+  cooldown:'Ещё не прошло 24 часа с прошлого напоминания.',
+  pending:'Предыдущее письмо ещё обрабатывается.',
+  early:'Напомнить вручную можно после наступления срока.',
+};
+const reminderState:Record<string,string>={
+  accepted:'Почтовый сервис принял письмо',failed:'Не удалось подтвердить отправку',
+  pending:'Письмо в очереди',sending:'Письмо отправляется',cancelled:'Отправка отменена',
+};
+
+function HandoffReminder({info,disabled,busy,send}:{
+  info:ReminderInfo; disabled:boolean; busy:boolean; send:(requestId:string)=>Promise<boolean>;
+}){
+  const [confirm,setConfirm]=useState(false);
+  const sending=useRef(false);
+  const requestId=useRef<string|null>(null);
+  const {last,availableAt,reason,canRemind}=info;
+  async function submit(){
+    if(disabled||!canRemind||sending.current)return;
+    sending.current=true;
+    try{
+      // A lost response must not turn a retry into a second email request.
+      requestId.current??=crypto.randomUUID();
+      if(await send(requestId.current))requestId.current=null;
+    }finally{
+      sending.current=false;
+      setConfirm(false);
+    }
+  }
+  return <section className="opd-handoff-reminder" aria-label="Напоминание о выборе версии" data-reason={reason}>
+    <h3><Mail size={16} aria-hidden="true"/>Напоминание о выборе версии</h3>
+    <p>Письмо можно отправить раз в 24 часа. Автоматические напоминания тоже учитываются.</p>
+    <div aria-live="polite">
+      {last&&<p className="opd-reminder-last" data-state={last.state}>
+        {reminderState[last.state]??'Последнее напоминание'} · <time dateTime={new Date(last.at).toISOString()}>{dateFormat.format(last.at)} МСК</time>
+      </p>}
+      {!canRemind&&(reason==='cooldown'&&availableAt!=null
+        ?<p className="opd-reminder-next">Следующее напоминание доступно с <time dateTime={new Date(availableAt).toISOString()}>{dateFormat.format(availableAt)} МСК</time>.</p>
+        :<p>{reason&&reminderReason[reason]||'Напоминание сейчас недоступно.'}</p>)}
+    </div>
+    <button className="button secondary" type="button" disabled={disabled||!canRemind}
+      aria-haspopup="dialog" onClick={()=>setConfirm(true)}>Напомнить клиенту</button>
+    {confirm&&canRemind&&<AdminConfirmation title="Напомнить клиенту о выборе версии?" confirmLabel="Отправить напоминание"
+      pending={busy} disabled={disabled} onCancel={()=>setConfirm(false)} onConfirm={submit}>
+      <p>Клиент получит письмо с просьбой выбрать версию в личном кабинете. Текст договора и вложения в письмо не попадут.</p>
+    </AdminConfirmation>}
+  </section>;
 }
 
 function ReviewPreview({endpoint}:{endpoint:string}) {
@@ -208,7 +264,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
       if (review && [401,403,404].includes(error.status)) {
         setResult(null);
         refreshOrder(error.message);
-      } else if (error.status===409) refreshOrder(error.message);
+      } else if (error.status===409||(review?.status==='waiting'&&error.status===429)) refreshOrder(error.message);
       else setActionError(error);
       return false;
     } finally {setBusy(false);}
@@ -216,6 +272,13 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   function update(payload:object,message:string) {
     return run(()=>requestJson(endpoint,{method:'PATCH',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...payload,version:order?.version})},'save'),message);
+  }
+  function remind(requestId:string) {
+    return run(()=>requestJson('/api/admin/tasks/'+encodeURIComponent(id),{
+      method:'POST',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'remind',requestId}),
+    },'save',value=>!!value&&typeof value==='object'&&'queued' in value&&value.queued===true),
+    'Запрос на напоминание принят. Статус письма появится в карточке.');
   }
   function startReview() {
     return run(()=>requestJson(endpoint+'/review',{method:'PATCH',headers:{'Content-Type':'application/json'},
@@ -260,6 +323,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
             </div>}
             {review.status==='waiting'?<>
                 <AwaitingVersion paidAt={data.context.paidAt} dueAt={review.dueAt} asOf={asOf}/>
+                {review.canReview&&data.handoff&&asOf>=review.dueAt&&!order.complete&&
+                  <HandoffReminder key={data.handoff.last?.at??'first'} info={data.handoff} disabled={disabled} busy={busy} send={remind}/>}
                 <div className="opd-actions"><button type="button" className="button secondary" disabled={disabled}
                   onClick={()=>refreshOrder()}>Обновить статус</button></div>
               </>

@@ -3,10 +3,12 @@ import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
 import {AppError} from './app-error';
 import {mailReady,sendMail,type MailConfig} from './mail';
+import {pausedSql} from './refund-access';
+import {completedSql} from './signature-status';
 import {activeReviewer} from './admin-access';
 
 type DB = ReturnType<typeof getDatabase>;
-type Job = {orderId:string;seq:number;attempt:number;createdAt:number;email:string};
+type Job = {orderId:string;seq:number;attempt:number;createdAt:number;email:string;late:boolean};
 const mailType='chat';
 const address=z.string().email().max(254);
 const retryDelays=[30_000,120_000,600_000,3_600_000,4*3_600_000];
@@ -17,16 +19,21 @@ const maxAge=23*3_600_000;
 // Neither the outbox nor the email needs a copy of the message or the customer's details.
 // A completed or refunded order can still have an active conversation.
 function recipient(db:DB,orderId:string,seq:number) {
-  const row=db.prepare(`SELECT r.reviewer_id,a.email
+  const row=db.prepare(`SELECT r.reviewer_id,a.email,m.author
     FROM order_messages m JOIN order_reviews r ON r.order_id=m.order_id
     JOIN payment_orders p ON p.id=m.order_id
     JOIN accounts a ON a.id=r.reviewer_id AND a.status='active' AND a.email_verified_at IS NOT NULL
-    WHERE m.order_id=? AND m.seq=? AND m.author='customer' AND p.is_test=0
+    WHERE m.order_id=? AND m.seq=? AND p.is_test=0
+      AND (m.author='customer' OR (m.author='system' AND m.kind='submitted' AND r.state='submitted'
+        AND r.submitted_at>=r.due_at AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED')
+        AND NOT ${pausedSql()} AND NOT ${completedSql}))
       AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND p.owner<>r.reviewer_id
       AND r.state IN ('submitted','working','issued')`)
-    .bind(orderId,seq).first<{reviewer_id:string;email:string}>();
+    .bind(orderId,seq).first<{reviewer_id:string;email:string;author:string}>();
   if(!row || !activeReviewer(row.reviewer_id) || !address.safeParse(row.email).success)return;
-  return row.email;
+  const late=row.author==='system';
+  if(late&&process.env.CRITERION_DEADLINE_REMINDERS_ENABLED==='false')return;
+  return {email:row.email,late};
 }
 
 // Called inside the transaction that appends the customer message. No HTTP here.
@@ -52,15 +59,15 @@ function claim(db:DB,now:number):Job|'skip'|null {
       return 'skip' as const;
     }
     // Resolve the current assignment, role and verified address again on every attempt.
-    const email=recipient(db,orderId,seq);
-    if(!email) {
+    const to=recipient(db,orderId,seq);
+    if(!to) {
       db.prepare(`UPDATE order_chat_mail SET state='cancelled',last_error=NULL,updated_at=?
         WHERE order_id=? AND seq=?`).bind(now,orderId,seq).run();
       return 'skip' as const;
     }
     db.prepare(`UPDATE order_chat_mail SET state='sending',attempts=attempts+1,next_at=?,updated_at=?
       WHERE order_id=? AND seq=?`).bind(now+leaseMs,now,orderId,seq).run();
-    return {orderId,seq,email,attempt:next.attempts+1,createdAt:next.created_at};
+    return {orderId,seq,...to,attempt:next.attempts+1,createdAt:next.created_at};
   });
 }
 
@@ -70,7 +77,10 @@ async function deliver(db:DB,job:Job,config:MailConfig) {
   let providerId:string;
   try {
     const link=new URL('/admin?tab=tasks&task='+encodeURIComponent(job.orderId),config.AUTH_PUBLIC_URL);
-    providerId=await sendMail(config,job.email,{
+    providerId=await sendMail(config,job.email,job.late?{
+      subject:'Клиент передал версию после срока в Criterion',
+      text:'Клиент подтвердил выбор версии. Заказ вернулся в рабочую очередь с исходным сроком.\n\nОткрыть задачу в Criterion\n'+link.href,
+    }:{
       subject:'Новое сообщение в Criterion',
       text:'Клиент написал в чате заказа.\n\nОткрыть задачу в Criterion\n'+link.href,
     },'criterion-chat-'+job.orderId+'-'+job.seq);

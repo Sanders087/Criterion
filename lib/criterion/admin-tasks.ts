@@ -1,3 +1,4 @@
+import {handoffStatus,type HandoffStatus} from './handoff-mail';
 import {deadlineWarningMs} from './deadlines';
 import {calendarEnabled} from './schedule-store';
 import {completedSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './signature-status';
@@ -24,6 +25,7 @@ export type TaskSummary = {
 export type TaskPage = { awaitingClientCount:number; canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
 export type TaskDetail = {
+  handoff?:HandoffStatus;
   context: {title:string;email:string;paidAt:number};
   asOf:number; dueSoon:boolean;
   order: ServiceOrder; documentAvailable: boolean; history: TaskHistoryEvent[]; page: number; hasMore: boolean;
@@ -127,5 +129,7 @@ export function taskDetail(id: string, actor: string, page: number): TaskDetail 
     FROM order_service_events e LEFT JOIN accounts a ON a.id=e.actor WHERE e.order_id=?
     ORDER BY e.created_at DESC,e.rowid DESC LIMIT ? OFFSET ?`).bind(id,pageSize+1,(page-1)*pageSize).all();
   const history = result.results as TaskHistoryEvent[];
-  return { order, context:{title:scope.title,email:scope.email,paidAt:scope.paidAt}, asOf, dueSoon, documentAvailable, history: history.slice(0,pageSize), page, hasMore: history.length > pageSize };
+  const handoff=order.review?.status==='waiting'&&order.review.canReview&&activeService&&!order.complete
+    ?handoffStatus(id,actor,asOf):undefined;
+  return { order,...(handoff?{handoff}:{}),context:{title:scope.title,email:scope.email,paidAt:scope.paidAt}, asOf, dueSoon, documentAvailable, history: history.slice(0,pageSize), page, hasMore: history.length > pageSize };
 }

@@ -31,8 +31,10 @@ export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number
     refund_allocated:details??'Сверка частичного возврата завершена.',
     refund:'Оплата возвращена. Доступ к файлам закрыт, переписка сохранена.',
   };
+  const seq=nextMessage(id);
   env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at,issue_number,video_id) VALUES(?,?,'system',?,?,?,?,?)")
-    .bind(id,nextMessage(id),kind,labels[kind],at,issueNumber??null,videoId??null).run();
+    .bind(id,seq,kind,labels[kind],at,issueNumber??null,videoId??null).run();
+  return seq;
 }
 
 export function unreadSql(side:Participant){

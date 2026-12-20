@@ -8,6 +8,7 @@ import {availability} from './consultation-booking';
 import {calendarEnabled} from './schedule-store';
 import {deadlineWarningMs} from './deadlines';
 import {deadlineNotice,reminderDay,thresholds,type ReminderKind,type CustomerAction} from './deadline-notices';
+import {claimHandoff,type HandoffJob} from './handoff-mail';
 import {deliveryAllowed} from './delivery-policy';
 import {mailReady,sendMail,type MailConfig} from './mail';
 import {recipientForOrder} from './review-approval';
@@ -91,6 +92,11 @@ function claim(db:DB,config:MailConfig,id:string,kind:ReminderKind):Job|undefine
       ${source} LEFT JOIN checkout_emails c ON c.order_id=p.id
       WHERE r.order_id=? AND ${active}`).bind(id).first<Order>();
     if(!order||!thresholds(order.paid,order.due,now).includes(kind))return stop();
+    // A late submission gets its own actionable notice. Do not send a
+    // catch-up overdue alert alongside it if a worker was offline.
+    if(kind==='reviewer_overdue'&&db.prepare(`SELECT 1 FROM order_chat_mail n
+      JOIN order_messages m USING(order_id,seq) WHERE n.order_id=? AND m.kind='submitted'
+      AND m.author='system' AND n.state IN ('pending','sending','accepted') LIMIT 1`).bind(id).first())return stop();
     if(order.held){
       if(previous)db.prepare(`UPDATE deadline_reminders SET state='pending',next_at=?,updated_at=?
         WHERE order_id=? AND kind=?`).bind(now+leaseMs,now,id,kind).run();
@@ -107,30 +113,35 @@ function claim(db:DB,config:MailConfig,id:string,kind:ReminderKind):Job|undefine
   });
 }
 
-async function deliver(db:DB,config:MailConfig,job:Job){
+async function deliver(db:DB,config:MailConfig,job:Job|HandoffJob){
   const {id,kind,email,message,attempt}=job;
+  const manual=job.kind==='manual';
+  const table=manual?'handoff_reminders':'deadline_reminders';
+  const field=manual?'request_id':'kind';
+  const key=manual?job.requestId:kind;
+  const providerKey=manual?'criterion-handoff-'+hash([id,key]):'criterion-deadline-'+hash([id,kind]);
   const started=performance.now();
   const elapsed=()=>Math.round(performance.now()-started);
   diagnostic('mail.send_started',{mailType});
   let providerId:string;
   try{
-    providerId=await sendMail(config,email,message,'criterion-deadline-'+hash([id,kind]));
+    providerId=await sendMail(config,email,message,providerKey);
   }catch(error){
     const rejected=error instanceof AppError&&error.code==='MAIL_PROVIDER_REJECTED';
     const upstreamStatus=error instanceof AppError?error.upstreamStatus:undefined;
     const code=rejected?'MAIL_PROVIDER_REJECTED':'MAIL_OUTCOME_UNKNOWN';
     const now=Date.now(),delay=delays[attempt-1];
     const retry=(!rejected||upstreamStatus===429)&&delay!==undefined&&now+delay<job.created+maxAge;
-    db.prepare(`UPDATE deadline_reminders SET state=?,last_error=?,updated_at=?,next_at=?
-      WHERE order_id=? AND kind=? AND state='sending' AND attempts=?`)
-      .bind(retry?'pending':'failed',code,now,now+(delay??0),id,kind,attempt).run();
+    db.prepare(`UPDATE ${table} SET state=?,last_error=?,updated_at=?,next_at=?
+      WHERE order_id=? AND ${field}=? AND state='sending' AND attempts=?`)
+      .bind(retry?'pending':'failed',code,now,now+(delay??0),id,key,attempt).run();
     diagnostic(rejected?'mail.provider_rejected':'mail.outcome_unknown',{mailType,
       status:rejected?'PROVIDER_REJECTED':'OUTCOME_UNKNOWN',errorCode:code,upstreamStatus,durationMs:elapsed()},'error');
     return;
   }
-  db.prepare(`UPDATE deadline_reminders SET state='accepted',provider_id=?,last_error=NULL,updated_at=?
-    WHERE order_id=? AND kind=? AND state='sending' AND attempts=?`)
-    .bind(providerId,Date.now(),id,kind,attempt).run();
+  db.prepare(`UPDATE ${table} SET state='accepted',provider_id=?,last_error=NULL,updated_at=?
+    WHERE order_id=? AND ${field}=? AND state='sending' AND attempts=?`)
+    .bind(providerId,Date.now(),id,key,attempt).run();
   diagnostic('mail.provider_accepted',{mailType,status:'PROVIDER_ACCEPTED',providerMessageId:providerId,durationMs:elapsed()});
 }
 
@@ -140,9 +151,17 @@ let cursor:{due:number;id:string}|undefined;
 async function sweep(config:MailConfig){
   const db=getDatabase(),now=Date.now();
   let sent=0;
+  const manual=db.prepare(`SELECT request_id FROM handoff_reminders
+    WHERE state IN ('pending','sending') AND next_at<=? ORDER BY next_at,request_id LIMIT ?`)
+    .bind(now,batch).all().results as {request_id:string}[];
+  for(const {request_id} of manual){
+    const job=claimHandoff(db,config,request_id,{leaseMs,maxAge,retries:delays.length});
+    if(job){await deliver(db,config,job);sent++;}
+  }
+  if(sent>=batch)return;
   const retries=db.prepare(`SELECT order_id AS id,kind FROM deadline_reminders
     WHERE state IN ('pending','sending') AND next_at<=? ORDER BY next_at,order_id,kind LIMIT ?`)
-    .bind(now,batch).all().results as {id:string;kind:ReminderKind}[];
+    .bind(now,batch-sent).all().results as {id:string;kind:ReminderKind}[];
   for(const {id,kind} of retries){
     const job=claim(db,config,id,kind);
     if(job){await deliver(db,config,job);sent++;}
@@ -172,6 +191,16 @@ async function sweep(config:MailConfig){
 }
 
 let timer:ReturnType<typeof setInterval>|undefined,busy=false;
+export function kickDeadlineMail(){
+  if(busy||isProbeDatabase()||process.env.CRITERION_DEADLINE_REMINDERS_ENABLED==='false')return;
+  const config=process.env as MailConfig;
+  if(!mailReady(config))return;
+  busy=true;
+  void sweep(config).catch(()=>{
+    diagnostic('mail.outcome_unknown',{mailType,status:'OUTCOME_UNKNOWN',errorCode:'MAIL_OUTCOME_UNKNOWN'},'error');
+  }).finally(()=>{busy=false;});
+}
+
 export function startDeadlineMail(){
   if(timer||isProbeDatabase()||process.env.CRITERION_DEADLINE_REMINDERS_ENABLED==='false'||
     (!process.env.DATABASE_PATH&&process.env.NODE_ENV==='production'))return;
@@ -180,14 +209,7 @@ export function startDeadlineMail(){
     diagnostic('mail.send_skipped',{mailType,status:'CONFIG_INVALID',errorCode:'MAIL_CONFIG_INVALID'},'warn');
     return;
   }
-  const tick=()=>{
-    if(busy||isProbeDatabase())return;
-    busy=true;
-    void sweep(config).catch(()=>{
-      diagnostic('mail.outcome_unknown',{mailType,status:'OUTCOME_UNKNOWN',errorCode:'MAIL_OUTCOME_UNKNOWN'},'error');
-    }).finally(()=>{busy=false;});
-  };
-  timer=setInterval(tick,15_000);
+  timer=setInterval(kickDeadlineMail,15_000);
   timer.unref();
-  tick();
+  kickDeadlineMail();
 }
