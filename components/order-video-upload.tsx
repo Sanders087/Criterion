@@ -12,8 +12,9 @@ type Props = {
   update:(data:{action:'video';url:string},notice:string)=>Promise<boolean>;
 };
 
-function videoType(file:File) {
+function videoType(file:File,review:boolean) {
   const type=file.type.toLowerCase();
+  if(review&&(type==='video/quicktime'||(!type&&/\.mov$/i.test(file.name))))return 'video/quicktime';
   if (type==='video/mp4'||type==='video/webm') return type;
   // Some OS file pickers return an empty MIME type. The server verifies the container.
   if (!type||type==='application/octet-stream') {
@@ -45,9 +46,9 @@ export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
 
   async function upload() {
     if (!file || busy || controller.current) return;
-    const type=videoType(file);
+    const type=videoType(file,!!order.review);
     if (!type || !file.size || file.size>VIDEO_MAX_BYTES) {
-      setError(new ApiError(400,'Выберите непустое видео MP4 или WebM размером до 128 МБ.','VALIDATION_ERROR','save'));
+      setError(new ApiError(400,order.review?'Выберите видео MP4, MOV или WebM со звуком до 90 секунд и 128 МБ.':'Выберите непустое видео MP4 или WebM размером до 128 МБ.','VALIDATION_ERROR','save'));
       return;
     }
     const request=new AbortController();
@@ -108,13 +109,14 @@ export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
         <option value="link">Выдать ссылку</option>
       </select></label>
       {method==='file'?<>
-        <label>Файл видео · MP4 или WebM, до 128 МБ
-          <input ref={picker} type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={busy} onChange={e=>{
+        <label>Файл видео · {order.review?'до 90 секунд со звуком, MP4, MOV или WebM':'MP4 или WebM'}, до 128 МБ
+          <input ref={picker} type="file" accept={order.review?".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm":".mp4,.webm,video/mp4,video/webm"} disabled={busy} onChange={e=>{
             setError(null);setFile(e.currentTarget.files?.[0]??null);
           }}/>
         </label>
+        {order.review&&<small className="opd-help">Записать видео можно прямо в чате. Предыдущие видеокружки останутся в переписке.</small>}
         <button type="submit" className="button primary" disabled={!file||busy}>
-          {issued?'Заменить видео':'Выдать видео'}
+          {issued?(order.review?'Выдать новое видео':'Заменить видео'):'Выдать видео'}
         </button>
         {sent!==null&&file&&<div className="order-video-progress">
           <progress value={sent} max={file.size} aria-label="Загрузка видео"/>

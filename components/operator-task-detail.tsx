@@ -189,7 +189,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           {canFulfill&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
-        <OrderChat order={order} reviewer/>
+        <OrderChat order={order} reviewer videoControls={canFulfill?{busy:disabled,setBusy,refresh:refreshOrder}:undefined}/>
       </div>
       <aside className="opd-aside" aria-label="Сведения о заказе">
         <section className="opd-summary"><h2><ReceiptText size={17}/>Заказ</h2>

@@ -110,7 +110,7 @@ async function conversation(client,operator,id,attempts){
     buffer:Buffer.from('%PDF-1.7\n%Synthetic chat file\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n')};
   await Promise.all([input.waitFor(),response.waitFor()]);
   assert.equal(await customer.locator('input[type=file]').count(),0);
-  assert.equal(await staff.locator('input[type=file]').count(),1);
+  assert.equal(await staff.getByLabel('Прикрепить файл',{exact:true}).count(),1);
   await client.bringToFront();
   await input.fill(question);
   if(attempts){

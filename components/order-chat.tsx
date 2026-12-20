@@ -6,10 +6,11 @@ import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
+import {VideoComposer} from './video-composer';
 import {IssueDownloads} from './review-results';
 import './order-chat.css';
 
-type Props = {order:ServiceOrder; reviewer?:boolean};
+type Props = {order:ServiceOrder; reviewer?:boolean; videoControls?:{busy:boolean;setBusy:(value:boolean)=>void;refresh:(message?:string)=>void}};
 type Fail = (cause:ApiError)=>void;
 const statuses:Record<ChatPage['status'],string>={
   submitted:'Версия передана', working:'Договор на проверке', issued:'Договор проверен',
@@ -161,7 +162,7 @@ function Composer({endpoint,canAttach,onSent,onDenied}:{
   </form>;
 }
 
-function Conversation({order,reviewer=false,onDenied}:Props&{onDenied:Fail}){
+function Conversation({order,reviewer=false,onDenied,videoControls}:Props&{onDenied:Fail}){
   const endpoint='/api/service-orders/'+encodeURIComponent(order.id);
   const [page,setPage]=useState<ChatPage|null>(null);
   const [problem,setProblem]=useState<ApiError|null>(null);
@@ -338,6 +339,8 @@ function Conversation({order,reviewer=false,onDenied}:Props&{onDenied:Fail}){
         if(node){node.scrollTop=node.scrollHeight;trackPosition()}
       }}><ArrowDown size={16} aria-hidden="true"/>{unread?'Новые сообщения · '+unread:'К последним'}</button>}
     </div>
+    {page&&reviewer&&videoControls&&!refunded&&order.snapshot.video&&order.snapshot.id==='video'&&
+      <VideoComposer order={order} {...videoControls} refresh={message=>{videoControls.refresh(message);setRetry(n=>n+1)}}/>}
     {page&&<Composer endpoint={endpoint} canAttach={reviewer&&!refunded} onDenied={onDenied}
       onSent={item=>setPage(current=>current&&({...current,items:combine(current.items,[item])}))}/>}
   </>;
@@ -350,7 +353,7 @@ function PrivateChat(props:Props){
   </section>;
 }
 
-export function OrderChat({order,reviewer=false}:Props){
+export function OrderChat({order,reviewer=false,videoControls}:Props){
   if(!order.review||order.review.status==='waiting'||(reviewer&&!order.review.canReview))return null;
-  return <PrivateChat key={order.id+':'+reviewer} order={order} reviewer={reviewer}/>;
+  return <PrivateChat key={order.id+':'+reviewer} order={order} reviewer={reviewer} videoControls={videoControls}/>;
 }
