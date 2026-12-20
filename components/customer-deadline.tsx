@@ -41,16 +41,27 @@ function DeadlineDate({services}:{services:ServiceDeadline[]}){
   </div>;
 }
 
+function OfferAction({at}:{at?:string|null}){
+  const [now,setNow]=useState(Date.now);
+  const offered=Date.parse(at??'');
+  useEffect(()=>{
+    if(!Number.isFinite(offered)||offered<=now)return;
+    const timer=window.setTimeout(()=>setNow(Date.now()),Math.min(2_147_483_647,Math.max(0,offered-Date.now())));
+    return ()=>window.clearTimeout(timer);
+  },[offered,now]);
+  return offered>now?'Проверьте предложенное время в заказе.':'Дождитесь нового предложения времени от Андрея.';
+}
+
 function nextAction(order:DeadlineOrder,consultation:boolean){
   if(order.review?.status==='waiting')return 'Отправьте версию договора Андрею. Срок считается с момента оплаты.';
   if(!consultation)return null;
   if(order.bookingPending)return 'Проверяем запись. Дождитесь подтверждения в чате.';
   switch(order.consultationStatus){
     case 'scheduled':return null;
-    case 'offered':return 'Подтвердите предложенное время в заказе.';
+    case 'offered':return <OfferAction key={order.consultationAt} at={order.consultationAt}/>;
     case 'manual_review':return 'Обсудите повторный перенос с Андреем в чате.';
     case 'no_show':return 'Вам доступен один бесплатный перенос. Выберите новое время в чате.';
-    default:return order.bookingEnabled?'Выберите время консультации в чате.':'Дождитесь предложения времени от Андрея.';
+    default:return order.bookingEnabled?'Проверьте свободное время консультации в чате.':'Дождитесь предложения времени от Андрея.';
   }
 }
 

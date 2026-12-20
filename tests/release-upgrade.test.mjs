@@ -261,3 +261,26 @@ test('0027 keeps prior payments and assets, marks old unallocated refunds and re
     }finally{upgraded.close();}
   }
 });
+
+test('0030 preserves the original review clock and a single receipt per order and threshold across restarts',t=>{
+  const f=fixture(t,29),before=seed(f.path,f.migrationsDir);
+  before.prepare("INSERT INTO order_reviews(order_id,paid_at,due_at) VALUES('order-paid',123,172800123)").run();
+  before.close();
+  const insert=`INSERT INTO deadline_reminders(order_id,kind,state,attempts,next_at,created_at,updated_at,fingerprint)
+    VALUES('order-paid',?,'accepted',1,12,10,11,'fixture')`;
+  for(let turn=0;turn<2;turn++){
+    const db=openDatabase(f.path);
+    try{
+      const clock=db.prepare("SELECT paid_at,due_at,deadline_rule FROM order_reviews WHERE order_id='order-paid'").first();
+      assert.equal(clock.paid_at,123);
+      assert.equal(clock.due_at,172800123);
+      assert.equal(clock.deadline_rule,'weekdays-msk-2-v1');
+      assert.equal(db.prepare('SELECT count(*) n FROM deadline_reminders').first().n,turn*2);
+      if(!turn)for(const kind of ['reviewer_soon','customer_soon'])db.prepare(insert).bind(kind).run();
+      assert.throws(()=>db.prepare(insert).bind('reviewer_soon').run(),/UNIQUE/);
+      assert.throws(()=>db.prepare(insert).bind('invalid').run(),/CHECK/);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all().results,[]);
+      assert.equal(db.prepare('PRAGMA integrity_check').first().integrity_check,'ok');
+    }finally{db.close();}
+  }
+});

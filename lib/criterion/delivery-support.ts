@@ -34,19 +34,22 @@ const missing=()=>new HttpError(404,'Заказ недоступен.');
 const mismatch=()=>new HttpError(409,'Проверьте заявку клиента и подтверждение нового адреса.');
 
 function scope(id:string){
+  const now=Date.now();
   const row=env.DB.prepare(`SELECT p.owner,p.status,p.fulfillment_revision AS fulfillment,
     p.active_document IS NOT NULL AS active,p.owner LIKE 'guest:%' AS guest,
     d.id AS document,d.billing_state IN ('paid','refunded') AS paid,c.email AS contact,c.account_id AS account,
     a.id IS NULL OR a.status<>'active' OR a.email<>c.email AS blocked,
     coalesce(dc.version,0) AS serial,coalesce(dc.held,0) AS held,dc.requested_hash AS requested,
     s.revision,s.verification,
-    EXISTS(SELECT 1 FROM consultation_notifications n WHERE n.order_id=p.id AND n.state='sending' AND n.next_at>?) AS noticeSending,
+    (EXISTS(SELECT 1 FROM consultation_notifications n WHERE n.order_id=p.id AND n.state='sending' AND n.next_at>?)
+      OR EXISTS(SELECT 1 FROM deadline_reminders m WHERE m.order_id=p.id AND m.state='sending' AND m.next_at>?
+        AND m.kind IN ('customer_day','customer_soon'))) AS noticeSending,
     EXISTS(SELECT 1 FROM payment_orders p2 WHERE p2.document_id=p.document_id AND p2.id<>p.id
       AND p2.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED')) AS other
     FROM payment_orders p LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner AND d.is_test=0
     LEFT JOIN checkout_emails c ON c.order_id=p.id LEFT JOIN accounts a ON a.id=c.account_id
     LEFT JOIN delivery_controls dc ON dc.order_id=p.id LEFT JOIN checkout_documents s ON s.order_id=p.id
-    WHERE p.id=? AND p.is_test=0`).bind(Date.now(),id).first<Scope>();
+    WHERE p.id=? AND p.is_test=0`).bind(now,now,id).first<Scope>();
   if(!row)throw missing();
   const contract=env.DB.prepare(`SELECT state,attempts,last_error AS error,generation,updated_at AS updated,
     next_at AS nextAt,attachment IS NOT NULL AS available,provider_id IS NOT NULL AS received
@@ -155,6 +158,8 @@ function correctAddress(id:string,row:Scope,email:string){
   db.prepare(`UPDATE delivery_controls SET original_account_id=coalesce(original_account_id,?),
     original_email=coalesce(original_email,?),requested_hash=NULL WHERE order_id=?`).bind(row.account,row.contact,id).run();
   db.prepare('UPDATE checkout_emails SET email=?,account_id=? WHERE order_id=?').bind(email,target,id).run();
+  db.prepare(`UPDATE deadline_reminders SET state='cancelled',updated_at=?
+    WHERE order_id=? AND kind IN ('customer_day','customer_soon') AND state IN ('sending','pending')`).bind(now,id).run();
   db.prepare(`UPDATE consultation_notifications SET state='cancelled',updated_at=?
     WHERE order_id=? AND state IN ('sending','pending')`).bind(now,id).run();
   db.prepare(`UPDATE review_issue_mail SET state='cancelled',updated_at=?

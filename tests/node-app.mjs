@@ -30,17 +30,24 @@ export function createFetchMock() {
   };
 }
 
-export async function createTestApp({ bindings = {}, fetchMock = createFetchMock(), localOrigin = false } = {}) {
+export async function createTestApp({ bindings = {}, fetchMock = createFetchMock(), localOrigin = false, seed } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const directory = await mkdtemp(join(tmpdir(), 'criterion-node-test-'));
   const database = openDatabase(join(directory, 'test.sqlite'), { migrationsDir: join(root, 'drizzle') });
+  try { await seed?.(database); }
+  catch (error) {
+    database.close();
+    await rm(directory,{recursive:true,force:true});
+    throw error;
+  }
   const listener = createServer(); listener.listen(0, '127.0.0.1'); await once(listener, 'listening');
   const port = listener.address().port; await new Promise(resolve => listener.close(resolve));
   // Do not inherit .dev.vars, API keys, mail/bank settings, or NODE_OPTIONS.
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
+  // Many scenarios deliberately backdate orders. Only the reminder suite needs a live timer.
   Object.assign(env, { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1', HOSTNAME: '127.0.0.1', PORT: String(port),
     DATABASE_PATH: join(directory, 'test.sqlite'), AUTH_PUBLIC_URL: 'https://criterion.test',
-    TRUSTED_CLIENT_IP_HEADER: 'cf-connecting-ip', AI_CONTENT_ENABLED:'true', ...bindings });
+    TRUSTED_CLIENT_IP_HEADER: 'cf-connecting-ip', AI_CONTENT_ENABLED:'true', CRITERION_DEADLINE_REMINDERS_ENABLED:'false', ...bindings });
   if (localOrigin) env.AUTH_PUBLIC_URL = 'http://127.0.0.1:' + port;
   const child = fork(join(root, 'scripts/start-site.mjs'), [], { cwd: root, env,
     execArgv: ['--import', new URL('./provider-preload.mjs', import.meta.url).href], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });

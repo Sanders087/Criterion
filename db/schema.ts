@@ -199,6 +199,7 @@ export const orderReviews = sqliteTable('order_reviews', {
   documentRevision:integer('document_revision'),
   snapshot:text('snapshot'),
 },t=>[index('order_review_queue').on(t.state,t.dueAt),
+  index('order_reviews_due').on(t.dueAt,t.orderId),
   check('order_review_state',sql`state IN ('waiting','submitted','working','issued')`)]);
 
 // Message sequence numbers are local to one order. Retried requests use the
@@ -224,6 +225,18 @@ export const orderChatFiles = sqliteTable('order_chat_files',{
   digest:text('digest').notNull(),bytes:blob('bytes',{mode:'buffer'}).notNull(),
 },t=>[uniqueIndex('order_chat_file_message').on(t.orderId,t.seq),
   foreignKey({columns:[t.orderId,t.seq],foreignColumns:[orderMessages.orderId,orderMessages.seq]}).onDelete('cascade')]);
+
+// A delivery receipt per order and threshold. No email, rendered text or login token.
+export const deadlineReminders=sqliteTable('deadline_reminders',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  kind:text('kind').notNull(),state:text('state').notNull(),
+  attempts:integer('attempts').notNull(),nextAt:integer('next_at').notNull(),
+  createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),lastError:text('last_error'),fingerprint:text('fingerprint').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.kind]}),
+  index('deadline_reminders_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  check('deadline_reminders_kind',sql`kind IN ('customer_day','customer_soon','reviewer_soon','reviewer_overdue')`),
+  check('deadline_reminders_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
 
 export const orderChatMail = sqliteTable('order_chat_mail',{
   orderId:text('order_id').notNull(),seq:integer('seq').notNull(),
