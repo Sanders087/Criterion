@@ -6,7 +6,7 @@ import { taskQueue, taskSteps } from '../../../../lib/criterion/admin-tasks';
 
 const path = '/api/admin/tasks';
 const filters = z.object({
-  stage: z.enum(['active','all',...taskSteps]).default('active'),
+  stage: z.enum(['active','all','soon','overdue',...taskSteps]).default('active'),
   packageId: z.enum(['all','video','consultation']).default('all'),
   sort: z.enum(['priority','activity']).default('priority'),
   page: z.coerce.number().int().min(1).max(100000).default(1),

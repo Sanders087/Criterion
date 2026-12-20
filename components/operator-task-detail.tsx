@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, History, Mail, ReceiptText } from 'lucide-react';
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
 import type { TaskDetail } from '../lib/criterion/admin-tasks';
+import { deadlineState, type ServiceDeadline } from '../lib/criterion/deadlines';
 import type { ReviewSnapshot } from '../lib/criterion/order-review';
 import { rubles,type ServiceOrder } from '../lib/criterion/packages';
 import {accessKey,resultAccess} from './order-access';
@@ -29,13 +30,66 @@ const events:Record<string,string> = {
 type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};
 type Result = {data?:TaskDetail; error?:ApiError; key:string};
 
-export function ReviewDeadline({dueAt,asOf,dueSoon}:{dueAt:number;asOf:number;dueSoon:boolean}) {
-  const minutes=Math.ceil((dueAt-asOf)/60000);
+// Use the last server timestamp as the origin so a wrong device clock cannot
+// make an order appear late. One timer drives the whole list or detail panel.
+export function useDeadlineClock(asOf?:number) {
+  const [tick,setTick]=useState<{origin:number;time:number}>();
+  useEffect(()=>{
+    if(asOf===undefined)return;
+    const origin=asOf;
+    const start=performance.now();
+    function update(){
+      if(!document.hidden)setTick({origin,time:origin+performance.now()-start});
+    }
+    const timer=window.setInterval(update,15000);
+    document.addEventListener('visibilitychange',update);
+    return ()=>{
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',update);
+    };
+  },[asOf]);
+  return tick&&tick.origin===asOf?tick.time:asOf??0;
+}
+
+function duration(minutes:number){
   const hours=Math.floor(minutes/60);
-  return <div className="opd-deadline" data-urgency={minutes<=0?'overdue':dueSoon?'soon':'normal'}>
+  return [hours?hours+' ч':'',minutes%60?minutes%60+' мин':''].filter(Boolean).join(' ');
+}
+
+export function ReviewDeadline({dueAt,asOf,done=false}:{dueAt:number;asOf:number;done?:boolean}) {
+  const state=done?'done':deadlineState(dueAt,asOf);
+  const minutes=(dueAt-asOf)/60000;
+  const label=done?'Исполнено':state==='overdue'
+    ? -minutes<1?'Срок истёк':'Просрочено на '+duration(Math.floor(-minutes))
+    : (state==='soon'?'Срок близко · ':'')+'Осталось '+duration(Math.ceil(minutes));
+  return <div className="opd-deadline" data-urgency={state}>
     <time dateTime={new Date(dueAt).toISOString()}>До {dateFormat.format(dueAt)} МСК</time>
-    <span>{minutes<=0?'Срок истёк':(dueSoon?'Срок близко · ':'')+'Осталось '+(hours?hours+' ч ':'')+minutes%60+' мин'}</span>
+    <span>{label}</span>
   </div>;
+}
+
+const serviceNames:Record<ServiceDeadline['service'],string>={
+  review:'Проверка и документы',video:'Видеоразбор',consultation:'Консультация',
+};
+
+function ServiceDeadlines({order,asOf}:{order:ServiceOrder;asOf:number}){
+  const now=useDeadlineClock(order.complete?undefined:asOf);
+  const meeting=order.consultationAt&&['offered','scheduled'].includes(order.consultationStatus)
+    ?Date.parse(order.consultationAt):null;
+  return <section className="opd-deadlines" aria-label="Сроки исполнения">
+    {order.deadlines?.map(({service,dueAt,done})=>{
+      const late=service==='consultation'&&!done&&meeting!==null&&
+        meeting+order.snapshot.consultationMinutes*60000>dueAt;
+      return <div key={service} data-service={service} data-urgency={done?'done':deadlineState(dueAt,now)}>
+        <strong>{serviceNames[service]}</strong>
+        <ReviewDeadline dueAt={dueAt} asOf={now} done={done}/>
+        {late&&<p className="opd-late-meeting">
+          {order.consultationStatus==='offered'?'Предложенное время':'Начало встречи'} — {dateFormat.format(meeting)} МСК.
+          Встреча выходит за срок исполнения.
+        </p>}
+      </div>;
+    })}
+  </section>;
 }
 
 function ReviewPreview({endpoint}:{endpoint:string}) {
@@ -73,18 +127,40 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   const back=useRef<HTMLButtonElement>(null);
   const key=[id,refresh,page,retry].join(':');
   useEffect(()=>back.current?.focus(),[]);
+  // Once submitted, chat already supplies live order changes. While waiting,
+  // refresh the status without remounting the card or requesting the contract.
+  const waiting=useEffectEvent(()=>result?.data?.order.review?.status==='waiting');
   useEffect(()=>{
     const request=new AbortController();
-    requestJson<TaskDetail>('/api/admin/tasks/'+encodeURIComponent(id)+'?page='+page,{cache:'no-store',signal:request.signal},'open')
-      .then(data=>{if(!request.signal.aborted)setResult(previous=>
-        previous?.data?.order.id===id&&previous.data.order.version>data.order.version?previous:{data,key});})
-      .catch(cause=>{
-        if (request.signal.aborted) return;
+    let pending=false;
+    async function read(){
+      if(pending||request.signal.aborted)return;
+      pending=true;
+      try{
+        const signal=AbortSignal.any([request.signal,AbortSignal.timeout(15000)]);
+        const data=await requestJson<TaskDetail>('/api/admin/tasks/'+encodeURIComponent(id)+'?page='+page,{cache:'no-store',signal},'open');
+        if(!request.signal.aborted)setResult(previous=>{
+          // A chat update may contain a newer order while this history page loads.
+          const latest=previous?.data?.order;
+          if(latest?.id===id&&latest.version>data.order.version)return {key,data:{...data,order:latest}};
+          return {key,data};
+        });
+      }catch(cause){
+        if(request.signal.aborted)return;
         const error=asClientError(cause,'open');
         // Keep drafts across paging failures. An expired session or revoked access clears the data immediately.
         setResult(previous=>({key,error,data:[401,403,404].includes(error.status)?undefined:previous?.data}));
-      });
-    return ()=>request.abort();
+      }finally{pending=false}
+    }
+    function poll(){if(!document.hidden&&waiting())void read();}
+    void read();
+    const timer=window.setInterval(poll,30000);
+    document.addEventListener('visibilitychange',poll);
+    return ()=>{
+      request.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',poll);
+    };
   },[id,key,page]);
   const data=result?.data;
   const order=data?.order;
@@ -152,6 +228,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
         <h1>{data.context.title}</h1>
         {data.context.email&&<p><Mail size={15}/><span>{data.context.email}</span></p>}
       </header>
+      {hasService&&!!order.deadlines?.length&&<ServiceDeadlines order={order} asOf={data.asOf}/>}
       <div className="opd-layout"><div className="opd-work">
         <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
         {access.pending?<p className="opd-card" role="status">Идёт сверка частичного возврата. До решения администратора доступны чат и история заказа.</p>:
@@ -220,8 +297,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           <span className="opd-price">{rubles(order.snapshot.amount)}</span>
           <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.isTest?'Тестовый заказ · без списания':order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
             <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
-            {hasService&&review&&<div><dt>Срок от оплаты</dt><dd>{order.complete?dateFormat.format(review.dueAt)+' МСК'
-              :<ReviewDeadline dueAt={review.dueAt} asOf={data.asOf} dueSoon={data.dueSoon}/>}</dd></div>}
+            {hasService&&review&&!order.deadlines?.length&&<div><dt>Срок от оплаты</dt>
+              <dd><ReviewDeadline dueAt={review.dueAt} asOf={data.asOf} done={order.complete}/></dd></div>}
             <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
           {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>
             <ul>{order.snapshot.terms.map((term,index)=><li key={index}>{term}</li>)}</ul></details>}

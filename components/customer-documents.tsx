@@ -3,6 +3,7 @@ import { useId, useState } from 'react';
 import { Check, ChevronRight, FileText, FolderOpen, Plus, Search, SearchX } from 'lucide-react';
 import { KINDS, type Contract } from '../lib/criterion/domain';
 import { packageById, rubles, type ServiceOrderSummary } from '../lib/criterion/packages';
+import { activeDeadlines, CustomerDeadline } from './customer-deadline';
 import '../app/customer-documents.css';
 
 export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
@@ -72,17 +73,19 @@ function Delivery({doc}:{doc:DocumentSummary}) {
       ? <span className="cdoc-pending">Ожидает оплаты</span> : null;
   }
   const handedOff=!access||access.review||access.video||access.consultation;
+  const active=activeDeadlines(order);
   const results=[
     access&&!access.contract?'Доступ к исходному договору закрыт':'',
-    handedOff&&order.review?.status==='waiting'?(access?.review===false?'Отправьте договор Андрею':'Отправьте договор на проверку'):'',
+    !active.length&&handedOff&&order.review?.status==='waiting'?(access?.review===false?'Отправьте договор Андрею':'Отправьте договор на проверку'):'',
     handedOff&&order.review?.number?(access?.review===false?'Андрею отправлена версия ':'На проверку отправлена версия ')+order.review.number:'',
     order.signatureReady&&access?.review!==false?'Подписанный PDF готов':'',
     order.videoReady&&access?.video!==false?'Видеоразбор готов':'',
-    order.consultationStatus&&access?.consultation!==false?consultLabels[order.consultationStatus]||'':'',
+    order.consultationStatus&&access?.consultation!==false&&!active.some(d=>d.service==='consultation')?consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
   return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>
+    <CustomerDeadline order={order}/>
     {results.length ? results.map(label=><small key={label}>{label}</small>) :
-      !order.complete&&<small>Материалы готовятся</small>}
+      !active.length&&!order.complete&&<small>Материалы готовятся</small>}
   </div>;
 }
 
@@ -124,13 +127,13 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
         const pack=packageFor(doc);
         const {stage,label}=documentStage(doc);
         const kind=KINDS.find(item=>item.id===doc.kind);
-        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId}
+        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId} aria-describedby={titleId+'-status'}
           onClick={()=>remember(doc.id)}>
           <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
             <strong id={titleId}>{doc.title}</strong>
             <small>{doc.isTest?'Тестовый заказ · ':''}{pack ? pack.name+(doc.isTest?' · без списания':' · '+rubles(pack.amount)) : kind?.name}</small>
           </div></div>
-          <div className="cdoc-status"><span className="cdoc-stage" data-stage={stage}>{label}</span><Delivery doc={doc}/>{!!doc.order?.unread&&<span className="chat-unread">Новых сообщений · {doc.order.unread}</span>}</div>
+          <div className="cdoc-status" id={titleId+'-status'}><span className="cdoc-stage" data-stage={stage}>{label}</span><Delivery doc={doc}/>{!!doc.order?.unread&&<span className="chat-unread">Новых сообщений · {doc.order.unread}</span>}</div>
           <time className="cdoc-date" dateTime={doc.updatedAt}>{dates.format(new Date(doc.updatedAt))}</time>
           <ChevronRight className="cdoc-arrow" size={17} aria-hidden="true"/>
         </a>;

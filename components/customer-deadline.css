@@ -1,0 +1,20 @@
+.customer-deadline {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  font: 400 14px/1.5 var(--sans);
+  overflow-wrap: anywhere;
+}
+.cdoc-delivery .customer-deadline {margin-top: 6px; gap: 3px; font-size: 12px}
+.customer-deadline-date,.customer-appointment {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--accent-light);
+}
+.customer-deadline svg {flex: none; margin-top: calc(.75em - 7px)}
+.customer-deadline time {font-variant-numeric: tabular-nums}
+.customer-deadline-date strong {display: block; font-weight: 600}
+.customer-deadline-date[data-urgency="soon"] {color: #ebc995}
+.customer-deadline-date[data-urgency="overdue"] {color: #ffb4a9}
+.customer-deadline-action {color: var(--ink)}

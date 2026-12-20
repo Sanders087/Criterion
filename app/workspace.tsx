@@ -333,13 +333,14 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   if(!doc||!order?.paid||order.review?.status!=='waiting'||docDirty||pendingRevision||order.access?.pending)return;
   await run('Передаём договор Андрею',async()=>{
    try {
-    const {review}=await api<{review:NonNullable<ServiceOrder['review']>}>(
+    const {review,bookingEnabled,bookingPending}=await api<{review:NonNullable<ServiceOrder['review']>;bookingEnabled?:boolean;bookingPending?:boolean}>(
      '/api/service-orders/'+encodeURIComponent(order.id)+'/review','save','POST',
      {number,revision:doc.revision,requestId}
     );
     if(!review||review.status==='waiting'||review.number!==number)
      throw new ApiError(409,'Обновите статус заказа и проверьте отправленную версию.');
-    setDoc(current=>current?.order?.id===order.id?{...current,order:{...current.order,review}}:current);
+    setDoc(current=>current?.order?.id===order.id&&current.order.version===order.version&&current.order.review?.status==='waiting'
+     ?{...current,order:{...current.order,review,bookingEnabled,bookingPending}}:current);
    } catch(cause) {
     // Another tab may have sent a different version, changed the text or received a refund.
     if(cause instanceof ApiError&&[403,404,409].includes(cause.status)){
@@ -356,7 +357,19 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
  // Revocation also affects a tab left open before a refund. Drop stale
  // results immediately and refetch document text only when access returns.
  function receiveOrder(updated:ServiceOrder){
-  if(!doc?.order||updated.id!==doc.order.id||updated.version<=doc.order.version)return;
+  if(!doc?.order||updated.id!==doc.order.id||updated.version<doc.order.version)return;
+  // Handoff and starting the review update the review state independently of
+  // the fulfillment version. Accept forward transitions from another tab.
+  if(updated.version===doc.order.version){
+   setDoc(current=>{
+    const order=current?.order;
+    if(!order||order.id!==updated.id||order.version!==updated.version||!updated.review)return current;
+    const before=order.review?.status,after=updated.review.status;
+    return (before==='waiting'&&after!=='waiting')||(before==='submitted'&&after==='working')
+      ?{...current,order:updated}:current;
+   });
+   return;
+  }
   const revoked=updated.paymentStatus==='REFUNDED'||updated.access?.pending||
     (updated.paymentStatus==='PARTIAL_REFUNDED'&&updated.access?.contract===false);
   if(revoked){

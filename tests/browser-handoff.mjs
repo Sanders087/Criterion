@@ -44,7 +44,7 @@ function purchase(packageId){
       {id:'payment',title:'Оплата',content:'Оплата производится до поставки.'}];
     doc.versions.push(snapshot(doc,label));
   }
-  const id=randomUUID(),paidAt=Date.now()-60000,dueAt=paidAt+172800000;
+  const id=randomUUID(),dueAt=Date.now()+(packageId==='video'?4*3600000:-3600000),paidAt=dueAt-172800000;
   db.prepare(`INSERT INTO documents(id,owner,title,kind,stage,body,revision,created_at,updated_at,billing_state,selected_package)
     VALUES(?,?,?,?,?,?,?,?,?,'paid',?)`).bind(doc.id,owner,doc.title,doc.kind,doc.stage,JSON.stringify(doc),doc.revision,
       doc.createdAt,doc.updatedAt,packageId).run();
@@ -459,9 +459,13 @@ async function scenario(width,packageId){
   try{
     await Promise.all([client.goto(origin+'/documents'),operator.goto(origin+'/admin')]);
     await button(client,'Разберусь самостоятельно').click();
+    const urgency=packageId==='video'?'soon':'overdue';
+    const dueIso=new Date(dueAt).toISOString();
+    await client.locator('.cdoc-row .customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]').waitFor();
     await client.getByRole('link',{name:doc.title,exact:true}).click();
     await client.waitForURL(u=>u.searchParams.get('document')===doc.id);
     await choose.waitFor();
+    await panel.locator('.customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]').waitFor();
     assert.equal(await choose.inputValue(),'2');
     assert.ok(await send.isDisabled());
     await panel.getByText(latest,{exact:true}).waitFor();
@@ -476,9 +480,15 @@ async function scenario(width,packageId){
     assert.ok(!(await preview.innerText()).includes(latest));
     await fits(client);
 
+    // Both queues share the original clock even before customer handoff.
+    await operator.getByLabel('Этап исполнения').selectOption(urgency);
+    await operator.locator('.op-queue-row .opd-deadline[data-urgency="'+urgency+'"]').first().waitFor();
     // Prior to submission the operator sees the deadline but has no document access.
     await task.click();
     await card.locator('[data-review="waiting"]').waitFor();
+    for(const service of ['review',packageId]){
+      await operator.locator('[aria-label="Сроки исполнения"] [data-service="'+service+'"][data-urgency="'+urgency+'"]').waitFor();
+    }
     assert.equal(await editControl(operator).count(),0);
     assert.equal(await chat(client).count(),0);
     assert.equal(await chat(operator).count(),0);

@@ -20,6 +20,7 @@
   display:grid;grid-template-columns:minmax(0,1.4fr) minmax(160px,.8fr) minmax(218px,1fr) minmax(188px,.9fr) auto;
   align-items:end;gap:12px;margin:0 0 22px;
 }
+.op-queue-filter-note {margin:-8px 0 16px;color:var(--muted);font-size:13px;line-height:1.5}
 .op-queue-search, .op-queue-filter {display:grid;gap:6px;min-width:0}
 .op-queue-filters label > span:first-child {color:var(--muted);font-size:12px;font-weight:500}
 .op-queue-field {position:relative}
@@ -40,6 +41,9 @@
   overflow-wrap:anywhere;line-height:1.45;
 }
 .op-queue-row:hover, .op-queue-row:focus-within {background:var(--panel-raised)}
+.op-queue-row:has(.opd-deadline[data-urgency=soon]) {box-shadow:inset 3px 0 #f1c991}
+.op-queue-row:has(.opd-deadline[data-urgency=overdue]) {box-shadow:inset 3px 0 #ffaba5}
+.op-queue-row .opd-deadline:not([data-urgency=normal]) span {font-weight:600}
 .op-queue-document {gap:12px;min-width:0}
 .op-queue-document > div {min-width:0}
 .op-queue-file {

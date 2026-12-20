@@ -27,8 +27,6 @@
 }
 .order-review[data-status="waiting"] h3 {color: var(--ink)}
 .order-review small {display: block; color: var(--muted); font: 400 13px/1.5 var(--sans)}
-.order-review header small {display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap}
-.order-review header time {color: var(--accent-light); font-variant-numeric: tabular-nums}
 .order-review svg {flex-shrink: 0}
 .order-review .button {white-space: normal; line-height: 1.4; min-height: 44px}
 .order-review [aria-expanded=true] svg.lucide-chevron-down {transform: rotate(180deg)}
@@ -84,5 +82,4 @@
   .order-review select {max-width: none}
   .order-review .button {width: 100%}
   .order-review h3 {font-size: 19px}
-  .order-review header small {font-size: 12px}
 }

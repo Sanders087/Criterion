@@ -1,5 +1,6 @@
 import {calendarEnabled,checkLegacyChange} from './schedule-store';
-import {completedSql,hasSignatureSql,hasVideoFileSql} from './signature-status';
+import type {ServiceDeadline} from './deadlines';
+import {needsReviewSql,needsVideoSql,needsConsultationSql,hasSignatureSql,hasVideoFileSql} from './signature-status';
 import {orderAccess,pausedSql,serviceAccessSql} from './refund-access';
 import {chatEvent,unreadSql} from './chat-events';
 import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
@@ -28,23 +29,24 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
 type Fulfillment = ReviewFields & {
   is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
-  has_video_file:number; has_video_link:number; consultation_status:string; complete:number;
+  has_video_file:number; has_video_link:number; consultation_status:string; needs_review:number; needs_video:number; needs_consultation:number;
+  consultation_at:string|null;booking_method:ServiceOrder['bookingMethod']|null;
   access_contract:number; access_review:number; access_video:number; access_consultation:number; access_pending:number;
 };
 type OrderRow = Fulfillment & {
   issue_number:number|null;
-  booking_method:ServiceOrder['bookingMethod']|null;
   id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
-  consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
+  consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
 const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,${hasSignatureSql} AS has_signature,
   ${hasVideoFileSql} AS has_video_file,p.video_url IS NOT NULL AS has_video_link,p.consultation_status,
   ${serviceAccessSql('contract')} AS access_contract,${serviceAccessSql('review')} AS access_review,
   ${serviceAccessSql('video')} AS access_video,${serviceAccessSql('consultation')} AS access_consultation,
-  ${pausedSql()} AS access_pending,${completedSql} AS complete`;
-const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
+  ${pausedSql()} AS access_pending,${needsReviewSql} AS needs_review,${needsVideoSql} AS needs_video,
+  ${needsConsultationSql} AS needs_consultation,p.consultation_at,
+  (SELECT method FROM consultation_bookings WHERE order_id=p.id AND released_at IS NULL) AS booking_method`;
+const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
-  (SELECT method FROM consultation_bookings WHERE order_id=p.id) AS booking_method,
   (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
 
@@ -53,7 +55,20 @@ function fulfillment(row: Fulfillment) {
   const paid = row.status === 'CONFIRMED' || row.status === 'PARTIAL_REFUNDED';
   const access={contract:Boolean(row.access_contract),review:Boolean(row.access_review),video:Boolean(row.access_video),
     consultation:Boolean(row.access_consultation),pending:Boolean(row.access_pending)};
-  return { paid, access, complete:Boolean(row.complete), snapshot: { ...snapshot, amount: row.amount } };
+  const complete=paid&&!access.pending&&!row.needs_review&&!row.needs_video&&!row.needs_consultation;
+  const deadlines:ServiceDeadline[]=[];
+  if(row.due_at!=null && paid && !access.pending){
+    if(access.review)deadlines.push({service:'review',dueAt:row.due_at,done:!row.needs_review});
+    if(access.video)deadlines.push({service:'video',dueAt:row.due_at,done:!row.needs_video});
+    if(access.consultation)deadlines.push({service:'consultation',dueAt:row.due_at,done:!row.needs_consultation});
+  }
+  return { paid, access, complete, ...(deadlines.length?{deadlines}:{}), snapshot: { ...snapshot, amount: row.amount } };
+}
+
+function selfBooking(row:Fulfillment,pack:OrderSnapshot){
+  return row.review_state&&row.review_state!=='waiting'&&pack.id==='consultation'&&pack.consultationMinutes===60
+    && (row.booking_method || ['pending','cancelled'].includes(row.consultation_status))
+    && calendarEnabled() && activeReviewer(row.reviewer_id);
 }
 
 export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
@@ -63,9 +78,7 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const canReview=canAccess&&result.access.review;
   const canVideo=canAccess&&result.access.video;
   const canMeet=canAccess&&result.access.consultation;
-  const bookingEnabled=canMeet && review && review.status!=='waiting' && result.snapshot.id==='consultation'
-    && result.snapshot.consultationMinutes===60 && (row.booking_method || ['pending','cancelled'].includes(row.consultation_status))
-    && calendarEnabled() && activeReviewer(row.reviewer_id);
+  const bookingEnabled=canMeet && selfBooking(row,result.snapshot);
   return { ...result, review, id: row.id,
     ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
@@ -100,9 +113,13 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
     ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
                 ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1) LEFT JOIN order_reviews r ON r.order_id=p.id`).bind(JSON.stringify(documentIds), owner).all();
   for (const row of rows.results as (Fulfillment & { document_id: string; unread:number })[]) {
-    const { paid, complete, snapshot, access } = fulfillment(row);
+    const { paid, complete, snapshot, access, deadlines } = fulfillment(row);
+    const bookingEnabled=access.consultation&&selfBooking(row,snapshot);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
+      ...(deadlines?{deadlines}:{}),
+      ...(access.consultation&&row.review_state?{consultationAt:row.consultation_at}:{}),
+      ...(bookingEnabled?{bookingEnabled:true,bookingPending:!!row.booking_method&&['pending','cancelled'].includes(row.consultation_status)}:{}),
       paid, complete, access, paymentStatus:row.status, review:summary(row), ...(row.version_number?{unread:row.unread}:{}), snapshot:{name:snapshot.name,amount:snapshot.amount},
       videoReady:access.video && Boolean(row.has_video_file||row.has_video_link),
       signatureReady:access.review && Boolean(row.has_signature),

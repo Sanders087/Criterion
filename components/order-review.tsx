@@ -1,12 +1,13 @@
 'use client';
 
 import {useEffect, useId, useRef, useState} from 'react';
-import {CheckCircle2, ChevronDown, Clock3, FileText, Send} from 'lucide-react';
+import {CheckCircle2, ChevronDown, FileText, Send} from 'lucide-react';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {Contract, Section} from '../lib/criterion/domain';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
+import {CustomerDeadline} from './customer-deadline';
 import './order-review.css';
 
 type Review = NonNullable<ServiceOrder['review']>;
@@ -143,8 +144,8 @@ export function OrderReview({doc,order,busy,blocked,onSubmit}:Props){
         {access.review&&review.status==='issued'?'Договор проверен':access.review&&review.status==='working'?'Андрей проверяет договор':
           review.number?'Версия '+review.number+' отправлена Андрею':'Договор отправлен Андрею'}
       </>}</h3>
-      {access.review&&review.status!=='issued'&&<small><Clock3 size={15} aria-hidden="true"/>Срок проверки — <DateLabel at={review.dueAt}/></small>}
     </header>
+    <CustomerDeadline order={order}/>
     {waiting ? <ChooseVersion key={[doc.revision,access.contract,access.review].join(':')} doc={doc} order={order} busy={busy} blocked={blocked} onSubmit={onSubmit}/> : <>
       <p className="order-review-caption">
         {review.submittedAt&&<>Версия {review.number} · <DateLabel at={review.submittedAt}/>. </>}

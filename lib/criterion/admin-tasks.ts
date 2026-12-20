@@ -1,3 +1,4 @@
+import {deadlineWarningMs} from './deadlines';
 import {calendarEnabled} from './schedule-store';
 import {completedSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './signature-status';
 import {pausedSql,serviceAccessSql} from './refund-access';
@@ -10,11 +11,11 @@ import type { ServiceOrder } from './packages';
 
 export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','refund_pending','done','refunded'] as const;
 export type TaskStep = typeof taskSteps[number];
-export type TaskFilter = 'active' | 'all' | TaskStep;
+export type TaskFilter = 'active' | 'all' | 'soon' | 'overdue' | TaskStep;
 export type TaskPackage = 'all' | 'video' | 'consultation';
 export type TaskSort = 'priority' | 'activity';
 const pageSize = 20;
-const dueSoonMs = 8 * 60 * 60 * 1000;
+const dueSoonMs = deadlineWarningMs;
 export type TaskSummary = {
   bookingEnabled?:boolean;
   id: string; title: string; email: string; packageName: string; step: TaskStep;
@@ -38,7 +39,8 @@ const taskTables = `FROM payment_orders p LEFT JOIN documents d ON d.id=p.docume
   LEFT JOIN checkout_emails c ON c.order_id=p.id AND p.owner LIKE 'guest:%'`;
 
 export function taskQueue(filter: TaskFilter, search: string, page: number, packageId:TaskPackage='all', sort:TaskSort='priority', actor?:string): TaskPage {
-  const match = filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded')" : 'step=?';
+  const match = filter==='soon' ? 'dueSoon AND dueAt>?' : filter==='overdue' ? 'dueSoon AND dueAt<=?' :
+    filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded')" : 'step=?';
   const asOf = Date.now();
   const params: (number|string)[] = [actor&&activeReviewer(actor)?actor:'',asOf/1000, asOf/1000];
   const packageSql = packageId==='all' ? '' : "AND json_extract(p.package_snapshot,'$.id')=?";
@@ -47,6 +49,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
   if (search) { const term=search.toLowerCase(); params.push(term,term,term); }
   params.push(asOf + dueSoonMs);
   if (match === 'step=?') params.push(filter);
+  else if(filter==='soon'||filter==='overdue')params.push(asOf);
   const sortSql = sort==='activity' ? 'activity DESC' : `dueSoon DESC, CASE WHEN dueSoon THEN dueAt END,
     CASE WHEN step IN ('finish','reschedule','manual_review') THEN 0
       WHEN step IN ('submitted','working','signature','video','offer') THEN 1

@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {apiDefaults,apiRoute,HttpError,json,readBody} from '../../../../../lib/criterion/server';
 import {sameOrigin} from '../../../../../lib/criterion/request-security';
+import {getServiceOrder,presentOrder} from '../../../../../lib/criterion/service-orders';
 import {getReview,orderActor,submitReview,startReview} from '../../../../../lib/criterion/order-review';
 
 const path='/api/service-orders/[id]/review';
@@ -17,7 +18,10 @@ export const POST=apiRoute(path,async(req:Request,c:Context)=>{
   verify(req);
   const {id}=await c.params;
   const payload=choice.parse(await readBody(req));
-  return json(submitReview(id,await orderActor(req,id),payload));
+  const actor=await orderActor(req,id);
+  const review=submitReview(id,actor,payload);
+  const order=presentOrder(getServiceOrder(id,actor),actor);
+  return json(order.bookingEnabled?{...review,bookingEnabled:true,bookingPending:order.bookingPending}:review);
 });
 export const PATCH=apiRoute(path,async(req:Request,c:Context)=>{
   verify(req);

@@ -1,3 +1,4 @@
+import {deadlineRule,fulfillmentDueAt} from './deadlines';
 import {chatEvent} from './chat-events';
 import {orderAccess} from './refund-access';
 import {env} from '../runtime';
@@ -11,16 +12,10 @@ import type {ReviewSummary} from './packages';
 // Provisional rule until the business calendar is approved. Payment starts
 // the clock, even when the customer submits a version several days later.
 export function openOrderReview(orderId:string,paidAt:number) {
-  const offset=3*3600000;
-  const local=new Date(paidAt+offset);
-  for(let n=0;n<2;){
-    local.setUTCDate(local.getUTCDate()+1);
-    if(local.getUTCDay()!==0 && local.getUTCDay()!==6)n++;
-  }
-  env.DB.prepare(`INSERT INTO order_reviews(order_id,paid_at,due_at)
-    SELECT id,?,? FROM payment_orders WHERE id=? AND status IN ('CONFIRMED','PARTIAL_REFUNDED')
+  env.DB.prepare(`INSERT INTO order_reviews(order_id,paid_at,due_at,deadline_rule)
+    SELECT id,?,?,? FROM payment_orders WHERE id=? AND status IN ('CONFIRMED','PARTIAL_REFUNDED')
     AND json_extract(package_snapshot,'$.id') IN ('video','consultation')
-    ON CONFLICT(order_id) DO NOTHING`).bind(paidAt,local.getTime()-offset,orderId).run();
+    ON CONFLICT(order_id) DO NOTHING`).bind(paidAt,fulfillmentDueAt(paidAt),deadlineRule,orderId).run();
 }
 
 export type ReviewFields={

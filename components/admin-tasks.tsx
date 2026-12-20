@@ -1,11 +1,12 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDownWideNarrow, ArrowRight, ChevronRight, Clock3, FileSearch, FileText, Layers, ListFilter, RefreshCw, Search } from 'lucide-react';
 import { asClientError, requestJson, type ApiError } from '../lib/criterion/client-session';
 import type { TaskFilter, TaskPackage, TaskPage, TaskSort, TaskStep, TaskSummary } from '../lib/criterion/admin-tasks';
+import { deadlineWarningMs } from '../lib/criterion/deadlines';
 import { ScheduleManager } from './consultation-schedule';
 import { CriterionError } from './criterion-error';
-import { OperatorTaskDetail, ReviewDeadline } from './operator-task-detail';
+import { OperatorTaskDetail, ReviewDeadline, useDeadlineClock } from './operator-task-detail';
 import '../app/operator-queue.css';
 
 const stepLabels: Record<TaskStep, string> = {
@@ -56,7 +57,7 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
       </span>
       {!!task.unread&&<span className="chat-unread">Новых сообщений · {task.unread}</span>}
       {task.dueAt!=null && !['done','refunded','refund_pending'].includes(task.step) &&
-        <ReviewDeadline dueAt={task.dueAt} asOf={asOf} dueSoon={task.dueSoon}/>}
+        <ReviewDeadline dueAt={task.dueAt} asOf={asOf}/>}
       {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
     </div>
     <div className="op-queue-payment"><span>{task.step==='refund_pending'?'Частичный возврат · оплата ':task.isTest?'Тестовый заказ · подтверждён ':'Оплачен '}</span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
@@ -68,6 +69,18 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
 }
 
 type ReadResult = {key:string; data?:TaskPage; error?:ApiError};
+
+// Keep the same visible task in place if a background refresh changes priority order.
+function capturePosition(list:HTMLElement|null) {
+  if(!list)return;
+  const rows=Array.from(list.querySelectorAll<HTMLButtonElement>('[data-task-id]'));
+  const focused=rows.find(button=>button===document.activeElement);
+  const anchor=focused??rows.find(button=>button.closest('article')!.getBoundingClientRect().bottom>0);
+  if(!anchor)return;
+  const top=anchor.closest('article')!.getBoundingClientRect().top;
+  if(!focused && (top>=window.innerHeight || rows[0].closest('article')!.getBoundingClientRect().top>=0))return;
+  return {anchor,top,focused,index:rows.indexOf(anchor)};
+}
 
 export function AdminTasks({initialTask}:{initialTask?:string}={}) {
   const [filter, setFilter] = useState<TaskFilter>('active');
@@ -82,16 +95,52 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
   const returnToTask = useRef<string|null>(null);
   const list = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const position=useRef<ReturnType<typeof capturePosition>>(undefined);
   const key = JSON.stringify([filter,packageId,sort,search,page,refresh]);
   const current = result?.key === key ? result : null;
 
+  const asOf=useDeadlineClock(selected?undefined:current?.data?.asOf);
   useEffect(() => {
-    const request = new AbortController();
-    requestQueue(filter,packageId,sort,search,page,request.signal)
-      .then(data => {if (!request.signal.aborted) setResult({key,data});})
-      .catch(cause => {if (!request.signal.aborted) setResult({key,error:asClientError(cause,'open')});});
-    return () => request.abort();
-  }, [filter,packageId,sort,search,page,key]);
+    if(selected)return;
+    const controller = new AbortController();
+    let pending=false;
+    async function update(){
+      if(document.hidden||pending||controller.signal.aborted)return;
+      pending=true;
+      try{
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+        const data=await requestQueue(filter,packageId,sort,search,page,signal);
+        if(controller.signal.aborted)return;
+        position.current=capturePosition(list.current);
+        setResult({key,data});
+      }catch(cause){
+        if(controller.signal.aborted)return;
+        const error=asClientError(cause,'open');
+        const denied=[401,403,404].includes(error.status);
+        setResult(previous=>({key,error,data:!denied&&previous?.key===key?previous.data:undefined}));
+        if(denied)controller.abort();
+      }finally{pending=false;}
+    }
+    void update();
+    const timer=window.setInterval(update,30000);
+    document.addEventListener('visibilitychange',update);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',update);
+    };
+  }, [selected,filter,packageId,sort,search,page,key]);
+
+  useLayoutEffect(()=>{
+    const saved=position.current;
+    position.current=undefined;
+    if(!saved||!list.current||!current?.data)return;
+    const buttons=list.current.querySelectorAll<HTMLButtonElement>('[data-task-id]');
+    const next=saved.anchor.isConnected?saved.anchor:buttons[Math.min(saved.index,buttons.length-1)];
+    if(saved.focused && document.activeElement===document.body)(next??searchInput.current)?.focus({preventScroll:true});
+    const row=next?.closest('article');
+    if(row)window.scrollBy({top:row.getBoundingClientRect().top-saved.top,behavior:'instant'});
+  },[current]);
 
   useEffect(() => {
     if (selected || !current || !returnToTask.current) return;
@@ -145,6 +194,8 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
         <span>Этап исполнения</span><span className="op-queue-field"><ListFilter size={16} aria-hidden="true"/>
           <select value={filter} onChange={event=>{setFilter(event.target.value as TaskFilter);setPage(1);}}>
             <option value="active">Все активные</option>
+            <option value="soon">Срок близко</option>
+            <option value="overdue">Просрочено</option>
             {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>
               {v==='offer' && result?.data?.canPublishSlots ? 'Ожидает записи' : text}
             </option>)}
@@ -163,6 +214,9 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       <button type="submit" className="button primary op-queue-find">Найти<ArrowRight size={15} aria-hidden="true"/></button>
     </form>
 
+    {(filter==='soon'||filter==='overdue')&&<p className="op-queue-filter-note">
+      {filter==='soon'?'До срока исполнения осталось не более '+deadlineWarningMs/3600000+' ч.':'Срок прошёл, по заказу остались незавершённые услуги.'}
+    </p>}
     {!current && <p className="op-queue-message" role="status">Загружаем очередь…</p>}
     {current?.error && <CriterionError error={current.error}/>}
     {data && data.items.length === 0 && <div className="op-queue-empty">
@@ -174,7 +228,7 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       <div className="op-queue-columns" aria-hidden="true">
         <span>Договор и клиент</span><span>Пакет</span><span>Следующее действие</span><span>Дата оплаты</span>
       </div>
-      {data.items.map(task=><TaskRow key={task.id} task={task} asOf={data.asOf} open={()=>setSelected(task.id)}/>)}
+      {data.items.map(task=><TaskRow key={task.id} task={task} asOf={asOf} open={()=>setSelected(task.id)}/>)}
     </div>}
     {data && (page>1 || data.hasMore) && <nav className="op-queue-pages" aria-label="Страницы очереди">
       <button className="button secondary" type="button" disabled={page<=1} onClick={()=>setPage(n=>n-1)}>Назад</button>
