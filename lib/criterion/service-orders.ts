@@ -1,3 +1,4 @@
+import {legacyVideoPath} from './legacy-video';
 import {calendarEnabled,checkLegacyChange} from './schedule-store';
 import type {ServiceDeadline} from './deadlines';
 import {needsReviewSql,needsVideoSql,needsConsultationSql,hasSignatureSql,hasVideoFileSql} from './signature-status';
@@ -84,7 +85,7 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canReview && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canReview && row.has_signature), videoFileReady: Boolean(canVideo && row.has_video_file),
-    videoUrl: canVideo ? row.video_url : null,
+    videoUrl: canVideo && !row.video_upload_id ? legacyVideoPath(row.id,row.video_url) : null,
     consultationAt: canMeet ? row.consultation_at : null, timezone: canMeet ? row.consultation_timezone : null,
     meetingUrl: canMeet && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
     consultationStatus: !result.paid?'unpaid':result.snapshot.consultationMinutes&&!result.access.consultation?'revoked':row.consultation_status,
@@ -171,7 +172,6 @@ export function operatorDocument(id: string,actor:string) {
 }
 
 type ServiceChange =
-  | { action: 'video'; url: string }
   | { action: 'offer'; at: string; timezone: string; url: string }
   | { action: 'accept' | 'complete' }
   | { action: 'signature'; bytes: Uint8Array };
@@ -180,7 +180,6 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
   let assignment: string;
   let args: unknown[] = [];
   switch (change.action) {
-    case 'video': assignment = 'video_url=?,video_upload_id=NULL'; args = [change.url]; break;
     case 'offer': assignment = "consultation_at=?,consultation_timezone=?,meeting_url=?,consultation_status='offered'";
       args = [change.at, change.timezone, change.url]; break;
     case 'accept': assignment = "consultation_status='scheduled'"; break;
@@ -196,7 +195,7 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     } else if (!isOrderOperator(actor)) {
       return new HttpError(403,'Недостаточно прав для выполнения заказа.');
     }
-    const service=change.action==='video'?'video':change.action==='signature'?'review':'consultation';
+    const service=change.action==='signature'?'review':'consultation';
     if(!orderAccess(id)[service])throw new HttpError(409,'Эта услуга недоступна для заказа.');
     if(change.action==='signature' && db.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(id).first())
       throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
@@ -212,10 +211,6 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
         .bind(now,id).run();
     }
     if(update.meta.changes)chatEvent(id,change.action,now);
-    // A legacy replacement retires unpublished chunks, never earlier chat messages.
-    if (update.meta.changes && change.action === 'video') {
-      db.prepare('DELETE FROM order_video_uploads WHERE order_id=? AND published_at IS NULL').bind(id).run();
-    }
     return update.meta.changes;
   });
   if (changed instanceof HttpError) throw changed;

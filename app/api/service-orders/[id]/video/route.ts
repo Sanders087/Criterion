@@ -4,7 +4,7 @@ import { apiDefaults, apiRoute, json, HttpError, readBody } from '../../../../..
 import { requireStaff } from '../../../../../lib/criterion/admin-access';
 import { sameOrigin } from '../../../../../lib/criterion/request-security';
 import { getServiceOrder, presentOrder } from '../../../../../lib/criterion/service-orders';
-import { startVideo, cancelVideo, videoPart, savePart, publishVideo, readableVideo, videoStream } from '../../../../../lib/criterion/order-video-store';
+import { startVideo, cancelVideo, videoPart, savePart, publishVideo, readableVideo, legacyVideoDestination, videoStream } from '../../../../../lib/criterion/order-video-store';
 import { checkVideoHeader, videoRange } from '../../../../../lib/criterion/order-video-format';
 import { VIDEO_MAX_BYTES } from '../../../../../lib/criterion/video-limits';
 
@@ -88,6 +88,14 @@ async function play(req:Request, context:Context) {
   const {id}=await context.params;
   const actor=await orderActor(req,id);
   const query=new URL(req.url).searchParams;
+  if(query.has('link')){
+    if(query.size!==1)throw new HttpError(404,'Видео недоступно.');
+    const location=legacyVideoDestination(id,actor,query.get('link')!);
+    return new Response(null,{status:302,headers:{
+      Location:location,'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer',
+      'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin',
+    }});
+  }
   const clip=query.get('clip');
   if(clip!==null&&(!uploadId.safeParse(clip).success||query.has('v')))throw new HttpError(404,'Видео недоступно.');
   const file = readableVideo(id,actor,clip);

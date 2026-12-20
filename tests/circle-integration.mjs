@@ -53,11 +53,19 @@ const version=order=>db.prepare('SELECT fulfillment_revision AS rev FROM payment
 
 async function request(order,path,{method='GET',who=actor,body,headers={},status=200}={}){
   const url=origin+'/api/service-orders/'+order.id+path,raw=Buffer.isBuffer(body);
-  const response=await app.dispatchFetch(url,{method,headers:{
+  const response=await app.dispatchFetch(url,{method,redirect:'manual',headers:{
     origin,cookie:cookies.get(who)||'','content-type':raw?'application/octet-stream':'application/json',...headers,
   },body:raw?body:JSON.stringify(body)});
   checks++;
   assert.ok([status].flat().includes(response.status),method+' '+path+' as '+who+' returned '+response.status+', expected '+status);
+  if(response.status===302){
+    assert.match(response.headers.get('cache-control')||'',/private/);
+    assert.match(response.headers.get('cache-control')||'',/no-store/);
+    assert.equal(response.headers.get('referrer-policy'),'no-referrer');
+    await response.body?.cancel();
+    return response.headers.get('location');
+  }
+  assert.equal(response.headers.get('location'),null);
   if(response.status===416){
     assert.match(response.headers.get('content-range')||'',/^bytes \*\/\d+$/);
     assert.equal((await response.arrayBuffer()).byteLength,0);
@@ -143,6 +151,17 @@ try{
   await start(order,short,'video/mp4',{status:denied});
   for(const target of [order,other,consultation])await submit(target);
   await start(consultation,short,'video/mp4',{status:denied});
+  const previous=await state(other);
+  const prefix='/api/service-orders/'+other.id;
+  assert.ok(previous.videoUrl.startsWith(prefix+'/video?link='));
+  const externalPath=previous.videoUrl.slice(prefix.length);
+  assert.doesNotMatch(JSON.stringify(previous),/PRIVATE_CIRCLE_LINK|video\.example\.test/);
+  for(const who of [owner,actor])assert.equal(await request(other,externalPath,{who,status:302}),link);
+  for(const who of strangers)await request(other,externalPath,{who,status:denied});
+  await request(other,externalPath,foreign);
+  await request(order,'',{method:'PATCH',body:{action:'video',url:link,version:0},status:409});
+  assert.equal(eventCount(order),0);
+  assert.equal((await state(order)).videoUrl,null);
   await request(consultation,'',{method:'PATCH',body:{action:'video',url:link,version:0},status:denied});
   await start(order,short,'video/mp4',foreign);
   await start(order,short,'video/mp4',{body:{version:0,type:'video/mp4',size:short.length,circle:true,durationMs:100},status:400});
@@ -191,6 +210,7 @@ try{
   await publish(order,first,foreign);
   db.prepare("DELETE FROM staff_roles WHERE account_id=? AND role='operator'").bind(actor).run();
   await publish(order,first,{status:denied});
+  await request(other,externalPath,{who:actor,status:denied});
   grant();
 
   // A chat insertion failure must also roll back the file, the new order revision and the audit event.
@@ -244,6 +264,10 @@ try{
   await request(order,'/video?v='+published.version,{who:owner,status:404});
   const latest=await request(order,'/video?v='+again.version,{who:owner});
   assert.equal(hash(Buffer.from(await latest.arrayBuffer())),secondHash);
+  await request(order,'',{method:'PATCH',body:{action:'video',url:link,version:again.version},status:409});
+  assert.equal(version(order),again.version);
+  assert.equal(eventCount(order),2);
+  assert.equal(hash(Buffer.from(await (await read(order,second)).arrayBuffer())),secondHash);
   await denyReads(order,randomUUID(),owner); // never fall back to the current recording for an unknown clip
   await denyReads(other,second,owner);
 
@@ -255,16 +279,17 @@ try{
     const id=await upload(other,bad);
     await publish(other,id,{status:invalid});
     assert.equal(version(other),0);
-    assert.equal((await state(other)).videoUrl,link,'an invalid file must not retire an existing link');
+    assert.equal((await state(other)).videoUrl,previous.videoUrl,'an invalid file must not retire an existing link');
     assert.equal((await cards(other)).length,0);
     await denyReads(other,id,owner);
     assert.doesNotMatch(app.logs(),/PRIVATE_CIRCLE_|moov atom not found|ffmpeg version/i);
   }
   for(const [seconds,source] of [[89,s89],[90,s90]]){
     const id=await upload(other,source);
-    if(seconds===89)assert.equal((await state(other)).videoUrl,link);
+    if(seconds===89)assert.equal(await request(other,externalPath,{who:owner,status:302}),link);
     const result=await publish(other,id);
     assert.ok(result.videoFileReady&&!result.videoUrl);
+    await request(other,externalPath,{who:owner,status:404});
     await clipCard(other,id,seconds);
     await verifyFile(other,id);
     await denyReads(order,id,owner);
@@ -273,10 +298,20 @@ try{
   // A paid guest must be able to play the video before the first email login.
   const key=randomBytes(32).toString('hex'),guest='guest:'+hash(key);
   cookies.set(guest,'__Host-criterion_guest='+key);
-  const guestOrder=purchase({user:guest});
+  const guestOrder=purchase({user:guest,link});
   await submit(guestOrder);
+  const guestDoc=await app.dispatchFetch(origin+'/api/documents/'+guestOrder.documentId,{
+    headers:{origin,cookie:cookies.get(guest)},redirect:'manual',
+  });
+  assert.equal(guestDoc.status,200);
+  const guestPath=(await guestDoc.json()).order.videoUrl;
+  assert.ok(guestPath.startsWith('/api/service-orders/'+guestOrder.id+'/video?link='));
+  const path=guestPath.slice(('/api/service-orders/'+guestOrder.id).length);
+  assert.equal(await request(guestOrder,path,{who:guest,status:302}),link);
+  await request(guestOrder,path,{who:'other',status:denied});
   const phone=await upload(guestOrder,mov,'video/quicktime');
   await publish(guestOrder,phone);
+  await request(guestOrder,path,{who:guest,status:404});
   await clipCard(guestOrder,phone);
   await verifyFile(guestOrder,phone);
   await denyReads(guestOrder,phone,'other');

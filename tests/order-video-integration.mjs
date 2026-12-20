@@ -87,12 +87,13 @@ async function request(path, { method='GET', role='operator', body, headers={}, 
     reqHeaders['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }
-  const res = await app.dispatchFetch(origin+path, { method, headers:reqHeaders, body });
+  const res = await app.dispatchFetch(origin+path, { method, headers:reqHeaders, body, redirect:'manual' });
   const allowed = Array.isArray(expected)?expected:[expected];
   if (!allowed.includes(res.status)) {
     const message = (res.headers.get('content-type')||'').includes('json') ? await res.text() : '';
     assert.fail(method+' '+path+' ('+role+'): expected '+allowed.join('/')+', got '+res.status+' '+message);
   }
+  if(res.status>=400)assert.equal(res.headers.get('location'),null);
   checks++;
   return res;
 }
@@ -116,6 +117,19 @@ function shareLink(id, version, url, options={}) {
 }
 function media(id, options={}) { return request(orderPath(id)+'/video', {role:'buyer',...options}); }
 async function state(id) { return (await request(orderPath(id),{role:'buyer'})).json(); }
+// Never navigate to the provider. A copied Criterion URL is a locator, not a credential.
+async function checkLink(id,path,target,role='buyer',method='GET'){
+  const prefix=orderPath(id)+'/video?link=';
+  assert.ok(path.startsWith(prefix));
+  assert.match(path.slice(prefix.length),/^[^?#&/]+$/);
+  assert.doesNotMatch(decodeURIComponent(path),/https:|example\.test|private-fixture/i);
+  const result=await request(path,{role,method,expected:302});
+  assert.equal(result.headers.get('location'),target);
+  assert.match(result.headers.get('cache-control')||'',/private/);
+  assert.match(result.headers.get('cache-control')||'',/no-store/);
+  assert.equal(result.headers.get('referrer-policy'),'no-referrer');
+  await result.body?.cancel();
+}
 async function expectBytes(response, data) {
   assert.deepEqual(Buffer.from(await response.arrayBuffer()),data);
 }
@@ -136,7 +150,11 @@ try {
   const documentId = createOrder(videoOrder,{link:legacyLink});
   createOrder('without-video',{video:false}); createOrder('not-paid',{status:'NEW'});
   createOrder('other-paid-order');
-  assert.equal((await state(videoOrder)).videoUrl,legacyLink);
+  const legacyPath=(await state(videoOrder)).videoUrl;
+  await checkLink(videoOrder,legacyPath,legacyLink);
+  for(const role of ['stranger','support',null])await request(legacyPath,{role,expected:[401,403,404]});
+  await request(legacyPath,{role:'buyer',headers:{Origin:'https://outside.test'},expected:403});
+  await request(legacyPath,{role:'buyer',headers:{'Sec-Fetch-Site':'cross-site'},expected:403});
   await media(videoOrder,{expected:404});
   await media(videoOrder,{role:null,expected:401});
   for (const role of ['buyer','stranger','support']) await start(videoOrder,0,file.length,{role,expected:403});
@@ -165,11 +183,12 @@ try {
   const changedChunk=Buffer.from(first);changedChunk[chunkSize-1]=0;
   await put(videoOrder,upload,0,changedChunk,{expected:409});
   await publish(videoOrder,upload,{expected:409});
-  assert.equal((await state(videoOrder)).videoUrl,legacyLink);
+  assert.equal((await state(videoOrder)).videoUrl,legacyPath);
   await media(videoOrder,{expected:404});
   await put(videoOrder,upload,1,tail);
   const completed = await (await publish(videoOrder,upload)).json();
   assert.equal(completed.videoFileReady,true); assert.equal(completed.videoUrl,null);
+  await request(legacyPath,{role:'buyer',expected:404});
   assert.equal(completed.version,1); assert.equal(completed.complete,true);
   assert.equal((await (await publish(videoOrder,upload)).json()).version,1);
   assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND action='video'").bind(videoOrder).first().n,1);
@@ -274,41 +293,22 @@ try {
   await shareLink(videoOrder,version-1,link,{expected:409});
   await expectBytes(await media(videoOrder),replacement);
 
-  // An unsuccessful publication must preserve both the current video and the in-flight replacement.
-  db.prepare("CREATE TRIGGER reject_test_link BEFORE INSERT ON order_service_events WHEN NEW.action='video' BEGIN SELECT RAISE(ABORT,'audit fixture'); END").run();
-  try { await shareLink(videoOrder,version,link,{expected:500}); }
-  finally { db.prepare('DROP TRIGGER reject_test_link').run(); }
+  // Old clients may still submit the retired action. It cannot change the
+  // published file or interfere with a pending upload, even for an admin.
+  for(const role of ['operator','admin'])await shareLink(videoOrder,version,link,{role,expected:409});
   assert.equal((await state(videoOrder)).version,version);
   await expectBytes(await media(videoOrder),replacement);
   assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(beforeRefund).first().n,1);
-
-  const linked=await (await shareLink(videoOrder,version,link,{role:'admin'})).json();
-  assert.equal(linked.version,version+1);
-  assert.equal(linked.videoUrl,link);
-  assert.equal(linked.videoFileReady,false);
-  assert.equal(linked.complete,true);
-  assert.equal((await state(videoOrder)).videoUrl,link);
-  assert.ok(!app.logs().includes('access=private-fixture'),'private video URL must stay out of request logs');
-  const linkedSummary=(await (await request('/api/workspace',{role:'buyer'})).json())
-    .documents.find(doc=>doc.id===documentId).order;
-  assert.equal(linkedSummary.videoReady,true);
-  await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer',expected:404});
-  await media(videoOrder,{expected:404});
-  await publish(videoOrder,beforeRefund,{expected:[404,409]});
-  assert.equal(db.prepare('SELECT count(*) n FROM order_video_uploads WHERE order_id=?').bind(videoOrder).first().n,0);
-  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id IN (?,?)').bind(second,beforeRefund).first().n,0);
-  assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND actor='admin' AND action='video'").bind(videoOrder).first().n,1);
-  await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
-
-  const backToFile=await uploadId(videoOrder,linked.version,replacement.length);
-  await put(videoOrder,backToFile,0,replacement);
-  assert.equal((await state(videoOrder)).videoUrl,link);
-  const published=await (await publish(videoOrder,backToFile)).json();
-  assert.equal(published.version,linked.version+1);
+  assert.equal(db.prepare("SELECT count(*) n FROM order_service_events WHERE order_id=? AND actor='admin' AND action='video'").bind(videoOrder).first().n,0);
+  const published=await (await publish(videoOrder,beforeRefund)).json();
+  assert.equal(published.version,version+1);
   assert.equal(published.videoFileReady,true);
   assert.equal(published.videoUrl,null);
-  await shareLink(videoOrder,linked.version,link,{expected:409});
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(second).first().n,0);
+  await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer',expected:404});
+  await request(legacyPath,{role:'buyer',expected:404});
   await expectBytes(await media(videoOrder),replacement);
+  await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
   // A cached player and a direct download both lose access at the first unallocated refund.
   const textPath='/api/documents/'+documentId+'/export?format=txt';
   db.prepare('UPDATE documents SET body=? WHERE id=?').bind(JSON.stringify({
@@ -352,7 +352,7 @@ try {
     .documents.find(doc=>doc.id===documentId).order;
   assert.equal(partialSummary.signatureReady,true);
   assert.equal(partialSummary.videoReady,false);
-  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(backToFile).first().n,1);
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(beforeRefund).first().n,1);
 
   // The same partial amount can cover a different service. The video remains
   // playable if only the review has been refunded.
@@ -388,5 +388,50 @@ try {
   assert.equal(refunded.videoReady,false);
   assert.equal(refunded.signatureReady,false);
   assert.equal(refunded.complete,false);
+  // Old links remain available but cannot be edited or replaced with another link.
+  const linkOrder='links-only';
+  const linkDoc=createOrder(linkOrder,{link});
+  const linked=await state(linkOrder);
+  assert.equal(linked.complete,true);
+  assert.equal(linked.videoFileReady,false);
+  assert.doesNotMatch(JSON.stringify(linked),/media\.example\.test|private-fixture/);
+  const linkedSummary=(await (await request('/api/workspace',{role:'buyer'})).json())
+    .documents.find(doc=>doc.id===linkDoc).order;
+  assert.equal(linkedSummary.videoReady,true);
+  await checkLink(linkOrder,linked.videoUrl,link);
+  await checkLink(linkOrder,linked.videoUrl,link,'admin');
+  for(const role of ['stranger','support',null])await request(linked.videoUrl,{role,expected:[401,403,404]});
+  await checkLink(linkOrder,linked.videoUrl,link,'buyer','HEAD');
+  for(const suffix of ['x','&link=other','&clip='+randomUUID(),'&v=0','&download=1'])
+    await request(linked.videoUrl+suffix,{role:'buyer',expected:404});
+  const secondLinkOrder='other-link';
+  createOrder(secondLinkOrder,{link});
+  await request(linked.videoUrl.replace(orderPath(linkOrder),orderPath(secondLinkOrder)),{role:'buyer',expected:404});
+  const secondPath=(await state(secondLinkOrder)).videoUrl;
+  await checkLink(secondLinkOrder,secondPath,link);
+  db.prepare('UPDATE payment_orders SET video_url=? WHERE id=?').bind(legacyLink,secondLinkOrder).run();
+  await request(secondPath,{role:'buyer',expected:404});
+  // Neither credentials nor a non-HTTPS destination in imported data can be shared.
+  for(const unsafe of ['http://media.example.test/old','https://user:pass@media.example.test/old']){
+    db.prepare('UPDATE payment_orders SET video_url=? WHERE id=?').bind(unsafe,secondLinkOrder).run();
+    assert.equal((await state(secondLinkOrder)).videoUrl,null);
+    await request(secondPath,{role:'buyer',expected:404});
+  }
+  await shareLink(linkOrder,linked.version,legacyLink,{expected:409});
+  assert.equal((await state(linkOrder)).version,linked.version);
+  await checkLink(linkOrder,linked.videoUrl,link);
+  db.prepare("UPDATE payment_orders SET status='PARTIAL_REFUNDED' WHERE id=?").bind(linkOrder).run();
+  await request(linked.videoUrl,{role:'buyer',expected:404});
+  assert.equal((await state(linkOrder)).videoUrl,null);
+  db.prepare("INSERT INTO refund_access(order_id,version,pending,revoked,updated_at,rule_version) VALUES(?,2,0,'[\"review\"]',?,1)")
+    .bind(linkOrder,now).run();
+  await checkLink(linkOrder,(await state(linkOrder)).videoUrl,link);
+  db.prepare("UPDATE refund_access SET revoked='[\"video\"]' WHERE order_id=?").bind(linkOrder).run();
+  await request(linked.videoUrl,{role:'buyer',expected:404});
+  assert.equal((await state(linkOrder)).videoUrl,null);
+  db.prepare("UPDATE payment_orders SET status='REFUNDED' WHERE id=?").bind(linkOrder).run();
+  for(const role of ['buyer','operator','admin'])await request(linked.videoUrl,{role,expected:404});
+  assert.equal((await state(linkOrder)).videoUrl,null);
+  assert.doesNotMatch(app.logs(),/media\.example\.test|private-fixture|private\.example\.test/);
   console.log('Private order video passed:',checks,'HTTP checks for files and links, atomic replacement, playback, ranges, paid access and retries.');
 } finally { await app.dispose(); }

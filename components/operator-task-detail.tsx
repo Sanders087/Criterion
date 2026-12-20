@@ -364,7 +364,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           {!review&&!access.review&&hasService&&data.documentAvailable&&<a className="button secondary" href={endpoint+'/document'}>
             <Download size={16}/>Скачать договор Word</a>}
           {canFulfill&&access.video&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
-            refresh={refreshOrder} update={update}/>}
+            refresh={refreshOrder}/>}
           {canFulfill&&access.consultation&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update} refreshOrder={refreshOrder}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}

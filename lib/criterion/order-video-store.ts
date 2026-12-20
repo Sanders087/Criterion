@@ -1,3 +1,4 @@
+import {legacyVideoKey} from './legacy-video';
 import {serviceAccessSql} from './refund-access';
 import {transcodeCircle} from './video-transcode';
 import {chatEvent} from './chat-events';
@@ -161,6 +162,18 @@ export async function publishVideo(orderId:string,actor:string,id:string,reautho
     if(upload.current)db.prepare('DELETE FROM order_video_uploads WHERE id=? AND order_id=? AND published_at IS NULL')
       .bind(upload.current,orderId).run();
   });
+}
+
+export function legacyVideoDestination(orderId:string,actor:string,key:string){
+  const row=env.DB.prepare(`SELECT p.owner,p.video_url FROM payment_orders p
+    WHERE p.id=? AND p.video_upload_id IS NULL AND p.video_url IS NOT NULL AND ${paidVideo}`)
+    .bind(orderId).first<{owner:string;video_url:string}>();
+  if(!row||!key||legacyVideoKey(orderId,row.video_url)!==key)throw unavailable();
+  if(actor!==row.owner){
+    if(!isOrderOperator(actor))throw unavailable();
+    requireReviewOperator(orderId,actor);
+  }
+  return new URL(row.video_url).href;
 }
 
 export function readableVideo(orderId: string, actor: string, clip:string|null=null) {

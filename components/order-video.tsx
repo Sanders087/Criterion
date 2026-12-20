@@ -10,7 +10,7 @@ export function OrderVideo({order}:{order:ServiceOrder}) {
     return <InlinePlayer key={src} src={src}/>;
   }
   if (order.videoUrl) {
-    return <a className="text-button" href={order.videoUrl} target="_blank" rel="noopener noreferrer">Открыть персональное видео</a>;
+    return <a className="text-button" href={order.videoUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Открыть персональное видео</a>;
   }
   return <p>Ожидает подготовки видео</p>;
 }

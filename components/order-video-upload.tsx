@@ -2,14 +2,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Video } from 'lucide-react';
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
-import { isVideoLink, VIDEO_CHUNK_BYTES, VIDEO_LINK_MAX_LENGTH, VIDEO_MAX_BYTES } from '../lib/criterion/video-limits';
+import { VIDEO_CHUNK_BYTES, VIDEO_MAX_BYTES } from '../lib/criterion/video-limits';
 import type { ServiceOrder } from '../lib/criterion/packages';
 import { CriterionError } from './criterion-error';
 import { OrderVideo } from './order-video';
 
 type Props = {
   order:ServiceOrder; busy:boolean; setBusy:(value:boolean)=>void; refresh:(notice?:string)=>void;
-  update:(data:{action:'video';url:string},notice:string)=>Promise<boolean>;
 };
 
 function videoType(file:File,review:boolean) {
@@ -34,9 +33,7 @@ async function sendChunk(url:string,init:RequestInit) {
   }
 }
 
-export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
-  const [method,setMethod]=useState<'file'|'link'>('file');
-  const [invalidLink,setInvalidLink]=useState(false);
+export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
   const [file,setFile]=useState<File|null>(null);
   const [sent,setSent]=useState<number|null>(null);
   const [error,setError]=useState<ApiError|null>(null);
@@ -82,18 +79,9 @@ export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
   }
 
   const issued=Boolean(order.videoFileReady||order.videoUrl);
-  const linkErrorId='video-link-error-'+order.id;
   function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    if (method==='file') { void upload(); return; }
-    const url=String(new FormData(event.currentTarget).get('url')??'').trim();
-    if (!isVideoLink(url)) {
-      setInvalidLink(true);
-      return;
-    }
-    setInvalidLink(false);
-    void update({action:'video',url},'Ссылка на видео доступна клиенту.');
+    if(!busy)void upload();
   }
   return <section className="order-video-upload opd-card" aria-label="Выдача видео">
     <header className="opd-card-heading"><span className="opd-icon"><Video size={20}/></span>
@@ -101,14 +89,8 @@ export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
       <span className={'opd-state'+(issued?' opd-state-done':'')}>{issued?'Выдан':'Ожидает видео'}</span>
     </header>
     {issued&&<OrderVideo order={order}/>}
-    <form onSubmit={submit} noValidate={method==='link'}>
-      <label>Способ выдачи<select value={method} disabled={busy} onChange={event=>{
-        setMethod(event.target.value==='link'?'link':'file');setFile(null);setError(null);setInvalidLink(false);
-      }}>
-        <option value="file">Загрузить файл</option>
-        <option value="link">Выдать ссылку</option>
-      </select></label>
-      {method==='file'?<>
+    {order.videoUrl&&<p className="opd-help">Загруженный файл заменит прежнюю ссылку в заказе. Чтобы отозвать скопированный адрес, закройте доступ на внешнем сервисе.</p>}
+    <form onSubmit={submit}>
         <label>Файл видео · {order.review?'до 90 секунд со звуком, MP4, MOV или WebM':'MP4 или WebM'}, до 128 МБ
           <input ref={picker} type="file" accept={order.review?".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm":".mp4,.webm,video/mp4,video/webm"} disabled={busy} onChange={e=>{
             setError(null);setFile(e.currentTarget.files?.[0]??null);
@@ -122,18 +104,6 @@ export function OrderVideoUpload({order,busy,setBusy,refresh,update}:Props) {
           <progress value={sent} max={file.size} aria-label="Загрузка видео"/>
           <span role="status">{sent===file.size?'Сохраняем видео…':'Загружено '+Math.floor(100*sent/file.size)+'%'}</span>
         </div>}
-      </>:<>
-        <label>Ссылка на персональное видео
-          <input key={order.videoUrl} type="url" name="url" placeholder="https://" defaultValue={order.videoUrl||''}
-            required maxLength={VIDEO_LINK_MAX_LENGTH} disabled={busy} onChange={()=>setInvalidLink(false)}
-            aria-invalid={invalidLink} aria-describedby={invalidLink?linkErrorId:undefined}/>
-        </label>
-        {invalidLink&&<p id={linkErrorId} className="auth-error" role="alert">Введите HTTPS-ссылку на видео без логина и пароля в адресе.</p>}
-        <small className="opd-help">Откройте клиенту доступ к видео в хранилище. Ссылка появится в его заказе.</small>
-        <button type="submit" className="button primary" disabled={busy}>
-          {order.videoUrl?'Заменить ссылку':'Выдать ссылку'}
-        </button>
-      </>}
       <CriterionError error={error} onDismiss={()=>setError(null)}/>
       {error&&<button type="button" className="text-button" onClick={()=>refresh()}>Обновить состояние заказа</button>}
     </form>

@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {publishVideoFile} from './publish-video.mjs';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -286,7 +287,9 @@ try{
   assert.equal(releaseMail[0].body.attachments.length,2);
   assert.equal(sent.length,1,'a system card does not send a message notification to the reviewer');
   assert.equal((await list(order,owner)).status,'issued');
-  const complete=await request(order,reviewer,'PATCH','',{action:'video',version:signed.version,url:'https://example.test/PRIVATE_VIDEO'});
+  await request(order,reviewer,'PATCH','',{action:'video',version:signed.version,url:'https://example.test/PRIVATE_VIDEO'},409);
+  assert.equal((await list(order,owner)).status,'issued');
+  const complete=await publishVideoFile(app,order.id,signed.version,{origin,cookie:cookies.get(reviewer)});
   assert.equal(complete.complete,true);
   const done=await list(order,owner);
   assert.equal(done.status,'complete');

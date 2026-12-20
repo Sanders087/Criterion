@@ -241,6 +241,8 @@ async function testVideoPurchase(admin,customer,fixture) {
   await bundle(admin).waitFor();
   assert.equal(await admin.getByLabel('Заменить подписанный PDF',{exact:false}).count(),0);
   assert.equal(await admin.getByRole('link',{name:'Скачать выданный PDF'}).count(),0);
+  assert.equal(await admin.getByRole('combobox',{name:'Способ выдачи'}).count(),0);
+  assert.equal(await admin.getByLabel('Ссылка на персональное видео').count(),0);
   await admin.getByLabel('Файл видео',{exact:false}).setInputFiles(fixture);
   await admin.getByRole('button',{name:'Выдать видео',exact:true}).click();
   await admin.getByText('Видео загружено и доступно клиенту.',{exact:true}).waitFor();
@@ -256,29 +258,12 @@ async function testVideoPurchase(admin,customer,fixture) {
   assert.equal(await results.getByRole('button',{name:'Исправить мою ошибку'}).count(),0);
   await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
   await customer.waitForFunction(()=>document.querySelector('video[controls]')?.currentTime>0 && document.querySelector('video[controls]').videoWidth===96);
-  const externalVideo='https://video.example.test/review/personal';
-  await admin.getByRole('combobox',{name:'Способ выдачи'}).selectOption('link');
-  await admin.getByLabel('Ссылка на персональное видео').fill(externalVideo);
-  // Choosing a new format keeps the published file available until the operator submits the change.
-  await results.getByRole('button',{name:'Обновить статус'}).click();
-  await results.locator('video[controls]').waitFor();
-  await admin.getByRole('button',{name:'Выдать ссылку',exact:true}).click();
-  await admin.getByText('Ссылка на видео доступна клиенту.',{exact:true}).waitFor();
-  await results.getByRole('button',{name:'Обновить статус'}).click();
-  const issuedVideo=results.getByRole('link',{name:'Открыть персональное видео',exact:true});
-  await issuedVideo.waitFor();
-  assert.equal(await results.locator('video[controls]').count(),0);
+  // Operator controls no longer offer an external link, even when replacing a video.
   await customer.locator('#order-chat li[data-clip] video').waitFor();
-  assert.equal(await issuedVideo.getAttribute('href'),externalVideo);
-  assert.equal(await issuedVideo.getAttribute('target'),'_blank');
-  assert.match(await issuedVideo.getAttribute('rel'),/\bnoreferrer\b/);
-  // The external host is represented by a local response, including the new-tab navigation.
-  await customer.context().route(externalVideo,route=>route.fulfill({contentType:'text/plain',body:'synthetic video host'}));
-  const opened=customer.waitForEvent('popup');
-  await issuedVideo.click();
-  const viewer=await opened;
-  await viewer.waitForURL(externalVideo);
-  await viewer.close();
+  assert.equal(await admin.getByRole('combobox',{name:'Способ выдачи'}).count(),0);
+  assert.equal(await admin.getByLabel('Ссылка на персональное видео').count(),0);
+  assert.equal(await admin.getByRole('button',{name:'Выдать ссылку',exact:true}).count(),0);
+  assert.equal(await results.getByRole('link',{name:'Открыть персональное видео',exact:true}).count(),0);
   assert.deepEqual(bankRequests,[]);
 }
 try {
@@ -374,7 +359,23 @@ try {
   await customer.page.goto(cabinet);
   const oldLink=customer.page.getByRole('link',{name:'Открыть персональное видео'});
   await oldLink.waitFor();
-  assert.equal(await oldLink.getAttribute('href'),'https://video.example.test/legacy');
+  const oldPath=await oldLink.getAttribute('href');
+  assert.ok(oldPath.startsWith('/api/service-orders/'+videoOrder+'/video?link='));
+  assert.doesNotMatch(decodeURIComponent(oldPath),/video\.example\.test/);
+  assert.equal(await oldLink.getAttribute('target'),'_blank');
+  assert.match(await oldLink.getAttribute('rel'),/\bnoreferrer\b/);
+  assert.equal(await oldLink.getAttribute('referrerpolicy'),'no-referrer');
+  // Inspect the authenticated redirect from the local server. Never open the remote host.
+  async function oldVideo(){
+    const cookies=await customer.context.cookies();
+    return fetch(app.origin+oldPath,{redirect:'manual',headers:{cookie:cookies.map(c=>c.name+'='+c.value).join('; ')}});
+  }
+  const redirect=await oldVideo();
+  assert.equal(redirect.status,302);
+  assert.equal(redirect.headers.get('location'),'https://video.example.test/legacy');
+  assert.equal(redirect.headers.get('referrer-policy'),'no-referrer');
+  assert.match(redirect.headers.get('cache-control')||'',/no-store/);
+  await redirect.body?.cancel();
 
   const operator=await session('operator',390);
   const op=operator.page;
@@ -405,9 +406,14 @@ try {
     await route.continue();
   });
   const fixture=fileURLToPath(new URL('./fixtures/order-video.webm',import.meta.url));
+  assert.equal(await op.getByRole('combobox',{name:'Способ выдачи'}).count(),0);
   await op.getByLabel('Файл видео',{exact:false}).setInputFiles(fixture);
   await op.getByRole('button',{name:'Заменить видео',exact:true}).click();
   await op.getByText('Видео загружено и доступно клиенту.',{exact:true}).waitFor();
+  const retired=await oldVideo();
+  assert.equal(retired.status,404);
+  assert.equal(retired.headers.get('location'),null);
+  await retired.body?.cancel();
   const staffPlayer=op.locator('video[controls]');
   await staffPlayer.waitFor();
   await op.waitForFunction(()=>document.querySelector('video')?.videoWidth===64);

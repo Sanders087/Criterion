@@ -36,7 +36,8 @@ export const PATCH = apiRoute(path, async (req: Request, context: Context) => {
     throw new HttpError(409,'Эта услуга недоступна для заказа.');
   if (data.version !== order.version) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');
   if (data.action === 'video') {
-    if (!order.snapshot.video) throw new HttpError(409, 'Видео не входит в пакет.');
+    // Older clients may still have the URL form open. Never record fulfillment.
+    throw new HttpError(409,'Загрузите видео файлом или запишите его в чате.');
   } else {
     if (!order.snapshot.consultationMinutes) throw new HttpError(409, 'Консультация не входит в пакет.');
     if (data.action === 'offer') {

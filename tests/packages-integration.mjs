@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {createTestApp,createFetchMock} from './node-app.mjs';
 import {randomUUID,createHash} from 'node:crypto';
+import {publishVideoFile} from './publish-video.mjs';
 import assert from 'node:assert/strict';
 import {demoContract} from '../lib/criterion/domain.ts';
 import {PACKAGES} from '../lib/criterion/packages.ts';
@@ -148,17 +149,21 @@ try{
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'invalid',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://user:pass@example.test',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'javascript:alert(1)',version:order.version},400,'operator');
- order=await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://video.example.test/private',version:order.version},200,'operator');assert.equal(order.complete,true);assert.equal(order.snapshot.consultationMinutes,0);
+ await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://video.example.test/private',version:order.version},409,'operator');
+ assert.equal((await req('/api/documents/'+video.id)).order.complete,false);
+ order=await publishVideoFile(app,order.id,order.version,headers('operator'));
+ assert.ok(order.complete&&order.videoFileReady&&!order.videoUrl);
+ assert.equal(order.snapshot.consultationMinutes,0);
  assert.equal((await req('/api/documents/'+video.id)).order.videoUrl,order.videoUrl);
  const edits=await Promise.all(['one','two'].map(suffix=>app.dispatchFetch('https://criterion.test/api/service-orders/'+order.id,{
    method:'PATCH',headers:{...headers('operator'),'Content-Type':'application/json'},
    body:JSON.stringify({action:'video',version:order.version,url:'https://video.example.test/'+suffix}),
  })));
- assert.deepEqual(edits.map(r=>r.status).sort(),[200,409]);checks+=2;
- const winner=await edits.find(r=>r.ok).json(),savedVideo=await req('/api/documents/'+video.id);
- assert.equal(savedVideo.order.videoUrl,winner.videoUrl);
- assert.equal(savedVideo.order.version,order.version+1);
- assert.equal(db.prepare("SELECT COUNT(*) n FROM order_service_events WHERE order_id=? AND action='video'").bind(order.id).first().n,2);
+ assert.deepEqual(edits.map(r=>r.status).sort(),[409,409]);checks+=2;
+ const savedVideo=await req('/api/documents/'+video.id);
+ assert.ok(savedVideo.order.videoFileReady&&!savedVideo.order.videoUrl);
+ assert.equal(savedVideo.order.version,order.version);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM order_service_events WHERE order_id=? AND action='video'").bind(order.id).first().n,1);
 
  const base=seed();await choose(base,'contract');await checkout(base,'contract');const bp=payments.get('4');assert.equal((await req('/api/documents/'+base.id)).order.paid,false);bp.Status='REJECTED';await notify(bp);assert.equal((await req('/api/documents/'+base.id)).billing.state,'unpaid');await checkout(base,'contract');const bp2=payments.get('5');bp2.Status='CONFIRMED';await notify(bp2);current=await req('/api/documents/'+base.id);assert.equal(current.order.complete,true);assert.equal(current.order.snapshot.amount,19900);
  const ordinary=await app.dispatchFetch('https://criterion.test/api/service-orders/'+current.order.id+'/document',{headers:headers('operator')});
