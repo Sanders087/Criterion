@@ -120,6 +120,13 @@
       "when": 1797768327559,
       "tag": "0016_email_login",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797768967793,
+      "tag": "0017_contract_delivery",
+      "breakpoints": true
     }
   ]
 }

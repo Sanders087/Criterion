@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createFetchMock,createTestApp} from './node-app.mjs';
 
 const origin='https://criterion.test',terminal='fixtureDEMO',secret='fixture-guest-only';
 const email='guest-checkout@example.test',existingEmail='established@example.test';
 const bank=new Map(), mail=[], mock=createFetchMock();
+let statusChecks=0, loseReplyFor=null;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 function sign(data){
   const values=Object.entries({...data,Password:secret}).filter(([key,value])=>
@@ -14,7 +16,7 @@ function sign(data){
 mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Init',method:'POST'}).reply(200,req=>{
   const data=JSON.parse(req.body);
   assert.equal(data.Token,sign(data));
-  assert.equal(data.Amount,19900);
+  assert.equal(data.Amount,[19900,99900,399900][bank.size]);
   assert.equal(data.TerminalKey,terminal);
   const payment={OrderId:data.OrderId,PaymentId:String(1000+bank.size),TerminalKey:terminal,Success:true,
     ErrorCode:'0',Status:'NEW',Amount:data.Amount,PaymentURL:'https://securepay.tinkoff.ru/'+data.OrderId};
@@ -24,11 +26,17 @@ mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Init',method:'POST
 mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/GetState',method:'POST'}).reply(200,req=>{
   const data=JSON.parse(req.body);
   assert.equal(data.Token,sign(data));
+  statusChecks++;
   return JSON.stringify(bank.get(data.PaymentId));
 }).persist();
 mock.get('https://api.resend.com').intercept({path:'/emails',method:'POST'}).reply(200,req=>{
-  mail.push(JSON.parse(req.body));
-  return JSON.stringify({id:randomUUID()});
+  const id=randomUUID();
+  mail.push({...JSON.parse(req.body),key:req.headers['idempotency-key'],providerId:id});
+  if(loseReplyFor && loseReplyFor===mail.at(-1).key){
+    loseReplyFor=null;
+    throw new DOMException('Lost reply','TimeoutError');
+  }
+  return JSON.stringify({id});
 }).persist();
 
 const app=await createTestApp({fetchMock:mock,bindings:{
@@ -36,12 +44,16 @@ const app=await createTestApp({fetchMock:mock,bindings:{
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_PUBLIC_URL:origin,
   TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',
   TBANK_PAYMENT_OBJECT:'intellectual_activity',
+  CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',
+  CRITERION_SIGNATURE_TERMS:'Тестовая подпись.',CRITERION_VIDEO_TERMS:'Тестовое видео.',
+  CRITERION_CONSULTATION_TERMS:'Тестовая консультация.',
 }});
 const db=app.database();
 const account=address=>db.prepare('SELECT * FROM accounts WHERE email=?').bind(address).first();
 const docOwner=id=>db.prepare('SELECT owner FROM documents WHERE id=?').bind(id).first().owner;
 const orderFor=id=>db.prepare('SELECT id,owner,payment_id,status FROM payment_orders WHERE document_id=?').bind(id).first();
 const registration=id=>db.prepare('SELECT * FROM checkout_emails WHERE order_id=?').bind(id).first();
+const delivery=id=>db.prepare('SELECT state,provider_id,attachment IS NULL AS cleared FROM contract_mail WHERE order_id=?').bind(id).first();
 const cookieFrom=response=>response.headers.get('set-cookie')?.split(';')[0];
 let checks=0;
 async function request(path,cookie='',body,status=200,headers={}){
@@ -53,19 +65,24 @@ async function request(path,cookie='',body,status=200,headers={}){
   checks++;
   return response;
 }
-async function draft(marker){
+async function draft(marker,packageId='contract'){
   const response=await request('/api/documents','',{mode:'form',kind:'services'},201,{'X-Criterion-Guest':'1'});
   const cookie=cookieFrom(response), doc=await response.json();
   assert.ok(cookie?.startsWith('__Host-criterion_guest='));
   const documentId=doc.id, owner=docOwner(documentId);
   assert.match(owner,/^guest:/);
   const data=JSON.parse(db.prepare('SELECT body FROM documents WHERE id=?').bind(documentId).first().body);
-  data.sections=[{id:'subject',title:'Предмет договора',content:marker}];
+  // Party-name emphasis uses the saved facts as well as the visible sections.
+  data.facts.partyA='ООО «Тестовые услуги»';
+  data.sections=[
+    {id:'parties',title:'Стороны',content:data.facts.partyA+' в лице директора'},
+    {id:'subject',title:'Предмет договора',content:marker},
+  ];
   data.stage='review';
   db.prepare("UPDATE documents SET body=?,stage='review' WHERE id=?").bind(JSON.stringify(data),documentId).run();
   const workspace=await (await request('/api/workspace',cookie)).json();
   assert.equal(workspace.user,null);
-  const choice={documentId,packageId:'contract',offerKey:workspace.packages.contract.offerKey};
+  const choice={documentId,packageId,offerKey:workspace.packages[packageId].offerKey};
   await request('/api/payments/package',cookie,{...choice,acknowledge:true});
   return {cookie,owner,documentId,choice,path:'/api/documents/'+documentId};
 }
@@ -77,10 +94,38 @@ async function exportWord(path,cookie,marker){
   assert.ok(bytes.includes(Buffer.from(marker)));
   return bytes;
 }
+async function waitState(id,state,ms=10000){
+  const deadline=Date.now()+ms;
+  while(delivery(id)?.state!==state && Date.now()<deadline)await delay(40);
+  const receipt=delivery(id);
+  assert.equal(receipt?.state,state);
+  return receipt;
+}
+async function waitForWord(orderId){
+  // The bank callback can acknowledge the payment before the outbox worker finishes.
+  const receipt=await waitState(orderId,'accepted');
+  assert.equal(receipt.cleared,1);
+  const documents=mail.filter(m=>m.attachments?.length);
+  assert.equal(documents.length,1);
+  const sent=documents[0];
+  assert.deepEqual(sent.to,[email]);
+  assert.equal(sent.key,'criterion-word-'+orderId);
+  assert.equal(receipt.provider_id,sent.providerId);
+  assert.equal(sent.attachments.length,1);
+  const [file]=sent.attachments;
+  assert.equal(file.filename,'criterion.docx');
+  const bytes=Buffer.from(file.content,'base64');
+  assert.ok(bytes.toString('base64')===file.content);
+  // The synthetic order has no signature fields. There must be no embedded stamp or image.
+  assert.ok(!/word\/media\/|<w:(drawing|pict)\b|<v:imagedata\b|печать|подпись/iu.test(bytes.toString('utf8')));
+  return bytes;
+}
 
 try{
+  db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
+    .bind('operator','operator@example.test','credential','salt','recovery',Date.now()).run();
   const first=await draft('PRIVATE_FIRST_ORDER');
-  const second=await draft('PRIVATE_SECOND_ORDER');
+  const second=await draft('PRIVATE_SECOND_ORDER','video');
   const checkout={...first.choice,receiptEmail:email};
   await request(first.path+'/export?format=docx',first.cookie,undefined,402);
   await request('/api/payments/checkout',first.cookie,first.choice,400);
@@ -135,22 +180,36 @@ try{
   assert.equal(registration(orderFor(second.documentId).id).account_id,existingId);
   assert.equal((await (await request('/api/workspace',second.cookie)).json()).user,null);
   assert.equal(mail.length,0);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM accounts').first().n,2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM accounts').first().n,3);
 
   const payment=bank.get(order.payment_id);
   payment.Status='CONFIRMED';
   const notice={...payment};
   delete notice.PaymentURL;
   notice.Token=sign(notice);
-  const confirmation=await app.dispatchFetch(origin+'/api/payments/tbank/notification',{
-    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(notice),
-  });
-  assert.equal(confirmation.status,200);
-  assert.equal(await confirmation.text(),'OK');
-  const status=await (await request('/api/payments/status',first.cookie,{documentId:first.documentId})).json();
+  async function notify(data=notice){
+    const confirmation=await app.dispatchFetch(origin+'/api/payments/tbank/notification',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),
+    });
+    assert.equal(confirmation.status,200);
+    assert.equal(await confirmation.text(),'OK');
+    checks++;
+  }
+  await notify();
+  // Delivery must happen without a browser return, login or status poll.
+  const attachment=await waitForWord(order.id);
+  // Avoid the five-second read throttle from the earlier checkout retry.
+  db.prepare('UPDATE payment_orders SET checked_at=0 WHERE id=?').bind(order.id).run();
+  const beforeCheck=statusChecks;
+  const [statusResponse]=await Promise.all([
+    request('/api/payments/status',first.cookie,{documentId:first.documentId}),notify(),
+  ]);
+  assert.equal(statusChecks,beforeCheck+1);
+  const status=await statusResponse.json();
   assert.equal(status.status,'CONFIRMED');
   assert.equal(status.document.billing.locked,false);
   const bytes=await exportWord(first.path,first.cookie,'PRIVATE_FIRST_ORDER');
+  assert.ok(attachment.equals(bytes),'Mailed DOCX must match the paid export byte for byte');
   await request(first.path+'/export?format=docx',second.cookie,undefined,[401,403,404]);
   await request(first.path+'/export?format=docx',customerCookie,undefined,404);
   assert.equal(account(email).email_verified_at,null);
@@ -174,8 +233,62 @@ try{
   assert.ok((await exportWord(first.path,session,'PRIVATE_FIRST_ORDER')).equals(bytes));
   await request(first.path,first.cookie,undefined,[401,403,404]);
   await request(first.path+'/export?format=docx',first.cookie,undefined,[401,403,404]);
-  assert.ok(!app.logs().includes(email)&&!app.logs().includes(token));
-  console.log('Guest checkout passed: '+checks+' local HTTP checks with mocked bank and mail. Paid Word access, identity isolation and transfer verified.');
+  assert.equal(mail.filter(m=>m.attachments?.length).length,1);
+  assert.equal(mail.filter(m=>m.key==='criterion-word-'+order.id).length,1);
+  assert.equal(delivery(order.id).state,'accepted');
+  assert.equal(delivery(order.id).cleared,1);
+  assert.equal(orderFor(second.documentId).status,'NEW');
+  assert.equal(delivery(orderFor(second.documentId).id),null);
+  assert.ok(!mail.some(m=>m.to.includes(existingEmail)));
+  // A lost response must not block paid access. The timer retries without another bank notification.
+  const secondOrder=orderFor(second.documentId), key='criterion-word-'+secondOrder.id;
+  bank.get(secondOrder.payment_id).Status='CONFIRMED';
+  loseReplyFor=key;
+  db.prepare('UPDATE payment_orders SET checked_at=0 WHERE id=?').bind(secondOrder.id).run();
+  const paid=await (await request('/api/payments/status',second.cookie,{documentId:second.documentId})).json();
+  assert.equal(paid.document.billing.locked,false);
+  assert.equal((await waitState(secondOrder.id,'pending')).cleared,0);
+  assert.equal(db.prepare('SELECT last_error FROM contract_mail WHERE order_id=?').bind(secondOrder.id).first().last_error,'MAIL_OUTCOME_UNKNOWN');
+  const sent=mail.find(m=>m.key===key);
+  assert.deepEqual(sent.to,[existingEmail]);
+  assert.ok(Buffer.from(sent.attachments[0].content,'base64').includes(Buffer.from('PRIVATE_SECOND_ORDER')));
+  db.prepare("UPDATE documents SET body=replace(body,'PRIVATE_SECOND_ORDER','CHANGED_AFTER_PAYMENT') WHERE id=?").bind(second.documentId).run();
+  // A partial refund leaves the document unlocked and must not drop its pending delivery.
+  const partial={...bank.get(secondOrder.payment_id),Status:'PARTIAL_REFUNDED',Amount:10000};
+  delete partial.PaymentURL;
+  await notify({...partial,Token:sign(partial)});
+  assert.equal(delivery(secondOrder.id).state,'pending');
+  db.prepare('UPDATE contract_mail SET next_at=0 WHERE order_id=?').bind(secondOrder.id).run();
+  assert.equal((await waitState(secondOrder.id,'accepted',22000)).cleared,1);
+  const retries=mail.filter(m=>m.key===key);
+  assert.equal(retries.length,2);
+  assert.ok(retries[0].attachments[0].content===retries[1].attachments[0].content,'Retry must send the original version');
+  const synced=await (await request('/api/workspace',customerCookie)).json();
+  assert.ok(synced.documents.some(d=>d.id===second.documentId));
+  await request(second.path,second.cookie,undefined,[401,403,404]);
+
+  // A separate receipt address on a signed-in checkout must never receive the document.
+  const third=await draft('PRIVATE_SIGNED_IN_ORDER','consultation');
+  db.prepare('UPDATE documents SET owner=? WHERE id=?').bind(existingId,third.documentId).run();
+  const receiptEmail='receipt-only@example.test';
+  await request('/api/payments/checkout',customerCookie,{...third.choice,receiptEmail});
+  const thirdOrder=orderFor(third.documentId),thirdKey='criterion-word-'+thirdOrder.id;
+  const event={...bank.get(thirdOrder.payment_id),Status:'CONFIRMED'};
+  delete event.PaymentURL;
+  loseReplyFor=thirdKey;
+  await notify({...event,Token:sign(event)});
+  await waitState(thirdOrder.id,'pending');
+  assert.deepEqual(mail.find(m=>m.key===thirdKey)?.to,[existingEmail]);
+  assert.ok(!mail.some(m=>m.to.includes(receiptEmail)));
+  event.Status='REFUNDED';
+  await notify({...event,Token:sign(event)});
+  assert.equal((await waitState(thirdOrder.id,'cancelled')).cleared,1);
+  assert.equal(mail.filter(m=>m.key===thirdKey).length,1);
+  await request(third.path+'/export?format=docx',customerCookie,undefined,402);
+  for(const secret of [email,existingEmail,receiptEmail,token,'PRIVATE_SIGNED_IN_ORDER',sent.attachments[0].content]){
+    assert.ok(!app.logs().includes(secret),'Private material leaked into logs');
+  }
+  console.log('Guest checkout passed: '+checks+' local HTTP checks with mocked bank and mail. Word delivery, retry, refund, paid export, identity isolation and transfer verified.');
 }finally{
   await app.dispose();
 }

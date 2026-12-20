@@ -15,4 +15,6 @@
 .package-checkout .draft-preview h2 {font-size:1.4rem; margin:0 0 1.5rem}
 .package-checkout .draft-preview h3 {font-size:1.08rem; margin:1.5rem 0 .5rem}
 .package-checkout .draft-preview p {white-space:pre-wrap; line-height:1.65; font-size:1rem}
+.order-confirmation .delivery-hint {margin:8px 0 18px; font-size:13px; line-height:1.55}
+.order-confirmation .delivery-hint bdi {color:var(--ink); font-weight:600; overflow-wrap:anywhere}
 @media print { .package-checkout .draft-preview {display:none!important} }

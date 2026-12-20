@@ -1,3 +1,4 @@
+import {queuePaidWord,cancelPaidWord,kickContractMail} from './contract-mail';
 import {registerCheckout} from './checkout-email';
 import { recordServerGoal } from '../server/metrika-goals';
 import {rememberMetrikaPayment} from '../metrika-payments.mjs';
@@ -155,6 +156,8 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
           db.prepare("UPDATE documents SET billing_state='refunded' WHERE id=? AND owner=? AND billing_state IN ('unpaid','paid')")
             .bind(current.document_id,current.owner).run();
         }
+        if (granted && status==='CONFIRMED') queuePaidWord(db,current.id);
+        if (status==='REFUNDED') cancelPaidWord(db,current.id);
         // An earlier intermediate reply can arrive after a failed confirmation.
         // Keep recovery scheduled until a verified final state is fully applied.
         if (refund || status==='CONFIRMED' || FAILED_BANK_STATUSES.includes(status))
@@ -179,7 +182,10 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
       }
       if (outcome.changed) diagnostic('payment.status_changed',{previousStatus:outcome.previousStatus,status});
       if (notification && outcome.duplicate) diagnostic('payment.notification_duplicate',{status});
-      if (outcome.granted) diagnostic('payment.access_granted');
+      if (outcome.granted) {
+        diagnostic('payment.access_granted');
+        if(status==='CONFIRMED')kickContractMail();
+      }
       if (notification) diagnostic('operation.completed',{component:'payments',stage:'notification',durationMs:Math.round(performance.now()-started)});
     } catch(cause) {
       if (cause instanceof PaymentError) throw cause;

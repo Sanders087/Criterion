@@ -1,5 +1,8 @@
 export async function register() {
-  if (process.env.NEXT_RUNTIME !== 'nodejs' || process.env.PAYMENT_RECONCILIATION_ENABLED !== 'true') return;
+  if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  const {startContractMail} = await import('./lib/criterion/contract-mail');
+  startContractMail();
+  if (process.env.PAYMENT_RECONCILIATION_ENABLED !== 'true') return;
   const {getDatabase} = await import('./db/sqlite.mjs');
   const {reconciliationConfig,startReconciliation} = await import('./lib/payment-reconciliation.mjs');
   const {backgroundPaymentCheck} = await import('./lib/criterion/payments');

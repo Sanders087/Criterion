@@ -2,7 +2,7 @@
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
 import {OrderVideo} from './order-video';
-import {useState} from 'react';
+import {useId,useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
 import {PACKAGES,PACKAGE_INTRO,packageContents,packageById,rubles,type PackageAvailability,type PackageId,type ServiceOrder} from '../lib/criterion/packages';
 
@@ -18,8 +18,9 @@ export function PackageCards({availability,selected,onSelect,disabled=false,test
 export function PackagesOverview({availability,onStart}:{availability?:PackageAvailability;onStart:()=>void}){
  return <section className="packages-overview" aria-labelledby="packages-title"><span className="eyebrow">ОДНА ЮРИДИЧЕСКАЯ ОСНОВА · ТРИ ФОРМАТА</span><h2 id="packages-title">Договор и нужная вам поддержка</h2><p className="package-author"><a href="https://andreyvitko.com/" target="_blank" rel="noopener noreferrer">Андрей Витько</a> · автор юридической методологии</p><p className="package-intro">{PACKAGE_INTRO}</p><PackageCards availability={availability}/><p>Стоимость за один договор. Разовая оплата, без подписки и автоматического продления.</p><button className="button primary" onClick={onStart}>Начать подготовку договора</button><p className="muted">Сначала интервью. Выбрать пакет можно после подтверждения условий.</p></section>;
 }
-export function PackageCheckout({doc,guest=false,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;guest?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
+export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;guest?:boolean;mailEnabled?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
  const [receiptEmail,setReceiptEmail]=useState<string|null>(null);
+ const deliveryHintId=useId();
  const confirmed=Boolean(doc.selectedPackage)||comparing;
  const selected=packageById(doc.selectedPackage),refunded=doc.billing?.state==='refunded';
  const verifying=Boolean(checking||doc.billing?.checkRequired);
@@ -59,10 +60,15 @@ export function PackageCheckout({doc,guest=false,checking=false,comparing,onComp
     <label className="receipt-email">
       {guest?'На какой адрес отправить готовый договор?':'Email для чека'}
       <input type="email" name="receiptEmail" autoComplete="email" inputMode="email" placeholder="name@example.ru"
-        maxLength={64} required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
+        aria-describedby={deliveryHintId} maxLength={64} required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
         onChange={e=>setReceiptEmail(e.target.value)}/>
     </label>
-    {guest&&<p className="muted">{active?.deliveryEmail?'Адрес закреплён за открытым платежом.':'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.'}</p>}
+    <p id={deliveryHintId} className="muted delivery-hint">
+      {guest
+        ? (active?.deliveryEmail?'Адрес закреплён за открытым платежом.':'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.')
+        : !mailEnabled ? 'Отправка договоров на почту временно недоступна. После оплаты скачайте Word в личном кабинете.'
+        : <>После подтверждения оплаты отправим договор в Word на почту аккаунта{email&&<> <bdi dir="ltr" className="ym-hide-content">{email}</bdi></>}. {!active&&'Для чека можно указать другой адрес.'}</>}
+    </p>
     <button className="button primary full" disabled={busy||!ready||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button>
    </form>}
   </div>}

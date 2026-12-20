@@ -133,3 +133,18 @@ export const checkoutEmails = sqliteTable('checkout_emails', {
   accountId:text('account_id').notNull(),
   email:text('email').notNull(),
 },t=>[index('checkout_emails_account').on(t.accountId)]);
+
+// A single immutable Word file is kept only until handoff, cancellation, or
+// exhaustion of the retry window. The receipt of the operation then survives.
+export const contractMail = sqliteTable('contract_mail', {
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  state:text('state',{enum:['pending','sending','accepted','failed','cancelled']}).notNull(),
+  attachment:blob('attachment',{mode:'buffer'}),
+  attempts:integer('attempts').notNull().default(0),
+  nextAt:integer('next_at').notNull(),
+  createdAt:integer('created_at').notNull(),
+  updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),
+  lastError:text('last_error'),
+},t=>[index('contract_mail_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  check('contract_mail_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);

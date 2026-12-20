@@ -6,7 +6,7 @@ import {reportSuppressed} from './api-observability';
 import {digest, randomToken} from './auth';
 import {attachPaidGuestOrders, createPasswordlessAccount} from './checkout-email';
 import {mailConfig} from './email-tokens';
-import {mailReady, sendTextMail} from './mail';
+import {mailReady, sendMail} from './mail';
 
 const linkMinutes = 15;
 const sessionSeconds = 14 * 86400;
@@ -79,7 +79,7 @@ ${url.href}
 Criterion`,
   };
   try {
-    await sendTextMail(config,email,message,'criterion-login-' + crypto.randomUUID());
+    await sendMail(config,email,message,'criterion-login-' + crypto.randomUUID());
   } catch (error) {
     // A lost response can mean a valid message has already arrived.
     if (error instanceof AppError && error.code === 'MAIL_PROVIDER_REJECTED') {
