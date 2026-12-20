@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {after} from 'next/server';
 import {env} from '../runtime';
 import {adminRoles} from './admin-access';
 import {AppError, HttpError} from './app-error';
@@ -64,8 +65,6 @@ export async function requestLoginLink(email: string) {
         account?.management_version ?? null,now + linkMinutes * 60000).run();
     return true;
   });
-  if (!issued) return;
-
   const url = new URL('/auth',config.AUTH_PUBLIC_URL);
   url.hash = new URLSearchParams({action:'login',token}).toString();
   const message = {
@@ -78,15 +77,21 @@ ${url.href}
 
 Criterion`,
   };
-  try {
-    await sendMail(config,email,message,'criterion-login-' + crypto.randomUUID());
-  } catch (error) {
-    // A lost response can mean a valid message has already arrived.
-    if (error instanceof AppError && error.code === 'MAIL_PROVIDER_REJECTED') {
-      db.prepare('DELETE FROM login_links WHERE token_hash=?').bind(hash).run();
+  // Persist the hash before acknowledging the request. Provider latency must
+  // not distinguish eligible mailboxes from accounts that cannot use a link.
+  after(async () => {
+    if (!issued) return;
+    try {
+      await sendMail(config,email,message,'criterion-login-' + crypto.randomUUID());
+    } catch (error) {
+      // A lost reply can mean the link already arrived. Revoke only a definite rejection.
+      if (error instanceof AppError && error.code === 'MAIL_PROVIDER_REJECTED') {
+        try { db.prepare('DELETE FROM login_links WHERE token_hash=?').bind(hash).run(); }
+        catch (cause) { reportSuppressed(cause); }
+      }
+      reportSuppressed(error);
     }
-    reportSuppressed(error);
-  }
+  });
 }
 
 // All checks and the session write share a single synchronous SQLite transaction.

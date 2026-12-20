@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {readFileSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {crc32,inflateSync} from 'node:zlib';
@@ -103,6 +104,28 @@ function validate(png:Buffer) {
     pos=end+4;
   }
   throw new Error('REVIEW_MARK_INVALID');
+}
+
+export type ReviewMarkStatus='ready'|'missing'|'invalid';
+
+// Availability is requested on every workspace load. Decode a given PNG once,
+// but revalidate the actual source on every issue and after secret rotation.
+// Only a digest and the result are retained. The test file never uses this cache.
+let cached:{digest:string;status:ReviewMarkStatus}|undefined;
+export function reviewMarkStatus(isTest:boolean):ReviewMarkStatus {
+  const encoded=isTest?undefined:process.env.CRITERION_REVIEW_MARK_BASE64;
+  let digest:string|undefined;
+  if(!isTest){
+    if(!encoded)return 'missing';
+    if(encoded.length>4*Math.ceil(maxBytes/3))return 'invalid';
+    digest=createHash('sha256').update(encoded).digest('hex');
+    if(cached?.digest===digest)return cached.status;
+  }
+  let status:ReviewMarkStatus;
+  try {reviewMark(isTest);status='ready';}
+  catch {status='invalid';}
+  if(digest)cached={digest,status};
+  return status;
 }
 
 export function reviewMark(isTest:boolean):Uint8Array {

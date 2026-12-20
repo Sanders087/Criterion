@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {isAbsolute,resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {createTestApp,createFetchMock} from './node-app.mjs';
 
@@ -84,10 +85,14 @@ try{
  await page.goto(origin+'/auth');
  if(register)await page.getByRole('tab',{name:'Регистрация',exact:true}).click();
  await page.getByRole('button',{name:register?'Создать аккаунт без пароля':'Войти без пароля',exact:true}).click();
- await page.getByLabel('Email',{exact:true}).fill(register?'new@example.test':'passwordless@example.test');
+ const recipient=register?'new@example.test':'passwordless@example.test';
+ await page.getByLabel('Email',{exact:true}).fill(recipient);
  await page.getByRole('button',{name:'Отправить ссылку'}).click();
  await page.getByRole('heading',{name:'Проверьте почту'}).waitFor();
- const link=sent.at(-1).text.match(/https:\/\/[^\s]+\/auth#action=login&token=[0-9a-f]{64}/)?.[0];
+ const loginMessage=()=>sent.find(item=>item.to.includes(recipient)&&item.text.includes('/auth#action=login&token='));
+ const deadline=Date.now()+5000;
+ while(!loginMessage()&&Date.now()<deadline)await delay(20);
+ const link=loginMessage()?.text.match(/https:\/\/[^\s]+\/auth#action=login&token=[0-9a-f]{64}/)?.[0];
  assert.ok(link);
  if(register)await page.goto(origin+'/?screen=home');
  await page.goto(link);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createTestApp} from './node-app.mjs';
 
 const origin='https://criterion.test';
@@ -7,13 +8,19 @@ const path='/api/auth/link';
 const email='customer@example.test';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const sent=[];
-let rejectMail=false, requests=0;
+let requests=0;
+const providerGate=Promise.withResolvers();
 const app=await createTestApp({
   bindings:{RESEND_API_KEY:'synthetic-mail-key', EMAIL_FROM:'Criterion <mail@example.test>', CRITERION_ADMIN_IDS:'staff-env'},
   fetchMock:{async dispatch(request){
     assert.equal(request.url,'https://api.resend.com/emails');
     assert.equal(request.method,'POST');
-    sent.push(JSON.parse(request.body));
+    const message=JSON.parse(request.body);
+    sent.push(message);
+    const recipient=message.to[0];
+    if(recipient==='slow@example.test')await providerGate.promise;
+    if(recipient==='lost@example.test')throw new DOMException('Lost reply','TimeoutError');
+    const rejectMail=recipient==='rejected@example.test';
     return {
       status:rejectMail?422:200, headers:{'content-type':'application/json'},
       body:JSON.stringify(rejectMail?{message:'private-provider-failure'}:{id:randomUUID()}),
@@ -44,6 +51,12 @@ async function request(body,headers={},url=path) {
   return {status:response.status,headers:response.headers,data};
 }
 
+async function waitFor(check) {
+  const deadline=Date.now()+5000;
+  while(!check()&&Date.now()<deadline)await delay(15);
+  assert.ok(check(),'Expected asynchronous local mail processing');
+}
+
 function extractToken(address) {
   const mail=sent.at(-1);
   assert.deepEqual(mail.to,[address]);
@@ -62,7 +75,7 @@ async function issue(address) {
   const result=await request(requestBody(address));
   assert.equal(result.status,200);
   assert.equal(result.data.ok,true);
-  assert.equal(sent.length,before+1);
+  await waitFor(()=>sent.length===before+1);
   return extractToken(address);
 }
 
@@ -82,6 +95,7 @@ try {
   const first=await request(requestBody(email.toUpperCase()));
   assert.equal(first.status,200);
   assert.equal(first.data.ok,true);
+  await waitFor(()=>sent.length===1);
   const token=extractToken(email);
   assert.equal(account(email),null);
   const row=db.prepare('SELECT * FROM login_links WHERE email=?').bind(email).first();
@@ -161,13 +175,25 @@ try {
   }
   assert.equal(sent.length,mailCount);
 
-  rejectMail=true;
+  // A slow provider must not delay the generic registration/login acknowledgement.
+  try {
+    const slow=await Promise.race([request(requestBody('slow@example.test')),delay(3000,null,{ref:false})]);
+    assert.ok(slow,'The acknowledgement must not wait for the email provider');
+    assert.equal(slow.status,first.status);
+    assert.deepEqual(slow.data,first.data);
+    await waitFor(()=>sent.length===mailCount+1);
+    assert.equal(linksFor('slow@example.test'),1);
+  } finally { providerGate.resolve(); }
+  const lost=await issue('lost@example.test');
+  assert.equal((await request(consumeBody(lost))).status,200);
+
+
   const rejected=await request(requestBody('rejected@example.test'));
   assert.equal(rejected.status,200);
   assert.deepEqual(rejected.data,first.data);
+  await waitFor(()=>sent.at(-1)?.to[0]==='rejected@example.test'&&linksFor('rejected@example.test')===0);
   assert.equal((await request(consumeBody(extractToken('rejected@example.test')))).status,400);
   assert.ok(!app.logs().includes('private-provider-failure'));
-  rejectMail=false;
 
   clearLimits();
   for(let i=1;i<=3;i++)assert.equal((await request(requestBody('limited@example.test'),{'cf-connecting-ip':'192.0.2.'+i})).status,200);

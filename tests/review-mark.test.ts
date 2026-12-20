@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {crc32,deflateSync} from 'node:zlib';
-import {reviewMark} from '../lib/criterion/review-mark.ts';
+import {reviewMark,reviewMarkStatus} from '../lib/criterion/review-mark.ts';
 
 const header=Buffer.from('89504e470d0a1a0a','hex');
 const raw=Buffer.from([0,0,0,0,0,20,45,165,220,0,0,0,0,0,20,45,165,220]);
@@ -35,6 +35,25 @@ function load(value?:string|Buffer,isTest=false) {
   try {return reviewMark(isTest);}
   finally {process.env=env;}
 }
+
+test('sale readiness tracks mark changes, validates the PNG and keeps the test fixture separate',()=>{
+  const env=process.env;
+  process.env={NODE_ENV:'test'};
+  try {
+    assert.equal(reviewMarkStatus(false),'missing');
+    assert.equal(reviewMarkStatus(true),'ready');
+    process.env.CRITERION_REVIEW_MARK_BASE64='not an image';
+    assert.equal(reviewMarkStatus(false),'invalid');
+    process.env.CRITERION_REVIEW_MARK_BASE64=valid.toString('base64');
+    assert.equal(reviewMarkStatus(false),'ready');
+    assert.equal(reviewMarkStatus(false),'ready');
+    process.env.CRITERION_REVIEW_MARK_BASE64=image(Buffer.alloc(raw.length)).toString('base64');
+    assert.equal(reviewMarkStatus(false),'invalid');
+    assert.equal(reviewMarkStatus(true),'ready');
+    delete process.env.CRITERION_REVIEW_MARK_BASE64;
+    assert.equal(reviewMarkStatus(false),'missing');
+  } finally {process.env=env;}
+});
 
 test('the test fixture never falls back to a real mark, production never falls back to the fixture',t=>{
   const root=mkdtempSync(join(tmpdir(),'criterion-mark-'));

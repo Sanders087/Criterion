@@ -12,7 +12,20 @@ try{
  assert.equal((await req('/api/workspace',null,cookie)).data.user.email,email);
  assert.equal((await req('/api/workspace',null,'')).data.user,null);
  assert.equal((await req('/api/workspace',null,'',200,{'oai-authenticated-user-id':'legacy','oai-authenticated-user-email':email})).data.user,null);
- await req('/api/auth',{action:'register',email,password},'',400);
+ const already=await req('/api/auth',{action:'register',email,password},'',400);
+ assert.equal(already.data.error,'Не удалось завершить регистрацию. Проверьте данные или обратитесь в поддержку.');
+ assert.equal(already.cookie,undefined);
+ const concurrent={action:'register',email:'concurrent@example.com',password};
+ const attempts=await Promise.all([0,1].map(()=>mf.dispatchFetch('https://criterion.test/api/auth',{method:'POST',
+    headers:{origin:'https://criterion.test','content-type':'application/json'},body:JSON.stringify(concurrent)})));
+ assert.deepEqual(attempts.map(r=>r.status).sort(),[200,400]);
+ const denied=attempts.find(r=>!r.ok);
+ assert.equal(denied.headers.get('set-cookie'),null);
+ const failure=await denied.json();
+ assert.equal(failure.error,already.data.error);
+ assert.equal(failure.code,already.data.code);
+ assert.equal(db.prepare('SELECT count(*) n FROM accounts WHERE email=?').bind(concurrent.email).first().n,1);
+ count+=2;
  await req('/api/auth',{action:'login',email,password:'wrong'},'',401);
  const login=await req('/api/auth',{action:'login',email,password});assert.notEqual(login.cookie,cookie);
  const doc=await req('/api/documents',{kind:'lease',mode:'form',title:'Private auth test'},cookie,201);

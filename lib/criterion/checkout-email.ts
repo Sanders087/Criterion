@@ -12,13 +12,15 @@ export function createPasswordlessAccount(email:string,now:number) {
 
 // Called inside the order reservation transaction. Preserve the address that
 // was used for this order, even after a later checkout or delayed notification.
-export function registerCheckout(orderId:string,owner:string,receiptEmail:string,now:number) {
+export function registerCheckout(orderId:string,owner:string,receiptEmail:string,now:number,reviewerId:string|undefined) {
   const db=env.DB;
   const guest=owner.startsWith('guest:');
   const account=guest
     ? db.prepare('SELECT id,email,status FROM accounts WHERE email=?').bind(receiptEmail.toLowerCase()).first<{id:string,email:string,status:string}>()
     : db.prepare("SELECT id,email,status FROM accounts WHERE id=? AND status='active'").bind(owner).first<{id:string,email:string,status:string}>();
-  if((account&&account.status!=='active')||(!guest&&!account))
+  // Compare the delivery account, never the independent receipt address. Reject
+  // inside the reservation transaction with the same response for every denial.
+  if(account ? account.status!=='active'||account.id===reviewerId : !guest)
     throw new HttpError(409,'Не удалось оформить заказ. Проверьте адрес или обратитесь в поддержку.');
   const email=account?.email??receiptEmail.toLowerCase();
   const id=account?.id??createPasswordlessAccount(email,now);

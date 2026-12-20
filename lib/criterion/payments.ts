@@ -2,7 +2,7 @@ import {configuredReviewer} from './admin-access';
 import {recordRefund} from './refund-ledger';
 import {effectiveBilling} from './refund-access';
 import {openOrderReview} from './order-review';
-import {queuePaidWord,kickContractMail} from './contract-mail';
+import {freezeCheckout,queuePaidWord,kickContractMail} from './contract-mail';
 import {registerCheckout} from './checkout-email';
 import { recordServerGoal } from '../server/metrika-goals';
 import {rememberMetrikaPayment} from '../metrika-payments.mjs';
@@ -163,7 +163,7 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
             .bind(current.document_id,current.owner).run();
         }
         if (granted) openOrderReview(current.id,Date.now());
-        if (granted && status==='CONFIRMED') queuePaidWord(db,current.id);
+        if (granted) queuePaidWord(db,current.id);
         // A replay of the same signed event cannot clear a manual decision.
         if (refund && (changed || (status==='PARTIAL_REFUNDED' && added)))
           recordRefund(current.id,status==='REFUNDED',Date.now());
@@ -312,7 +312,7 @@ export async function backgroundPaymentCheck(id:string,claimedAt:number) {
   if (order) await checkOrder(order,performance.now()+SITE_MS,claimedAt);
 }
 
-export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string,clientId?:string){
+export async function checkout(documentId:string,owner:string,email:string,packageId:PackageId,offerKey?:string,existingOrderId?:string,clientId?:string,revision?:number){
   const deadline = performance.now()+SITE_MS;
   const row=await ownedDocument(documentId,owner);
   if(row.isTest)throw new PaymentError(409,'Для тестового заказа используйте тестовое подтверждение.');
@@ -351,14 +351,15 @@ export async function checkout(documentId:string,owner:string,email:string,packa
       return {document:await presentPaymentDocument(current,owner),paymentUrl:url};
     });
   }
+  if(revision!==undefined&&revision!==row.revision)throw new PaymentError(409,'Договор изменился. Обновите страницу и проверьте текст перед оплатой.');
   const id=crypto.randomUUID();
   if (existingOrderId) throw new PaymentError(409,'Предыдущий платёж закрыт. Проверьте текущие условия перед новой оплатой.');
   const attribution = canAttributePurchase(env,config) ? clientId : undefined;
   const operationId='o_'+crypto.randomUUID();
-  return withPaymentOrder(operationId,()=>createPayment(id,operationId,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,attribution));
+  return withPaymentOrder(operationId,()=>createPayment(id,operationId,documentId,owner,email,config.terminalKey,packageId,offerKey,deadline,row.revision,attribution));
 }
 
-async function createPayment(id:string,operationId:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,clientId?:string){
+async function createPayment(id:string,operationId:string,documentId:string,owner:string,email:string,terminalKey:string,packageId:PackageId,offerKey:string|undefined,deadline:number,revision:number,clientId?:string){
   const now=Date.now();
   // Prepare parameters before reserving the order, so bad receipt config cannot strand it.
   diagnostic('payment.checkout_started');
@@ -379,10 +380,8 @@ async function createPayment(id:string,operationId:string,documentId:string,owne
     const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,operation_id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
       .bind(id,operationId,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
-    registered=registerCheckout(id,owner,email,now);
-    if(offer.signature && db.prepare('SELECT 1 FROM checkout_emails WHERE order_id=? AND account_id=?')
-      .bind(id,configuredReviewer()??null).first())
-      throw new HttpError(409,'Для проверки договора используйте отдельный аккаунт клиента.');
+    registered=registerCheckout(id,owner,email,now,offer.signature ? configuredReviewer() : undefined);
+    freezeCheckout(db,id,revision);
     if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
       .bind(id,clientId,crypto.randomUUID(),now).run();
     rememberMetrikaPayment(db,id,clientId);

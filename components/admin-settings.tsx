@@ -6,8 +6,9 @@ import {AdminConfirmation} from './admin-confirmation';
 import {asClientError,requestJson,type ApiError} from '../lib/criterion/client-session';
 import {PACKAGES,rubles,type PackageAvailability} from '../lib/criterion/packages';
 import type {SalesSettings} from '../lib/criterion/admin-settings';
+import type {ReviewMarkStatus} from '../lib/criterion/review-mark';
 
-type Configuration={settings:SalesSettings;hasOperator:boolean;availability:PackageAvailability};
+type Configuration={settings:SalesSettings;hasOperator:boolean;markStatus:ReviewMarkStatus;availability:PackageAvailability};
 type State={config:Configuration;draft:SalesSettings};
 type Role='support'|'operator'|'admin';
 type Person={id:string;email:string;verified:boolean;active:boolean;environment:Record<Role,boolean>;assigned:Record<Role,boolean>};
@@ -113,32 +114,40 @@ export function AdminSettings() {
     } catch (cause) {setError(asClientError(cause,'save'));}
     finally {setBusy(false);}
   }
-  async function refreshOperator() {
+  async function refreshReadiness() {
     try {
       const config=await requestJson<Configuration>('/api/admin/settings',{cache:'no-store'},'open');
-      setState(current=>current?{...current,config:{...current.config,hasOperator:config.hasOperator}}:{config,draft:config.settings});
+      setState(current=>current?{...current,config}:{config,draft:config.settings});
+      setError(null);
     } catch(cause){setError(asClientError(cause,'open'));}
   }
   const draft=state?.draft;
+  const markReady=state?.config.markStatus==='ready';
+  const markRequired=draft?.videoEnabled||draft?.consultationEnabled;
   return <><header className="staff-heading"><h1>Пакеты и команда</h1></header>
     <section className="staff-card"><h2>Условия продажи</h2>
       <CriterionError error={error}/>
       {error&&<button className="text-button" onClick={()=>{setPreview(false);setRevision(n=>n+1);}}>Загрузить действующие условия</button>}
       {!state&&!error&&<p role="status">Загружаем настройки…</p>}
       {state&&draft&&<><p>{draft.version?'Опубликована версия '+draft.version:'Действуют настройки из переменных запуска'}. Изменения применяются к новым заказам.</p>
+        <div role="status">
+          <p><strong>Печать и подпись</strong> · {markReady?'PNG проверен':state.config.markStatus==='missing'?'изображение не настроено':'ошибка проверки PNG'}</p>
+          {!markReady&&<p>Продажа видеоразбора и консультации приостановлена. Добавьте прозрачный PNG в секрет запуска <code>CRITERION_<wbr/>REVIEW_<wbr/>MARK_<wbr/>BASE64</code> и перезапустите приложение. Для тестовых заказов используется образец.</p>}
+        </div>
+        {!markReady&&<button type="button" className="text-button" disabled={busy} onClick={refreshReadiness}>Проверить ещё раз</button>}
         <fieldset disabled={busy}><legend>Дополнительные пакеты</legend>
-          <label className="staff-check"><input type="checkbox" checked={draft.videoEnabled} onChange={e=>update({videoEnabled:e.target.checked})}/>Договор с видеоразбором</label>
-          <label className="staff-check"><input type="checkbox" checked={draft.consultationEnabled} onChange={e=>update({consultationEnabled:e.target.checked})}/>Договор с консультацией</label>
+          <label className="staff-check"><input type="checkbox" disabled={!markReady&&!draft.videoEnabled} checked={draft.videoEnabled} onChange={e=>update({videoEnabled:e.target.checked})}/>Договор с видеоразбором</label>
+          <label className="staff-check"><input type="checkbox" disabled={!markReady&&!draft.consultationEnabled} checked={draft.consultationEnabled} onChange={e=>update({consultationEnabled:e.target.checked})}/>Договор с консультацией</label>
           {terms.map(([key,label])=><label key={key} className="staff-field">{label}<textarea maxLength={3000} rows={3} value={draft[key]} onChange={e=>update({[key]:e.target.value})}/></label>)}
         </fieldset>
         {!state.config.hasOperator&&<p>Для дополнительных пакетов нужен подтверждённый аккаунт Андрея с правом исполнения. Укажите его ID в CRITERION_REVIEWER_ID на сервере.</p>}
         <button className="button secondary" disabled={busy} onClick={()=>setPreview(true)}>Предпросмотр</button>
         {preview&&<section aria-label="Предпросмотр условий"><h3>Что увидит покупатель</h3>{PACKAGES.map(p=>{
           const extra=p.signature?[draft.signatureTerms,p.video?draft.videoTerms:draft.consultationTerms]:[];
-          const enabled=p.id==='contract'||(state.config.hasOperator&&extra.every(t=>t.trim())&&(p.video?draft.videoEnabled:draft.consultationEnabled));
+          const enabled=p.id==='contract'||(markReady&&state.config.hasOperator&&extra.every(t=>t.trim())&&(p.video?draft.videoEnabled:draft.consultationEnabled));
           return <article key={p.id}><h4>{p.name} · {rubles(p.amount)}</h4><p>{enabled?'Доступен для покупки':'Продажа закрыта'}</p>
             <ul>{[...state.config.availability.contract.terms,...extra.filter(t=>t.trim())].map((t,i)=><li key={i}>{t}</li>)}</ul></article>;
-        })}<button className="button primary" disabled={busy||JSON.stringify(draft)===JSON.stringify(state.config.settings)} onClick={publish}>Опубликовать изменения</button></section>}
+        })}<button className="button primary" disabled={busy||(!markReady&&markRequired)||JSON.stringify(draft)===JSON.stringify(state.config.settings)} onClick={publish}>Опубликовать изменения</button></section>}
         {notice&&<p role="status">{notice}</p>}</>}
-    </section><StaffList onChange={refreshOperator}/></>;
+    </section><StaffList onChange={refreshReadiness}/></>;
 }

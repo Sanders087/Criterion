@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isProbeDatabase } from '../../db/sqlite.mjs';
+import { reviewMarkStatus } from './review-mark';
 import { env } from '../runtime';
 import { HttpError } from './server';
 import { hasFulfillmentOperator, recordAdminAction } from './admin-access';
@@ -23,7 +25,7 @@ export function offerKeyFor(p:{id:PackageId;name:string;amount:number;signature:
   return createHash('sha256').update(JSON.stringify([p.id,p.name,p.amount,p.signature,p.video,p.consultationMinutes,p.contents??packageContents(p),terms])).digest('hex');
 }
 
-export function offersFor(settings: SalesSettings, operator: boolean): PackageAvailability {
+function offersFor(settings:SalesSettings, canIssue:boolean):PackageAvailability {
   const base='Договор доступен в личном кабинете после подтверждения оплаты банком.';
   const signature=settings.signatureTerms;
   function offer(id:PackageId,enabled:boolean,extra:string[]) {
@@ -34,21 +36,26 @@ export function offersFor(settings: SalesSettings, operator: boolean): PackageAv
   }
   return {
     contract:offer('contract',true,[]),
-    video:offer('video',Boolean(operator && settings.videoEnabled && signature && settings.videoTerms),[signature,settings.videoTerms]),
-    consultation:offer('consultation',Boolean(operator && settings.consultationEnabled && signature && settings.consultationTerms),[signature,settings.consultationTerms]),
+    video:offer('video',Boolean(canIssue && settings.videoEnabled && signature && settings.videoTerms),[signature,settings.videoTerms]),
+    consultation:offer('consultation',Boolean(canIssue && settings.consultationEnabled && signature && settings.consultationTerms),[signature,settings.consultationTerms]),
   };
 }
 
 export function salesConfiguration() {
   const settings=salesSettings(),hasOperator=hasFulfillmentOperator();
-  return {settings,hasOperator,availability:offersFor(settings,hasOperator)};
+  // Only the internal health probe operates on a separate temporary database.
+  const markStatus=reviewMarkStatus(isProbeDatabase());
+  return {settings,hasOperator,markStatus,availability:offersFor(settings,hasOperator&&markStatus==='ready')};
 }
 export function publishSales(actor:string, incoming:SalesSettings) {
   const db=env.DB;
   const published=db.writeTransaction(() => {
     const existing=salesSettings();
     if (existing.version!==incoming.version) return false;
-    const available=offersFor(incoming,hasFulfillmentOperator());
+    const markStatus=reviewMarkStatus(isProbeDatabase());
+    if((incoming.videoEnabled||incoming.consultationEnabled)&&markStatus!=='ready')
+      return new HttpError(400,'Для продажи дополнительных пакетов настройте изображение печати и подписи на сервере.');
+    const available=offersFor(incoming,hasFulfillmentOperator()&&markStatus==='ready');
     if ((incoming.videoEnabled && !available.video.available) || (incoming.consultationEnabled && !available.consultation.available))
       return new HttpError(400,'Для включения пакета укажите все условия и назначьте сотрудника с правом исполнения.');
     const revision=existing.version+1;

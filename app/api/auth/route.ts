@@ -28,17 +28,16 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
  const ip=clientAddress(request);
  await checkLimit('ip:'+ip,'auth_address',40,900000,now,ip!=='unknown');
  await checkLimit('email:'+email,'auth_recipient',10,900000,now,ip!=='unknown');
- let account=await env.DB!.prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<{id:string,email:string,password_hash:string,salt:string,recovery_hash:string,status:'active'|'blocked'|'archived',management_version:number}>();
+ let account=data.action==='register'?null:await env.DB!.prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<{id:string,email:string,password_hash:string,salt:string,recovery_hash:string,status:'active'|'blocked'|'archived',management_version:number}>();
  let recoveryCode:string|undefined;
  if(data.action==='register'){
   if(data.password.length<12)throw new HttpError(400,'Пароль должен содержать не менее 12 символов.');
-  if(account)throw new HttpError(400,'Не удалось зарегистрировать аккаунт. Попробуйте войти или восстановить доступ.');
   const legacy=data.linkLegacy?await getChatGPTUser():null;if(data.linkLegacy&&!legacy)throw new HttpError(401,'Сначала подтвердите прежний аккаунт.');
   const id=legacy?.userId||'email:'+crypto.randomUUID();
-  if(await env.DB!.prepare('SELECT id FROM accounts WHERE id=?').bind(id).first())throw new HttpError(409,'Для прежнего аккаунта уже настроен вход по email. Войдите в него.');
+  // Let the same atomic insert handle both pre-existing and concurrent registrations.
   const salt=randomToken();recoveryCode=randomToken();const hash=await passwordHash(data.password,salt);
   const result=await env.DB!.prepare('INSERT OR IGNORE INTO accounts (id,email,password_hash,salt,recovery_hash,created_at) VALUES (?,?,?,?,?,?)').bind(id,email,hash,salt,await digest(recoveryCode),now).run('auth.create_account');
-  if(result.meta.changes!==1)throw new HttpError(409,'Аккаунт уже зарегистрирован. Войдите.');
+  if(result.meta.changes!==1)throw new HttpError(400,'Не удалось завершить регистрацию. Проверьте данные или обратитесь в поддержку.');
   account={id,email,password_hash:hash,salt,recovery_hash:await digest(recoveryCode),status:'active',management_version:0};
  }else if(data.action==='recover'){
   const valid=equal(await digest(data.recoveryCode||''),account?.recovery_hash||'0'.repeat(64));if(!account||account.status!=='active'||!valid)throw new HttpError(401,'Email или код восстановления неверен.');

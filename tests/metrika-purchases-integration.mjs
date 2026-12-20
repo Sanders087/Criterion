@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {demoContract} from '../lib/criterion/domain.ts';
 import {createFetchMock,createTestApp} from './node-app.mjs';
@@ -35,7 +36,9 @@ mock.get('https://mc.yandex.ru').intercept({path:'/collect',method:'POST'}).repl
 
 const app=await createTestApp({fetchMock:mock,bindings:{AUTH_PUBLIC_URL:origin,TBANK_PUBLIC_URL:origin,
   TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_MODE:'live',TBANK_ENABLED:'true',TBANK_RECEIPT_MODE:'external',
-  METRIKA_MEASUREMENT_TOKEN:'fixture-measurement-token',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',
+  METRIKA_MEASUREMENT_TOKEN:'fixture-measurement-token',CRITERION_SERVICES_ENABLED:'true',
+  CRITERION_REVIEW_MARK_BASE64:readFileSync(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
+  CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',
   CRITERION_SIGNATURE_TERMS:'Условия подписи.',CRITERION_VIDEO_TERMS:'Условия видео.',
   CRITERION_CONSULTATION_TERMS:'Условия записи, Europe/Moscow.'}});
 const db=app.database();

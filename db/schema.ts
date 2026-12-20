@@ -138,6 +138,17 @@ export const checkoutEmails = sqliteTable('checkout_emails', {
   email:text('email').notNull(),
 },t=>[index('checkout_emails_account').on(t.accountId)]);
 
+// The file moves to the delivery queue on settlement. No interview or source material is copied.
+export const checkoutDocuments=sqliteTable('checkout_documents',{
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  documentId:text('document_id').notNull().references(()=>documents.id,{onDelete:'cascade'}),
+  revision:integer('revision').notNull(),
+  sha256:text('sha256').notNull(),
+  attachment:blob('attachment',{mode:'buffer'}),
+  verification:text('verification').notNull().default('pending'),
+},t=>[index('checkout_documents_by_document').on(t.documentId),
+  check('checkout_document_state',sql`verification IN ('pending','matched','changed','invalid','cancelled')`)]);
+
 // A single immutable Word file is kept only until handoff, cancellation, or
 // exhaustion of the retry window. The receipt of the operation then survives.
 export const contractMail = sqliteTable('contract_mail', {

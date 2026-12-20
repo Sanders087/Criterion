@@ -16,7 +16,7 @@ function sign(data){
 mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Init',method:'POST'}).reply(200,req=>{
   const data=JSON.parse(req.body);
   assert.equal(data.Token,sign(data));
-  assert.equal(data.Amount,[19900,99900,399900][bank.size]);
+  assert.equal(data.Amount,[19900,99900,399900,99900,99900,99900,99900,99900][bank.size]);
   assert.equal(data.TerminalKey,terminal);
   const payment={OrderId:data.OrderId,PaymentId:String(1000+bank.size),TerminalKey:terminal,Success:true,
     ErrorCode:'0',Status:'NEW',Amount:data.Amount,PaymentURL:'https://securepay.tinkoff.ru/'+data.OrderId};
@@ -44,6 +44,7 @@ const app=await createTestApp({fetchMock:mock,bindings:{
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_PUBLIC_URL:origin,
   TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',
   TBANK_PAYMENT_OBJECT:'intellectual_activity',
+  CRITERION_REVIEW_MARK_BASE64:(await import('node:fs')).readFileSync(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
   CRITERION_ADMIN_IDS:'refund-admin',CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',CRITERION_REVIEWER_ID:'operator',
   CRITERION_SIGNATURE_TERMS:'Тестовая подпись.',CRITERION_VIDEO_TERMS:'Тестовое видео.',
   CRITERION_CONSULTATION_TERMS:'Тестовая консультация.',
@@ -165,9 +166,18 @@ try{
     .bind(digest(secretToken),existingId,Date.now()+600000).run();
   const previous=account(existingEmail);
   db.prepare("UPDATE accounts SET status='blocked' WHERE id=?").bind(existingId).run();
-  await request('/api/payments/checkout',second.cookie,{...second.choice,receiptEmail:existingEmail},409);
-  assert.equal(bank.size,1);
-  assert.equal(orderFor(second.documentId),null);
+  const reviewer=account('operator@example.test');
+  for(const receiptEmail of [existingEmail,'OPERATOR@example.test']){
+    const denied=await request('/api/payments/checkout',second.cookie,{...second.choice,receiptEmail},409);
+    assert.equal(cookieFrom(denied),undefined);
+    const {requestId,...body}=await denied.json();
+    assert.ok(requestId);
+    assert.deepEqual(body,{code:'CONFLICT',error:'Не удалось оформить заказ. Проверьте адрес или обратитесь в поддержку.'});
+    assert.equal(bank.size,1);
+    assert.equal(orderFor(second.documentId),null);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM checkout_emails').first().n,1);
+  }
+  assert.deepEqual(account('operator@example.test'),reviewer);
   db.prepare("UPDATE accounts SET status='active' WHERE id=?").bind(existingId).run();
   await request('/api/documents',customerCookie+'; '+first.cookie,{id:first.documentId},404,{'X-Criterion-Claim':'1'});
   assert.equal(docOwner(first.documentId),first.owner);
@@ -220,7 +230,10 @@ try{
 
   // The receipt can arrive before or after this link. Only the login message carries the fragment.
   await request('/api/auth/link','',{action:'request',email});
-  const message=mail.find(m=>m.to.includes(email)&&m.text?.includes('/auth#action=login&token='));
+  const loginMessage=()=>mail.find(m=>m.to.includes(email)&&m.text?.includes('/auth#action=login&token='));
+  const loginDeadline=Date.now()+5000;
+  while(!loginMessage()&&Date.now()<loginDeadline)await delay(20);
+  const message=loginMessage();
   const token=message?.text.match(/\/auth#action=login&token=([a-f0-9]{64})/)?.[1];
   assert.ok(token);
   const loggedIn=await request('/api/auth/link','',{action:'consume',token});
@@ -369,6 +382,74 @@ try{
   assert.equal(frozen.snapshot.sections[1].content,'PRIVATE_SECOND_ORDER');
   for(const secret of [email,existingEmail,receiptEmail,token,'PRIVATE_SIGNED_IN_ORDER',sent.attachments[0].content]){
     assert.ok(!app.logs().includes(secret),'Private material leaked into logs');
+  }
+  // A verified partial refund can be the FIRST event. Save the original
+  // document in the same transaction, but keep delivery blocked until allocation.
+  for(const outcome of ['keep','revoke','full','closed','corrupt']){
+    const marker='PRIVATE_AT_CHECKOUT_'+outcome;
+    const pending=await draft(marker,'video');
+    const orderBody={...pending.choice,receiptEmail:email};
+    const bankCount=bank.size;
+    await request('/api/payments/checkout',pending.cookie,{...orderBody,revision:99},409);
+    assert.equal(bank.size,bankCount);
+    await request('/api/payments/checkout',pending.cookie,{...orderBody,revision:0});
+    const sale=orderFor(pending.documentId),reserved=()=>db.prepare('SELECT * FROM checkout_documents WHERE order_id=?').bind(sale.id).first();
+    const before=reserved();
+    assert.equal(before.verification,'pending');
+    assert.equal(before.revision,0);
+    const original=Buffer.from(before.attachment);
+    assert.equal(digest(original),before.sha256);
+    assert.ok(original.includes(Buffer.from(marker)));
+    const signed=async(Status,Amount=99900)=>{
+      const data={...bank.get(sale.payment_id),Status,Amount};delete data.PaymentURL;
+      await notify({...data,Token:sign(data)});
+    };
+    const letters=()=>mail.filter(m=>m.key==='criterion-word-'+sale.id);
+    if(outcome==='closed'){
+      await signed('CANCELED');
+      assert.equal(reserved().attachment,null);
+      assert.equal(reserved().verification,'cancelled');
+      assert.equal(delivery(sale.id),null);
+      continue;
+    }
+    if(outcome==='corrupt'){
+      db.prepare("UPDATE checkout_documents SET attachment=x'00' WHERE order_id=?").bind(sale.id).run();
+      await signed('CONFIRMED');
+      assert.equal(delivery(sale.id).state,'failed');
+      assert.equal(reserved().verification,'invalid');
+      assert.equal(letters().length,0);
+      continue;
+    }
+    if(outcome==='keep')db.prepare('UPDATE documents SET body=replace(body,?,?),revision=revision+1 WHERE id=?')
+      .bind(marker,'PRIVATE_NEWER_DRAFT',pending.documentId).run();
+    await signed('PARTIAL_REFUNDED',10000);
+    await signed('PARTIAL_REFUNDED',10000);
+    assert.equal(reserved().attachment,null);
+    assert.equal(reserved().verification,outcome==='keep'?'changed':'matched');
+    assert.equal(delivery(sale.id).state,'pending');
+    assert.equal(letters().length,0);
+    const decisionPath='/api/admin/orders/'+sale.id+'/refund-access';
+    if(outcome==='full')await signed('REFUNDED',0);
+    else{
+      const summary=await (await request(decisionPath,admin)).json();
+      // The first attempt has not yet started, even after the 23h retry window.
+      db.prepare('UPDATE contract_mail SET created_at=created_at-86400000 WHERE order_id=?').bind(sale.id).run();
+      const confirmation={...assign,version:summary.version,requestId:randomUUID(),revoked:[outcome==='keep'?'video':'contract']};
+      await request(decisionPath,admin,confirmation);
+      await request(decisionPath,admin,confirmation);
+      await signed('PARTIAL_REFUNDED',10000);
+    }
+    await signed('CONFIRMED');
+    if(outcome==='keep'){
+      await waitState(sale.id,'accepted',22000);
+      assert.equal(letters().length,1);
+      assert.deepEqual(letters()[0].to,[email]);
+      assert.ok(Buffer.from(letters()[0].attachments[0].content,'base64').equals(original));
+    }else{
+      assert.equal(delivery(sale.id).state,'cancelled');
+      assert.equal(delivery(sale.id).cleared,1);
+      assert.equal(letters().length,0);
+    }
   }
   console.log('Guest checkout passed: '+checks+' local HTTP checks with mocked bank and mail. Word delivery, retry, refund, paid export, identity isolation and transfer verified.');
 }finally{

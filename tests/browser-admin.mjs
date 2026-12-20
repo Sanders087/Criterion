@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import { pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -241,6 +242,7 @@ async function testVideoPurchase(admin,customer,fixture) {
 }
 try {
   app=await createTestApp({localOrigin:true,bindings:{
+    CRITERION_REVIEW_MARK_BASE64:readFileSync(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
     CRITERION_REVIEWER_ID:'admin', CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
   }});
   const db=app.database(),now=Date.now();
@@ -479,6 +481,7 @@ try {
   await fits(page);
   await page.setViewportSize({width:1280,height:820});
   await nav(page).getByRole('link',{name:'Пакеты и команда'}).click();
+  await page.getByText('PNG проверен',{exact:false}).waitFor();
   await page.getByLabel('Условия подготовки видеоразбора').fill('Синтетическое условие тестовой покупки');
   await page.getByLabel('Условия предоставления подписи').fill('Подписанный тестовый PDF');
   await page.getByLabel(packageName,{exact:true}).check();

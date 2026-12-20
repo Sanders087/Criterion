@@ -276,7 +276,7 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   const id=doc.id;paymentEpoch.current++;markPending(id,Date.now());
   await run('Открываем страницу Т-Банка',async()=>{
    let result:{document:Contract;paymentUrl:string|null};
-   try { result=await api('/api/payments/checkout','checkout','POST',{documentId:id,receiptEmail,packageId,existingOrderId,offerKey:state?.packages?.[packageId].offerKey}); }
+   try { result=await api('/api/payments/checkout','checkout','POST',{documentId:id,revision:doc.revision,receiptEmail,packageId,existingOrderId,offerKey:state?.packages?.[packageId].offerKey}); }
    catch(cause) {
     if(cause instanceof ApiError && cause.status>=400 && cause.status<500 && cause.code!=='PAYMENT_CHECK_REQUIRED') { clearPending(id); if(cause.status===409){await load();sync(await api(`/api/documents/${id}`,'open'));} }
     throw cause;

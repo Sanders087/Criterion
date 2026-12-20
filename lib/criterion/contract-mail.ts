@@ -1,7 +1,8 @@
 import {pausedSql,serviceAccessSql} from './refund-access';
 import {getDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
-import {AppError} from './app-error';
+import {createHash} from 'node:crypto';
+import {AppError,HttpError} from './app-error';
 import {docx} from './export';
 import {mailReady,sendMail,type MailConfig} from './mail';
 import type {Contract} from './domain';
@@ -13,25 +14,53 @@ const leaseMs = 60_000;
 // Stop before the provider's 24-hour deduplication window ends.
 const maxAge = 23*3_600_000;
 
+const checksum=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
+function render(body:string){
+  try{
+    const source=JSON.parse(body) as Contract;
+    if(typeof source.title==='string' && Array.isArray(source.sections) && source.sections.length)
+      return docx(source);
+  }catch{ /* no documents or provider details in errors */ }
+  return null;
+}
+
+// Reserve only the final export, never interview messages, proposals or materials.
+export function freezeCheckout(db:DB,id:string,revision:number) {
+  const row=db.prepare(`SELECT d.id,d.body,d.revision FROM payment_orders p JOIN documents d
+    ON d.id=p.document_id AND d.owner=p.owner WHERE p.id=? AND d.is_test=0 AND d.billing_state='unpaid'`)
+    .bind(id).first<{id:string;body:string;revision:number}>();
+  if(!row||row.revision!==revision)throw new HttpError(409,'Договор изменился. Обновите страницу и проверьте текст перед оплатой.');
+  const bytes=render(row.body);
+  if(!bytes)throw new HttpError(409,'Не удалось подготовить договор. Проверьте текст перед оплатой.');
+  db.prepare('INSERT INTO checkout_documents(order_id,document_id,revision,sha256,attachment) VALUES(?,?,?,?,?)')
+    .bind(id,row.id,row.revision,checksum(bytes),bytes).run();
+}
+
 // Run inside the same transaction that unlocks the real order. No HTTP here.
 // Freeze the actual bytes: later edits, retries and deployments cannot alter them.
 export function queuePaidWord(db:DB,orderId:string) {
-  const row=db.prepare(`SELECT d.body,p.owner FROM payment_orders p
+  const row=db.prepare(`SELECT d.body,d.revision,d.id,p.owner FROM payment_orders p
     JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
-    WHERE p.id=? AND p.is_test=0 AND p.status='CONFIRMED' AND d.is_test=0 AND d.billing_state='paid'`)
-    .bind(orderId).first<{body:string,owner:string}>();
+    WHERE p.id=? AND p.is_test=0 AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.is_test=0 AND d.billing_state='paid'`)
+    .bind(orderId).first<{body:string;owner:string;revision:number;id:string}>();
   if(!row)return;
   // Orders started before the upgrade have no saved checkout contact. The only
   // fallback for them is their own account, never the address from a bank reply.
   db.prepare(`INSERT OR IGNORE INTO checkout_emails(order_id,account_id,email)
     SELECT ?,id,email FROM accounts WHERE id=? AND status='active'`).bind(orderId,row.owner).run();
   const now=Date.now();
-  let bytes:Uint8Array|null=null;
-  try {
-    const source=JSON.parse(row.body) as Contract;
-    if(typeof source.title==='string' && Array.isArray(source.sections) && source.sections.length)
-      bytes=docx(source);
-  } catch { /* malformed old document: retain the payment and mark delivery failed */ }
+  const copy=db.prepare('SELECT document_id,revision,sha256,attachment FROM checkout_documents WHERE order_id=?')
+    .bind(orderId).first<{document_id:string;revision:number;sha256:string;attachment:Uint8Array|null}>();
+  const current=render(row.body);
+  // Only pre-migration reservations use the current document. If an old link
+  // settles after an edit, its original file is the only one we may deliver.
+  let bytes=current;
+  if(copy){
+    bytes=copy.document_id===row.id && copy.attachment && checksum(copy.attachment)===copy.sha256 ? copy.attachment : null;
+    const matched=row.revision===copy.revision && current && checksum(current)===copy.sha256;
+    db.prepare('UPDATE checkout_documents SET verification=?,attachment=NULL WHERE order_id=?')
+      .bind(!bytes?'invalid':matched?'matched':'changed',orderId).run();
+  }
   db.prepare(`INSERT INTO contract_mail(order_id,state,attachment,next_at,created_at,updated_at,last_error)
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(order_id) DO NOTHING`)
     .bind(orderId,bytes?'pending':'failed',bytes,now,now,now,bytes?null:'DOCUMENT_INVALID').run();
@@ -52,7 +81,9 @@ function claim(db:DB,now:number):Job|'skip'|null {
       .bind(now).first<{order_id:string,attempts:number,created_at:number}>();
     if(!next)return null;
     const id=next.order_id;
-    if(next.created_at<=now-maxAge || next.attempts>retryDelays.length) {
+    // A refund hold may last longer than the retry window. No provider
+    // deduplication deadline exists before the very first attempt.
+    if((next.attempts>0&&next.created_at<=now-maxAge) || next.attempts>retryDelays.length) {
       db.prepare(`UPDATE contract_mail SET state='failed',attachment=NULL,updated_at=?,last_error='RETRY_LIMIT'
         WHERE order_id=?`).bind(now,id).run();
       return 'skip' as const;
@@ -67,9 +98,10 @@ function claim(db:DB,now:number):Job|'skip'|null {
         AND (p.owner=c.account_id OR p.owner LIKE 'guest:%')`)
       .bind(id).first<{email:string,file:Uint8Array}>();
     if(!job){cancelPaidWord(db,id);return 'skip' as const}
-    db.prepare(`UPDATE contract_mail SET state='sending',attempts=attempts+1,next_at=?,updated_at=?
-        WHERE order_id=?`).bind(now+leaseMs,now,id).run();
-    return {...job,orderId:id,attempt:next.attempts+1,createdAt:next.created_at};
+    const started=next.attempts===0?now:next.created_at;
+    db.prepare(`UPDATE contract_mail SET state='sending',attempts=attempts+1,next_at=?,updated_at=?,created_at=?
+        WHERE order_id=?`).bind(now+leaseMs,now,started,id).run();
+    return {...job,orderId:id,attempt:next.attempts+1,createdAt:started};
   });
 }
 

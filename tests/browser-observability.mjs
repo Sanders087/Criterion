@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
@@ -51,6 +52,7 @@ async function checkWelcome(width,localOnly) {
 }
 try {
   app = await createTestApp({localOrigin:true,bindings:{
+    CRITERION_REVIEW_MARK_BASE64:readFileSync(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
     CRITERION_REVIEWER_ID:'fixture-operator',CRITERION_ORDER_OPERATORS:'fixture-operator',CRITERION_SERVICES_ENABLED:'true',
     CRITERION_SIGNATURE_TERMS:'Условия подписи',CRITERION_VIDEO_TERMS:'Условия видеоразбора',
     TBANK_ENABLED:'true', TBANK_TERMINAL_KEY:'fixtureDEMO', TBANK_PASSWORD:'synthetic-password',
