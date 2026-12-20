@@ -22,7 +22,7 @@ export function nextGuidance(context:GuidanceContext):GuideStep|null {
   if(context.choosingKind)return step('choose-contract-kind','contract-kind','Выберите вид договора',
     'Выберите подходящий вид договора. Если не уверены, оставьте «Другая договорённость» — этот вариант выбран по умолчанию. Затем опишите свою ситуацию своими словами.');
   if(view==='home'||view==='documents')return step('new-contract','new-contract','Начните с нового договора',
-    userSignedIn?'Выберите тип договорённости. Затем расскажите об условиях — в интервью или удобной анкете.':'Выберите тип договорённости. Для создания и сохранения договора понадобится вход в аккаунт.');
+    userSignedIn?'Выберите тип договорённости. Затем расскажите об условиях — в интервью или удобной анкете.':'Выберите тип договорённости. Начните без регистрации. При выборе пакета понадобится вход в аккаунт.');
   if(view!=='document'||!doc||previewing||(!userSignedIn&&doc.id!=='example'))return null;
   if(doc.billing?.state==='refunded'||doc.order?.paymentStatus==='REFUNDED')return null;
 

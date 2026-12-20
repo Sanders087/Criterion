@@ -1,3 +1,4 @@
+import {documentOwner,guestLimit} from '../../../../lib/criterion/guest';
 import { diagnostic } from '../../../../lib/diagnostics.mjs';
 import { runOperation } from '../../../../lib/request-context.mjs';
 import { observeOperation, reportSuppressed } from '../../../../lib/criterion/api-observability';
@@ -6,17 +7,25 @@ import { z } from 'zod';
 import { and,eq,or,isNull,lt,sql } from 'drizzle-orm';
 import { getDb } from '../../../../db';
 import { documents } from '../../../../db/schema';
-import { identity,json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
+import { json,apiDefaults, apiRoute,readBody,runtime,getMaterials,unpack,HttpError } from '../../../../lib/criterion/server';
 import { draftTemplate,review,snapshot,fields,type Contract } from '../../../../lib/criterion/domain';
 import { interview,generate,mergeFacts,reviewAI } from '../../../../lib/criterion/ai';
 import { presentPaymentDocument } from '../../../../lib/criterion/payments';
 import { hasAccess,INCLUDED_AI_OPERATIONS } from '../../../../lib/criterion/billing';
 const schema=z.object({action:z.enum(['save','message','generate','revise','edit','review','finalize','reopen','restore','delete']),revision:z.number().int().nonnegative(),facts:z.record(z.string(),z.string().max(6000)).optional(),context:z.string().max(15000).optional(),text:z.string().min(1).max(12000).optional(),title:z.string().min(1).max(160).optional(),sections:z.array(z.object({id:z.string().min(1).max(100),title:z.string().trim().min(1).max(200),content:z.string().max(18000)})).min(1).max(30).optional(),version:z.number().int().positive().optional(),acknowledge:z.boolean().optional()});
 type Context={params:Promise<{id:string}>};
-export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const user=await identity();const {id}=await context.params;const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');return json(await presentPaymentDocument(row,user.userId))});
+export const GET = apiRoute('/api/documents/[id]', async (_req:Request,context:Context) => {const {id}=await context.params;const user={userId:await documentOwner(_req,id)};const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,user.userId)));if(!row)throw new HttpError(404,'Документ не найден.');if(new URL(_req.url).searchParams.has('preview')){
+ const doc:Contract=unpack(row);
+ return json(doc.sections.map(({title,content})=>({title,content})));
+}
+return json({...await presentPaymentDocument(row,user.userId),guest:user.userId.startsWith('guest:')})});
 export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Context) => runOperation(async () => {let lockToken:string|undefined;let id='';let owner='';try{
- const user=await identity();owner=user.userId;id=(await context.params).id;const data=schema.parse(await readBody(req));const db=getDb();
+ id=(await context.params).id;owner=await documentOwner(req,id);const data=schema.parse(await readBody(req));const db=getDb();
  const [row]=await db.select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));if(!row)throw new HttpError(404,'Документ не найден.');
+ if(owner.startsWith('guest:')){
+   if(!['message','generate','save','delete'].includes(data.action))throw new HttpError(402,'Для правок нужна оплата.');
+   if(['message','generate'].includes(data.action))await guestLimit(req,data.action);
+ }
  if(row.revision!==data.revision)throw new HttpError(409,'Документ изменён в другой вкладке. Откройте его заново, чтобы не потерять изменения.');
  const now=Date.now();lockToken=crypto.randomUUID();
  const claimed=await db.update(documents).set({lockToken,lockUntil:now+180000}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.revision,data.revision),or(isNull(documents.lockUntil),lt(documents.lockUntil,now)))).returning({id:documents.id});
@@ -26,7 +35,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
   if(!deleted.length)throw new HttpError(409,'Сначала завершите оплату или дождитесь её отмены. Договор сохранён.');return json({deleted:true});
  }
  const doc:Contract=unpack(row);
- if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть полный текст, редактирование и скачивание.');
+ if(doc.sections.length&&!hasAccess(row.billingState))throw new HttpError(402,'Оплатите договор, чтобы открыть редактирование и скачивание.');
  if (row.isTest && ['revise','message','generate'].includes(data.action)) throw new HttpError(409,'Внешний ИИ в тестовом заказе отключён.');
  const aiReview=!row.isTest && Boolean(runtime().OPENAI_API_KEY);
  const usesPaidAI=row.billingState!=='legacy'&&(data.action==='revise'||(data.action==='review'&&aiReview));

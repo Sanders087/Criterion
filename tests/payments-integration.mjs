@@ -203,5 +203,25 @@ try{
   assert.equal(uncertain.code,'PAYMENT_CHECK_REQUIRED');
   assert.equal((await db.prepare('SELECT status FROM payment_orders WHERE active_document=?').bind(rejected.id).first()).status,'INIT_OUTCOME_UNKNOWN');
   failInit=false;
+  const guestResponse=await mf.dispatchFetch('https://criterion.test/api/documents',{method:'POST',headers:{Origin:'https://criterion.test','Content-Type':'application/json','X-Criterion-Guest':'1'},body:JSON.stringify({kind:'services',mode:'ai'})});
+  assert.equal(guestResponse.status,201,await guestResponse.clone().text());
+  const guestCookie=guestResponse.headers.get('set-cookie').split(';')[0];
+  const guest={cookie:guestCookie},draft=await guestResponse.json(),draftPath='/api/documents/'+draft.id;
+  const answer=await request(draftPath,'PATCH',{action:'message',revision:0,text:'Подготовьте договор на услугу.'},200,guest);
+  const generated=await request(draftPath,'PATCH',{action:'generate',revision:answer.revision},200,guest);
+  assert.ok(generated.billing.locked);
+  const preview=await request(draftPath+'?preview=1','GET',undefined,200,guest);
+  assert.equal(preview.length,generated.sections.length);
+  assert.ok(preview.every(s=>s.content.startsWith('PRIVATE-GENERATED-')));
+  await request(draftPath+'?preview=1','GET',undefined,404);
+  await request(draftPath+'?preview=1','GET',undefined,401,{cookie:''});
+  await request(draftPath+'/export?format=txt','GET',undefined,401,guest);
+  await request(draftPath,'PATCH',{action:'finalize',revision:generated.revision},402,guest);
+  await request('/api/documents','POST',{id:draft.id},401,{...guest,'X-Criterion-Claim':'1'});
+  await request('/api/documents','POST',{id:draft.id},404,{'X-Criterion-Claim':'1'});
+  await request('/api/documents','POST',{id:draft.id},200,{cookie:cookie+'; '+guestCookie,'X-Criterion-Claim':'1'});
+  await request(draftPath,'GET',undefined,401,guest);
+  assert.deepEqual(await request(draftPath+'?preview=1'),preview);
+  await request(draftPath+'/export?format=docx','GET',undefined,402);
   console.log(`Payment integration checks passed: ${checks}. No real bank or AI calls.`);
 }finally{await mf.dispose()}

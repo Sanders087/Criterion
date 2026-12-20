@@ -57,7 +57,7 @@ try{
  const contract=JSON.parse(row.body);contract.sections=[{id:'subject',title:'Предмет',content:'PRIVATE-CONTRACT-MARKER'}];contract.stage='review';
  app.database().prepare("UPDATE documents SET body=?,stage='review' WHERE id=?").bind(JSON.stringify(contract),documentId).run();
  await fresh.addCookies([{name:'_ym_uid',value:'1710232430899999999',url:origin}]);
- await verify.reload();await verify.getByLabel('Я просмотрел собранные условия и готов выбрать пакет.').check();
+ await verify.reload();await verify.getByLabel('Я прочитал черновик и готов выбрать пакет.').check();
  await verify.getByRole('button',{name:'Выбрать пакет',exact:true}).first().click();
  await verify.getByRole('button',{name:/^Оплатить /}).click();
  await verify.waitForURL('https://pay.linksecurepayment.com/test',{timeout:12000}).catch(async error=>{console.log(await verify.locator('body').innerText());console.log(app.logs());throw error});
