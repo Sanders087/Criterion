@@ -13,7 +13,7 @@ function zip(files:Record<string,string>){
  const size=central.reduce((n,c)=>n+c.length,0),end=new Uint8Array(22),e=new DataView(end.buffer);e.setUint32(0,0x06054b50,true);e.setUint16(8,central.length,true);e.setUint16(10,central.length,true);e.setUint32(12,size,true);e.setUint32(16,offset,true);
  const all=[...chunks,...central,end],result=new Uint8Array(all.reduce((n,c)=>n+c.length,0));let p=0;for(const b of all){result.set(b,p);p+=b.length}return result;
 }
-export function docx(doc:Contract):Uint8Array{
+export function docx(doc:Pick<Contract,'title'|'sections'|'facts'>):Uint8Array{
  const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
  const run=(text:string,bold=false,title=false)=>`<w:r><w:rPr><w:rFonts w:ascii="${title?'Garamond':'Times New Roman'}" w:hAnsi="${title?'Garamond':'Times New Roman'}" w:cs="${title?'Garamond':'Times New Roman'}"/><w:b w:val="${bold?'1':'0'}"/><w:i w:val="0"/><w:u w:val="none"/><w:color w:val="000000"/><w:sz w:val="${title?36:24}"/><w:szCs w:val="${title?36:24}"/></w:rPr><w:t xml:space="preserve">${xml(text)}</w:t></w:r>`;
  const p=(text:string,kind:'body'|'heading'|'title'='body',sectionId='')=>`<w:p><w:pPr><w:pStyle w:val="${kind==='heading'?'ListParagraph':'Normal'}"/>${kind==='heading'?'<w:keepNext/>':''}<w:widowControl/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="${kind==='body'?'both':'center'}"/></w:pPr>${kind==='title'?run(text,false,true):textRuns(text,doc,sectionId).map(r=>run(r.text,r.bold)).join('')||run('')}</w:p>`;

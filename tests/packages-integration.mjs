@@ -15,7 +15,7 @@ for(const method of ['Init','GetState','Cancel'])mock.get('https://securepay.tin
  }
  const p=payments.get(data.PaymentId);assert.ok(p);if(method==='Cancel'){assert.ok(['NEW','FORM_SHOWED'].includes(p.Status));p.Status='CANCELED';}return JSON.stringify(p);
 }).persist();
-const bindings={TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',CRITERION_SIGNATURE_TERMS:'Тестовое условие подписи.',CRITERION_VIDEO_TERMS:'Тестовое условие видео.',CRITERION_CONSULTATION_TERMS:'Тестовое условие записи, Europe/Moscow.'};
+const bindings={TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',CRITERION_SIGNATURE_TERMS:'Тестовое условие подписи.',CRITERION_VIDEO_TERMS:'Тестовое условие видео.',CRITERION_CONSULTATION_TERMS:'Тестовое условие записи, Europe/Moscow.'};
 const app=await createTestApp({bindings,fetchMock:mock});
 const db=app.database();
 const sessions={client:'a',other:'b',operator:'c'};
@@ -33,6 +33,7 @@ try{
  const anonymous=await app.dispatchFetch('https://criterion.test/api/service-orders');
  assert.equal(anonymous.status,401);assert.ok(anonymous.headers.get('x-request-id'));checks++;
  for(const [user,char] of Object.entries(sessions)){db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)').bind(user,user+'@example.test','fixture','fixture','fixture',Date.now()).run();db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)').bind(createHash('sha256').update(char.repeat(64)).digest('hex'),user,Date.now()+3600000).run();}
+ db.prepare("UPDATE accounts SET email_verified_at=? WHERE id='operator'").bind(Date.now()).run();
  const doc=seed();
  await req('/api/payments/checkout','POST',{documentId:doc.id},400);await checkout(doc,'video',409);
  await req('/api/payments/package','POST',{documentId:doc.id,packageId:'video'},400);
@@ -64,6 +65,8 @@ try{
  let current=await req('/api/documents/'+doc.id);assert.equal(current.billing.state,'paid');assert.equal(current.order.snapshot.amount,399900);assert.equal(current.order.snapshot.video,false);assert.equal(current.order.complete,false);assert.equal(current.order.snapshot.terms.length,3);
  await choose(doc,'contract',409);assert.equal((await checkout(doc,'consultation')).paymentUrl,null);assert.equal(count,2);
  let order=current.order;await req('/api/service-orders/'+order.id,'GET',undefined,404,'other');await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://video.example.test/a',version:order.version},403);
+ assert.equal(order.review.status,'waiting');
+ await req('/api/service-orders/'+order.id+'/review','POST',{revision:current.revision,number:1,requestId:randomUUID()});
  const signaturePath='https://criterion.test/api/service-orders/'+order.id+'/signature';
  const cross=await app.dispatchFetch(signaturePath,{method:'PUT',headers:{...headers('operator'),Origin:'https://other.example.test','Content-Type':'application/pdf','X-Order-Version':String(order.version)},body:'%PDF-1.7 fixture'});
  assert.equal(cross.status,403);checks++;
@@ -101,7 +104,9 @@ try{
  assert.ok(!paidOriginal.billing.activePayment);
  assert.equal((await checkout(video,'contract')).paymentUrl,null);
  assert.equal(bankCalls.length,beforeConfirmation);
- order=paidOriginal.order;assert.equal(order.complete,false);order=await signature(order);
+ order=paidOriginal.order;assert.equal(order.complete,false);
+ await req('/api/service-orders/'+order.id+'/review','POST',{revision:paidOriginal.revision,number:1,requestId:randomUUID()});
+ order=await signature(order);
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'invalid',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://user:pass@example.test',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'javascript:alert(1)',version:order.version},400,'operator');

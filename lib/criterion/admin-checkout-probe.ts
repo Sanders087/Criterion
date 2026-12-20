@@ -1,3 +1,4 @@
+import {submitReview} from './order-review';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -47,6 +48,7 @@ export async function runCheckoutProbe(actorId:string):Promise<StepResult[]> {
     });
     await check('Тестовая оплата','Клиент подтвердил тестовую оплату, полный текст договора открылся.',async () => {
       changeTestOrder(customer,orderId,'confirm',true);
+      submitReview(orderId,customer,{number:1,revision:0,requestId:randomUUID()});
       const doc=await clientDocument();
       if (doc.billing?.locked!==false || !doc.order?.paid || !doc.sections.some(s=>s.content)) throw new Error();
     });

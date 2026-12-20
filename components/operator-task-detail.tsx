@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, History, Mail, ReceiptText } from 'lucide-react';
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
 import type { TaskDetail } from '../lib/criterion/admin-tasks';
+import type { ReviewSnapshot } from '../lib/criterion/order-review';
 import { rubles } from '../lib/criterion/packages';
 import { CriterionError } from './criterion-error';
 import { OperatorConsultation } from './operator-consultation';
@@ -11,11 +12,46 @@ import '../app/operator-detail.css';
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
 const events:Record<string,string> = {
+  review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };
 type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};
 type Result = {data?:TaskDetail; error?:ApiError; key:string};
+
+export function ReviewDeadline({dueAt,asOf,dueSoon}:{dueAt:number;asOf:number;dueSoon:boolean}) {
+  const minutes=Math.ceil((dueAt-asOf)/60000);
+  const hours=Math.floor(minutes/60);
+  return <div className="opd-deadline" data-urgency={minutes<=0?'overdue':dueSoon?'soon':'normal'}>
+    <time dateTime={new Date(dueAt).toISOString()}>До {dateFormat.format(dueAt)} МСК</time>
+    <span>{minutes<=0?'Срок истёк':(dueSoon?'Срок близко · ':'')+'Осталось '+(hours?hours+' ч ':'')+minutes%60+' мин'}</span>
+  </div>;
+}
+
+function ReviewPreview({endpoint}:{endpoint:string}) {
+  const [preview,setPreview]=useState<{title:string;text:string}|ApiError>();
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    const request=new AbortController();
+    requestJson<{snapshot?:ReviewSnapshot}>(endpoint+'/review',{cache:'no-store',signal:request.signal},'open')
+      .then(({snapshot})=>{
+        if(request.signal.aborted)return;
+        if(!snapshot)throw new ApiError(404,'Переданная версия недоступна.','NOT_FOUND','open');
+        const text=snapshot.sections.map(section=>[section.title,section.content].join('\n')).join('\n\n').trim();
+        setPreview({title:snapshot.title,text:text.length>600?text.slice(0,600)+'…':text});
+      })
+      .catch(cause=>{if(!request.signal.aborted)setPreview(asClientError(cause,'open'));});
+    return ()=>request.abort();
+  },[endpoint,retry]);
+  if(!preview)return <p role="status">Загружаем переданную версию…</p>;
+  if(preview instanceof ApiError)return <div className="opd-error">
+    <CriterionError error={preview}/>
+    <button className="button secondary" type="button" onClick={()=>{setPreview(undefined);setRetry(n=>n+1);}}>Повторить загрузку</button>
+  </div>;
+  return <div className="opd-preview" role="region" aria-label="Начало переданного договора">
+    <strong>{preview.title}</strong><p>{preview.text}</p>
+  </div>;
+}
 
 export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   const [page,setPage]=useState(1);
@@ -41,6 +77,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   },[id,key,page]);
   const data=result?.data;
   const order=data?.order;
+  const review=order?.review;
+  const canFulfill=!review || Boolean(review.canReview && review.status!=='waiting' && data?.documentAvailable);
   const loading=result?.key!==key;
   const currentError=loading?undefined:result?.error;
   const disabled=busy||loading||Boolean(currentError);
@@ -57,7 +95,10 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
       return true;
     } catch (cause) {
       const error=asClientError(cause,'save');
-      if (error.status===409) refreshOrder(error.message);
+      if (review && [401,403,404].includes(error.status)) {
+        setResult(null);
+        refreshOrder(error.message);
+      } else if (error.status===409) refreshOrder(error.message);
       else setActionError(error);
       return false;
     } finally {setBusy(false);}
@@ -65,6 +106,10 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   function update(payload:object,message:string) {
     return run(()=>requestJson(endpoint,{method:'PATCH',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...payload,version:order?.version})},'save'),message);
+  }
+  function startReview() {
+    return run(()=>requestJson(endpoint+'/review',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'start'})},'save'),'Договор взят в работу.');
   }
   function sign(file:File,version:number) {
     return run(async()=>{
@@ -87,15 +132,41 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
       <div className="opd-layout"><div className="opd-work">
         <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
         {order.paid ? <>
-          {order.snapshot.signature&&<section className="opd-card" aria-label="Подписанный договор">
+          {review&&<section className="opd-card opd-review" aria-label="Проверка договора">
+            <header className="opd-card-heading">
+              <span className="opd-icon"><FileText size={20}/></span>
+              <div><h2>{review.number?'Версия №'+review.number:'Проверка договора'}</h2>
+                {review.submittedAt&&<p>Передана {dateFormat.format(review.submittedAt)} МСК</p>}
+              </div>
+              <span className={'opd-state'+(review.status==='issued'?' opd-state-done':'')} data-review={review.status}>
+                {{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
+              </span>
+            </header>
+            {review.status==='waiting'?<>
+                <p>Клиент ещё не выбрал редакцию. Текст станет доступен проверяющему после передачи.</p>
+                <div className="opd-actions"><button type="button" className="button secondary" disabled={disabled}
+                  onClick={()=>refreshOrder()}>Обновить статус</button></div>
+              </>
+              : !review.canReview?<p>Текст и результаты доступны только клиенту и назначенному проверяющему.</p>
+              : !data.documentAvailable?<p>Переданная версия недоступна.</p>
+              : <>
+                <ReviewPreview key={id+':'+review.submittedAt} endpoint={endpoint}/>
+                <div className="opd-actions">
+                  {review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
+                    onClick={()=>void startReview()}>Взять в работу</button>}
+                  <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
+                </div>
+              </>}
+          </section>}
+          {canFulfill&&order.snapshot.signature&&<section className="opd-card" aria-label="Подписанный договор">
             <header className="opd-card-heading"><span className="opd-icon"><FileText size={20}/></span>
               <div><h2>Подписанный договор</h2></div>
               <span className={'opd-state'+(order.signatureReady?' opd-state-done':'')}>{order.signatureReady?'Выдан':'Ожидает подписи'}</span>
             </header>
-            <div className="opd-files">
-              {data.documentAvailable?<a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>:<p>Исходный договор удалён.</p>}
+            {(!review||order.signatureReady)&&<div className="opd-files">
+              {!review&&(data.documentAvailable?<a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>:<p>Исходный договор удалён.</p>)}
               {order.signatureReady&&<a className="text-button" href={endpoint+'/signature'}>Скачать выданный PDF</a>}
-            </div>
+            </div>}
             <label className="opd-upload-label">{order.signatureReady?'Заменить подписанный PDF':'Выдать подписанный PDF'} · до 5 МБ
               <input type="file" accept=".pdf,application/pdf" disabled={disabled} onChange={event=>{
                 const file=event.target.files?.[0];event.target.value='';
@@ -104,9 +175,9 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
             </label>
             <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small>
           </section>}
-          {order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
+          {canFulfill&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
             refresh={refreshOrder} update={update}/>}
-          {order.snapshot.consultationMinutes>0&&<OperatorConsultation
+          {canFulfill&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
       </div>
@@ -116,6 +187,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           <span className="opd-price">{rubles(order.snapshot.amount)}</span>
           <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.isTest?'Тестовый заказ · без списания':order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
             <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
+            {order.paid&&review&&<div><dt>Срок от оплаты</dt><dd>{order.complete?dateFormat.format(review.dueAt)+' МСК'
+              :<ReviewDeadline dueAt={review.dueAt} asOf={data.asOf} dueSoon={data.dueSoon}/>}</dd></div>}
             <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
           {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>
             <ul>{order.snapshot.terms.map((term,index)=><li key={index}>{term}</li>)}</ul></details>}

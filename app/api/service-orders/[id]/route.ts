@@ -23,13 +23,13 @@ const path = '/api/service-orders/[id]';
 
 export const GET = apiRoute(path, async (_req: Request, context: Context) => {
   const user = await identity();
-  return json(presentOrder(getServiceOrder((await context.params).id, user.userId, isOrderOperator(user.userId))));
+  return json(presentOrder(getServiceOrder((await context.params).id, user.userId, isOrderOperator(user.userId)),user.userId));
 });
 export const PATCH = apiRoute(path, async (req: Request, context: Context) => {
   const user = await identity();
   if (!sameOrigin(req)) throw new HttpError(403, 'Запрос должен исходить из этого приложения.');
   const data = schema.parse(await readBody(req)), operator = isOrderOperator(user.userId);
-  const row = getServiceOrder((await context.params).id, user.userId, operator), order = presentOrder(row);
+  const row = getServiceOrder((await context.params).id, user.userId, operator), order = presentOrder(row,user.userId);
   if (data.action === 'accept' ? row.owner !== user.userId : !operator) throw new HttpError(403, 'Недостаточно прав для этого действия.');
   if (!order.paid) throw new HttpError(409, 'Заказ не оплачен или оплата возвращена.');
   if (data.version !== order.version) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');
@@ -50,6 +50,6 @@ export const PATCH = apiRoute(path, async (req: Request, context: Context) => {
     }
   }
   updateServiceOrder(row.id, data.version, user.userId, data);
-  return json(presentOrder(getServiceOrder(row.id, user.userId, operator)));
+  return json(presentOrder(getServiceOrder(row.id, user.userId, operator),user.userId));
 });
 export const { POST, PUT, DELETE, OPTIONS } = apiDefaults(path, ['GET','PATCH']);

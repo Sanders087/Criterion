@@ -148,3 +148,19 @@ export const contractMail = sqliteTable('contract_mail', {
   lastError:text('last_error'),
 },t=>[index('contract_mail_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
   check('contract_mail_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
+
+// Missing rows denote purchases fulfilled under the previous workflow.
+export const orderReviews = sqliteTable('order_reviews', {
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  reviewerId:text('reviewer_id'),
+  state:text('state',{enum:['waiting','submitted','working','issued']}).notNull().default('waiting'),
+  paidAt:integer('paid_at').notNull(),
+  dueAt:integer('due_at').notNull(),
+  deadlineRule:text('deadline_rule').notNull().default('weekdays-msk-2-v1'),
+  requestId:text('request_id'),
+  submittedAt:integer('submitted_at'),
+  versionNumber:integer('version_number'),
+  documentRevision:integer('document_revision'),
+  snapshot:text('snapshot'),
+},t=>[index('order_review_queue').on(t.state,t.dueAt),
+  check('order_review_state',sql`state IN ('waiting','submitted','working','issued')`)]);

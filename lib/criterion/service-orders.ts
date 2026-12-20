@@ -1,3 +1,4 @@
+import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
 import { env } from '../runtime';
 import type { Contract } from './domain';
 import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder, type ServiceOrderSummary } from './packages';
@@ -20,7 +21,7 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
     contents: packageContents(p), terms: availability.terms };
 }
 
-type Fulfillment = {
+type Fulfillment = ReviewFields & {
   is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
   has_video: number; consultation_status: string;
@@ -29,7 +30,7 @@ type OrderRow = Fulfillment & {
   id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
-const fulfillmentColumns = `p.status,p.amount,p.is_test,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
+const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
   (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision`;
@@ -44,13 +45,15 @@ function fulfillment(row: Fulfillment) {
   return { paid, complete, snapshot: { ...snapshot, amount: row.amount } };
 }
 
-export function presentOrder(row: OrderRow): ServiceOrder {
+export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const result = fulfillment(row);
-  return { ...result, id: row.id, documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
-    signatureReady: result.paid && Boolean(row.has_signature), videoFileReady: result.paid && Boolean(row.video_upload_id),
-    videoUrl: result.paid ? row.video_url : null,
-    consultationAt: result.paid ? row.consultation_at : null, timezone: result.paid ? row.consultation_timezone : null,
-    meetingUrl: result.paid && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
+  const review = summary(row,actor);
+  const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
+  return { ...result, review, id: row.id, documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
+    signatureReady: Boolean(canAccess) && Boolean(row.has_signature), videoFileReady: Boolean(canAccess) && Boolean(row.video_upload_id),
+    videoUrl: canAccess ? row.video_url : null,
+    consultationAt: canAccess ? row.consultation_at : null, timezone: canAccess ? row.consultation_timezone : null,
+    meetingUrl: canAccess && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
     consultationStatus: result.paid ? row.consultation_status : 'unpaid', version: row.fulfillment_revision };
 }
 
@@ -64,9 +67,9 @@ export async function attachOrder(doc: Contract, owner: string): Promise<Contrac
 }
 
 export async function latestServiceOrder(documentId: string, owner: string) {
-  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p WHERE p.document_id=? AND p.owner=?
+  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p LEFT JOIN order_reviews r ON r.order_id=p.id WHERE p.document_id=? AND p.owner=?
     ORDER BY p.created_at DESC,p.rowid DESC LIMIT 1`).bind(documentId, owner).first<OrderRow>();
-  return row ? presentOrder(row) : undefined;
+  return row ? presentOrder(row,owner) : undefined;
 }
 
 export async function latestServiceOrderSummaries(documentIds: string[], owner: string) {
@@ -74,12 +77,12 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
   if (!documentIds.length) return orders;
   const rows = env.DB.prepare(`SELECT p.document_id,${fulfillmentColumns} FROM json_each(?) ids JOIN payment_orders p
     ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
-                ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1)`).bind(JSON.stringify(documentIds), owner).all();
+                ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1) LEFT JOIN order_reviews r ON r.order_id=p.id`).bind(JSON.stringify(documentIds), owner).all();
   for (const row of rows.results as (Fulfillment & { document_id: string })[]) {
     const { paid, complete, snapshot } = fulfillment(row);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
-      paid, complete, snapshot:{name:snapshot.name,amount:snapshot.amount},
+      paid, complete, review:summary(row), snapshot:{name:snapshot.name,amount:snapshot.amount},
       videoReady:paid && snapshot.video && Boolean(row.has_video),
       signatureReady:paid && snapshot.signature && Boolean(row.has_signature),
       consultationStatus:paid && snapshot.consultationMinutes>0 ? row.consultation_status : null,
@@ -89,21 +92,22 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
 }
 
 export function getServiceOrder(id: string, userId: string, operator = false) {
-  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p WHERE p.id=? AND
+  const row = env.DB.prepare(`SELECT ${orderColumns} FROM payment_orders p LEFT JOIN order_reviews r ON r.order_id=p.id WHERE p.id=? AND
     (p.owner=? OR (?=1 AND ${operatorOrders}))`).bind(id, userId, Number(operator)).first<OrderRow>();
   if (!row) throw new HttpError(404, 'Заказ не найден.');
   return row;
 }
 
-export function listOperatorOrders() {
+export function listOperatorOrders(actor:string) {
   const rows = env.DB.prepare(`SELECT ${orderColumns},d.title,a.email FROM payment_orders p
-    LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner LEFT JOIN accounts a ON a.id=p.owner
+    LEFT JOIN order_reviews r ON r.order_id=p.id LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner LEFT JOIN accounts a ON a.id=p.owner
     WHERE ${operatorOrders} ORDER BY p.created_at DESC,p.rowid DESC`).all();
   return (rows.results as (OrderRow & { email: string | null; title: string | null })[])
-    .map(row => ({ ...presentOrder(row), email: row.email || '', title: row.title || 'Удалённый договор' }));
+    .map(row => ({ ...presentOrder(row,actor), email: row.email || '', title: row.title || 'Удалённый договор' }));
 }
 
 export function signedDocument(id: string, owner: string, operator: boolean) {
+  if(operator && !env.DB.prepare('SELECT 1 FROM payment_orders WHERE id=? AND owner=?').bind(id,owner).first())requireReviewOperator(id,owner);
   const row = env.DB.prepare(`SELECT p.signature_file FROM payment_orders p
     WHERE p.id=? AND (p.owner=? OR ?=1) AND p.status IN ${paidSql}
     AND json_extract(p.package_snapshot,'$.signature')=1 AND p.signature_file IS NOT NULL`)
@@ -112,7 +116,13 @@ export function signedDocument(id: string, owner: string, operator: boolean) {
   return row.signature_file;
 }
 
-export function operatorDocument(id: string) {
+export function operatorDocument(id: string,actor:string) {
+  if(env.DB.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(id).first()){
+    const frozen=getReview(id,actor).snapshot;
+    if(!frozen)throw new HttpError(404,'Документ ещё не передан.');
+    requireReviewOperator(id,actor);
+    return {...frozen,facts:{}};
+  }
   const row = env.DB.prepare(`SELECT d.body FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
     WHERE p.id=? AND p.status IN ${paidSql} AND json_extract(p.package_snapshot,'$.signature')=1`).bind(id).first<{body:string}>();
   if (!row) throw new HttpError(404, 'Документ не найден.');
@@ -145,12 +155,15 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     } else if (!isOrderOperator(actor)) {
       return new HttpError(403,'Недостаточно прав для выполнения заказа.');
     }
+    if(change.action!=='accept')requireReviewOperator(id,actor);
     const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
       WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql} ${requiredPackage}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
+    if(update.meta.changes && change.action==='signature')
+      db.prepare("UPDATE order_reviews SET state='issued' WHERE order_id=? AND reviewer_id=?").bind(id,actor).run();
     // Publishing the link retires both the current file and pending uploads in the same transaction.
     if (update.meta.changes && change.action === 'video') {
       db.prepare('DELETE FROM order_video_uploads WHERE order_id=?').bind(id).run();

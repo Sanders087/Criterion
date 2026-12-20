@@ -9,6 +9,7 @@ import {ApiError,asClientError,requestJson,requestResponse,signInPath,type Clien
 import {RevisionPreview} from '../components/revision-preview';
 import {CriterionError} from '../components/criterion-error';
 import {PackageCheckout,PackagesOverview,OrderResults} from '../components/criterion-packages';
+import {OrderReview} from '../components/order-review';
 import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
 import {AuthDialog} from '../components/criterion-auth';
@@ -324,6 +325,31 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
    await load();
   });
  }
+ async function submitReview(number:number,requestId:string){
+  const order=doc?.order;
+  if(!doc||!order?.paid||order.review?.status!=='waiting'||docDirty||pendingRevision||locked)return;
+  await run('Передаём договор Андрею',async()=>{
+   try {
+    const {review}=await api<{review:NonNullable<ServiceOrder['review']>}>(
+     '/api/service-orders/'+encodeURIComponent(order.id)+'/review','save','POST',
+     {number,revision:doc.revision,requestId}
+    );
+    if(!review||review.status==='waiting'||review.number!==number)
+     throw new ApiError(409,'Обновите статус заказа и проверьте отправленную версию.');
+    setDoc(current=>current?.order?.id===order.id?{...current,order:{...current.order,review}}:current);
+   } catch(cause) {
+    // Another tab may have sent a different version, changed the text or received a refund.
+    if(cause instanceof ApiError&&[403,404,409].includes(cause.status)){
+     const current=await api('/api/documents/'+encodeURIComponent(doc.id),'open').catch(()=>undefined);
+     if(current){
+      sync(current);
+      if(current.order?.id===order.id&&current.order.review?.number===number)return;
+     }
+    }
+    throw cause;
+   }
+  });
+ }
  async function refreshOrder(){
   if(!doc?.order)return;
   await run('Обновляем заказ',async()=>{
@@ -384,14 +410,20 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
    <div className="bottom-line"><Mark small/><span>Ясные условия — основа хороших отношений.</span><span>Criterion {APP_VERSION}</span></div>
   </div>}
   {view==='document'&&doc&&<div className="document-workspace">
-   <div className="document-top"><div><button className="back-link" onClick={()=>navigate(state?.user?'documents':'home')}><ArrowLeft size={15}/>К документам</button><h1>{doc.title}</h1><div className="document-meta"><span className={`status ${doc.stage}`}>{locked?'Предпросмотр':stages[doc.stage]}</span><span>{demo?'Пример · вымышленные данные':saved?<><CheckCheck size={14}/>{guestId===doc.id?'Гостевой черновик · 24 часа':'Сохранено'}</>:'Есть несохранённые изменения'}</span>{doc.versions.length>0&&<span>Версия {doc.versions.at(-1)?.number}</span>}</div></div><div className="doc-actions">{doc.sections.length>0&&!locked&&<><button data-guide="download-document" className="button secondary" onClick={()=>exportDoc('docx')} disabled={!!busy||docDirty}><Download size={16}/>Word</button><button className="icon-button bordered" aria-label="Печать или сохранить в PDF" title="Печать / PDF" onClick={()=>window.print()} disabled={docDirty}><Printer size={18}/></button></>}<button className="icon-button bordered" aria-label="Удалить документ" onClick={()=>setConfirm('delete')} disabled={!!busy}><Trash2 size={17}/></button></div></div>
+   <div className="document-top"><div><button className="back-link" onClick={()=>navigate(state?.user?'documents':'home')}><ArrowLeft size={15}/>К документам</button><h1>{doc.title}</h1><div className="document-meta"><span className={`status ${doc.stage}`}>{locked?'Предпросмотр':doc.order?.paid&&doc.order.review?.status==='waiting'?'Выберите версию':stages[doc.stage]}</span><span>{demo?'Пример · вымышленные данные':saved?<><CheckCheck size={14}/>{guestId===doc.id&&!doc.order?.paid?'Гостевой черновик · 24 часа':'Сохранено'}</>:'Есть несохранённые изменения'}</span>{doc.versions.length>0&&<span>Версия {doc.versions.at(-1)?.number}</span>}</div></div><div className="doc-actions">{doc.sections.length>0&&!locked&&<><button data-guide="download-document" className="button secondary" onClick={()=>exportDoc('docx')} disabled={!!busy||docDirty}><Download size={16}/>Word</button><button className="icon-button bordered" aria-label="Печать или сохранить в PDF" title="Печать / PDF" onClick={()=>window.print()} disabled={docDirty}><Printer size={18}/></button></>}<button className="icon-button bordered" aria-label="Удалить документ" onClick={()=>setConfirm('delete')} disabled={!!busy}><Trash2 size={17}/></button></div></div>
    <div className="steps">{[['01','Условия'],['02','Черновик'],['03','Проверка'],['04','Документ']].map(([n,t],i)=>{const current=currentStep??0;return <div key={n} className={i===current?'current':i<current?'complete':''}><span>{i<current?<Check size={14}/>:n}</span>{t}{i<3&&<div/>}</div>})}</div>
    {pendingRevision&&<RevisionPreview key={doc.id+':'+pendingRevision.id} documentId={doc.id}
     preview={pendingRevision} sections={doc.sections} busy={!!busy}
     error={error?.operation==='revise'?error:null}
     onConfirm={acceptedIds=>action('resolveRevision',{previewId:pendingRevision.id,acceptedIds})}/>}
    {paymentNotice&&<div className="info-strip" role="status"><Info size={16}/>{paymentNotice}</div>}
-   {doc.order?.paid&&<OrderResults order={doc.order} busy={!!busy} onAccept={acceptConsultation} onRefresh={refreshOrder}/>}
+   {doc.order&&!locked&&doc.order.paid&&<OrderResults order={doc.order} busy={!!busy} onAccept={acceptConsultation} onRefresh={refreshOrder}>
+    <OrderReview key={doc.order.id} doc={doc} order={doc.order} busy={!!busy} onSubmit={submitReview}
+     blocked={pendingRevision?'Сначала примите или отклоните правки ИИ.':
+      edit||!saved?'Сохраните изменения или отмените редактирование перед отправкой.':
+      previewVersion!==null?'Закройте просмотр истории и выберите версию здесь.':undefined}/>
+   </OrderResults>}
+   {/* Переписка по заказу размещается вне платного блока, чтобы оставаться доступной после возврата. */}
    {demo&&<div className="info-strip"><Info size={16}/>Демонстрационный договор: все стороны и реквизиты вымышлены. Можно редактировать и скачивать. Изменения действуют только до закрытия страницы.</div>}
    {!doc.sections.length?<div className="interview-layout"><section className="interview-panel"><div className="panel-heading"><div><div className="eyebrow">ШАГ 01 · {doc.mode==='ai'?'ИНТЕРВЬЮ':'АНКЕТА'}</div><h2>{doc.mode==='ai'?'Расскажите о договорённости':'Соберём основные условия'}</h2></div><span className="round-icon">{doc.mode==='ai'?<Sparkles size={19}/>:<Pencil size={19}/>}</span></div>
     {doc.mode==='form'?<>{state?.aiPaused&&<p role="status">Пока можно заполнить и сохранить анкету. Составление черновика временно приостановлено.</p>}<p className="muted intro">Заполняйте только то, что уже согласовано. Неизвестные сведения будут отмечены в черновике.</p><div className="form-step-tabs">{['Стороны и задача','Деньги и сроки','Важные детали','Реквизиты'].map((t,i)=><button key={t} onClick={()=>setFormStep(i)} className={formStep===i?'active':''}>{i+1}. {t}</button>)}</div><div data-guide="form-fields" className="form-fields">{fields(doc.kind).filter(f=>f.group===formStep).map(f=><label className="field" key={f.key}><span>{f.label}</span><textarea rows={['subject','payment','acceptance','detailsA','detailsB'].includes(f.key)?3:2} maxLength={6000} placeholder={f.placeholder} value={facts[f.key]||''} onChange={e=>{setFacts({...facts,[f.key]:e.target.value});setSaved(false)}}/></label>)}{formStep===2&&<label className="field"><span>Что ещё важно учесть?</span><textarea rows={4} maxLength={15000} placeholder="Особые пожелания и обстоятельства. В режиме анкеты они сохранятся как заметка для проверки." value={context} onChange={e=>{setContext(e.target.value);setSaved(false)}}/></label>}</div><div className="form-footer"><button className="text-button" onClick={()=>run('Сохраняем',saveForm)} disabled={saved||!!busy}><Check size={16}/>Сохранить</button>{formStep<3?<button className="button primary" disabled={!!busy} onClick={()=>run('Сохраняем условия',async()=>{await saveForm();setFormStep(formStep+1)})}>Продолжить<ArrowRight size={16}/></button>:<button data-guide="draft-next" className="button primary" disabled={!!busy||state?.aiPaused} onClick={()=>action('generate')}>Составить черновик<ArrowRight size={16}/></button>}</div></>:<><div className="chat-messages">{doc.messages.map(m=><div key={m.id} className={`chat-message ${m.role}`}><div className="chat-avatar">{m.role==='assistant'?<Mark small/>:'Вы'}</div><div><strong>{m.role==='assistant'?'Criterion':'Вы'}</strong><p>{m.text}</p></div></div>)}<div ref={scrollRef}/></div>{!documentAi&&<p role="status">Интервью временно приостановлено. Сохранённые сообщения доступны для чтения.</p>}<form data-guide="interview-input" className="chat-input" onSubmit={e=>{e.preventDefault();if(message.trim())action('message',{text:message.trim()})}}><textarea rows={3} disabled={!documentAi} placeholder="Ваш ответ или вопрос…" aria-label="Сообщение Criterion" value={message} onChange={e=>setMessage(e.target.value)} maxLength={12000}/><button className="button primary" aria-label="Отправить сообщение" disabled={!documentAi||!!busy||!message.trim()}><Send size={18}/></button></form><div className={`chat-bottom ${interviewReady?'interview-ready':''}`}><span role="status">{interviewReady?<><CheckCircle2 size={16}/><span><strong>Условия собраны — можно продолжать</strong><small>Следующий шаг — подтверждение условий, выбор пакета и оплата.</small></span></>:'Недостающие данные можно уточнить позже'}</span><button data-guide="draft-next" className={`button draft-cta ${interviewReady&&!busy?'draft-cta-ready':''}`} disabled={!documentAi||!!busy} onClick={()=>action('generate')}>Перейти к черновику<ArrowRight size={16}/></button></div></>}

@@ -154,6 +154,8 @@ export async function inTemporaryDatabase(work) {
   finally { database.close(); }
 }
 
+export function isProbeDatabase() { return Boolean(probeDatabase.getStore()); }
+
 export function getDatabase() {
   const temporary = probeDatabase.getStore();
   if (temporary) return temporary;

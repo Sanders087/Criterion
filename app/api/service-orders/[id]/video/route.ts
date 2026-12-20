@@ -72,7 +72,7 @@ export const PATCH = apiRoute(path, async (req:Request, context:Context) => {
   const {uploadId:id} = z.object({uploadId}).strict().parse(await readBody(req));
   const orderId = (await context.params).id;
   publishVideo(orderId,actor,id);
-  return json(presentOrder(getServiceOrder(orderId,actor,true)));
+  return json(presentOrder(getServiceOrder(orderId,actor,true),actor));
 });
 
 async function play(req:Request, context:Context) {

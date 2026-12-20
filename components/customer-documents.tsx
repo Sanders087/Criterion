@@ -36,6 +36,17 @@ function packageFor(doc:DocumentSummary) {
   return selected||doc.order?.snapshot;
 }
 
+function documentStage(doc:DocumentSummary) {
+  const review=doc.order?.paid&&doc.billingState!=='refunded'?doc.order.review:undefined;
+  switch(review?.status){
+    case 'waiting': return {stage:'ready',label:'Выберите версию'};
+    case 'submitted': return {stage:'review',label:'Передано Андрею'};
+    case 'working': return {stage:'review',label:'Андрей проверяет договор'};
+    case 'issued': return {stage:'final',label:'Договор проверен'};
+    default: return {stage:doc.stage,label:stageLabels[doc.stage]};
+  }
+}
+
 function Delivery({doc}:{doc:DocumentSummary}) {
   const order=doc.order;
   const paidLabel=doc.isTest?'Тестовая оплата подтверждена':'Оплачено';
@@ -46,7 +57,8 @@ function Delivery({doc}:{doc:DocumentSummary}) {
     return doc.billingState==='unpaid'&&(doc.selectedPackage||doc.stage==='review')
       ? <span className="cdoc-pending">Ожидает оплаты</span> : null;
   }
-  const results=[
+  const results=order.review?.status==='waiting'?['Отправьте договор на проверку']:[
+    order.review?.number?'На проверку отправлена версия '+order.review.number:'',
     order.signatureReady?'Подписанный PDF готов':'', order.videoReady?'Видеоразбор готов':'',
     order.consultationStatus?consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
@@ -61,8 +73,9 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
   const prefix=useId();
   const normalized=query.trim().toLocaleLowerCase('ru-RU');
   const matched=documents.filter(doc=>{
-    if (filter==='work' && doc.stage!=='interview' && doc.stage!=='ready') return false;
-    if ((filter==='review'||filter==='final') && doc.stage!==filter) return false;
+    const {stage}=documentStage(doc);
+    if (filter==='work' && stage!=='interview' && stage!=='ready') return false;
+    if ((filter==='review'||filter==='final') && stage!==filter) return false;
     const kind=KINDS.find(item=>item.id===doc.kind);
     const searchable=[doc.title,kind?.name,packageFor(doc)?.name];
     return !normalized||searchable.some(value=>value?.toLocaleLowerCase('ru-RU').includes(normalized));
@@ -91,6 +104,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
       {matched.map((doc,index)=>{
         const titleId=prefix+'-'+index;
         const pack=packageFor(doc);
+        const {stage,label}=documentStage(doc);
         const kind=KINDS.find(item=>item.id===doc.kind);
         return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId}
           onClick={()=>remember(doc.id)}>
@@ -98,7 +112,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
             <strong id={titleId}>{doc.title}</strong>
             <small>{doc.isTest?'Тестовый заказ · ':''}{pack ? pack.name+(doc.isTest?' · без списания':' · '+rubles(pack.amount)) : kind?.name}</small>
           </div></div>
-          <div className="cdoc-status"><span className="cdoc-stage" data-stage={doc.stage}>{stageLabels[doc.stage]}</span><Delivery doc={doc}/></div>
+          <div className="cdoc-status"><span className="cdoc-stage" data-stage={stage}>{label}</span><Delivery doc={doc}/></div>
           <time className="cdoc-date" dateTime={doc.updatedAt}>{dates.format(new Date(doc.updatedAt))}</time>
           <ChevronRight className="cdoc-arrow" size={17} aria-hidden="true"/>
         </a>;

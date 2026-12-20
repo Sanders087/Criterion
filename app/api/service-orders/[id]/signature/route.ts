@@ -19,7 +19,7 @@ export const PUT = apiRoute(path, async (req: Request, context: Context) => {
   const user = await identity();
   if (!isOrderOperator(user.userId) || !sameOrigin(req)) throw new HttpError(403, 'Недостаточно прав.');
   const { id } = await context.params;
-  const order = presentOrder(getServiceOrder(id, user.userId, true));
+  const order = presentOrder(getServiceOrder(id, user.userId, true),user.userId);
   if (!order.paid || !order.snapshot.signature) throw new HttpError(409, 'Подпись недоступна для этого заказа.');
   const header = req.headers.get('x-order-version') || '';
   const version = Number(header);
@@ -42,6 +42,6 @@ export const PUT = apiRoute(path, async (req: Request, context: Context) => {
   const bytes = Buffer.concat(chunks, size);
   if (!/^%PDF-\d\.\d/.test(bytes.subarray(0, 8).toString('latin1'))) throw new HttpError(400, 'Файл не является PDF.');
   updateServiceOrder(id, version, user.userId, { action: 'signature', bytes });
-  return json(presentOrder(getServiceOrder(id, user.userId, true)));
+  return json(presentOrder(getServiceOrder(id, user.userId, true),user.userId));
 });
 export const { POST, PATCH, DELETE, OPTIONS } = apiDefaults(path, ['GET','PUT']);

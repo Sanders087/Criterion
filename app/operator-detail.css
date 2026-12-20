@@ -36,6 +36,14 @@
   color: #c1d3e6; font-size: 11px; font-weight: 500;
 }
 .opd-state-done {color: var(--green); border-color: #427769; background: #19332f;}
+.opd-deadline {display: grid; gap: 2px; min-width: 0; font-size: 12px; line-height: 1.45; color: var(--muted);}
+.opd-deadline[data-urgency=soon] span {color: #f1c991;}
+.opd-deadline[data-urgency=overdue] span {color: #ffaba5;}
+.operator-detail .opd-review > p {margin: 0; line-height: 1.6; font-size: 14px; color: var(--muted);}
+.opd-preview {padding: 14px 16px; border-left: 2px solid var(--accent); background: var(--field); overflow-wrap: anywhere;}
+.operator-detail .opd-preview strong {font-size: 14px; font-weight: 500;}
+.operator-detail .opd-preview p {margin: 8px 0 0; white-space: pre-line; font-size: 13px; line-height: 1.6; color: var(--muted);}
+.opd-review .opd-actions {margin-top: 16px;}
 .opd-files,.opd-actions {display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: center;}
 .opd-files {padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line);}
 .operator-detail .button {gap: 7px;}

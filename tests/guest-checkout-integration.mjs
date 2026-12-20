@@ -44,7 +44,7 @@ const app=await createTestApp({fetchMock:mock,bindings:{
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_PUBLIC_URL:origin,
   TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',
   TBANK_PAYMENT_OBJECT:'intellectual_activity',
-  CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',
+  CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',CRITERION_REVIEWER_ID:'operator',
   CRITERION_SIGNATURE_TERMS:'Тестовая подпись.',CRITERION_VIDEO_TERMS:'Тестовое видео.',
   CRITERION_CONSULTATION_TERMS:'Тестовая консультация.',
 }});
@@ -124,6 +124,7 @@ async function waitForWord(orderId){
 try{
   db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
     .bind('operator','operator@example.test','credential','salt','recovery',Date.now()).run();
+  db.prepare("UPDATE accounts SET email_verified_at=? WHERE id='operator'").bind(Date.now()).run();
   const first=await draft('PRIVATE_FIRST_ORDER');
   const second=await draft('PRIVATE_SECOND_ORDER','video');
   const checkout={...first.choice,receiptEmail:email};
@@ -140,6 +141,7 @@ try{
   for(const field of ['password_hash','salt','recovery_hash'])assert.equal(customer[field],'');
   const order=orderFor(first.documentId), saved=registration(order.id);
   assert.equal(order.status,'NEW');
+  assert.equal(db.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(order.id).first(),null);
   assert.equal((await started.json()).document.billing.activePayment.deliveryEmail,email);
   await request('/api/payments/checkout',first.cookie,{...checkout,receiptEmail:'changed@example.test'},409);
   assert.equal(account('changed@example.test'),null);
@@ -247,6 +249,12 @@ try{
   db.prepare('UPDATE payment_orders SET checked_at=0 WHERE id=?').bind(secondOrder.id).run();
   const paid=await (await request('/api/payments/status',second.cookie,{documentId:second.documentId})).json();
   assert.equal(paid.document.billing.locked,false);
+  assert.equal(paid.document.order.review.status,'waiting');
+  const reviewPath='/api/service-orders/'+secondOrder.id+'/review';
+  const reviewBody={requestId:randomUUID(),number:1,revision:paid.document.revision};
+  await request(reviewPath,first.cookie,reviewBody,[401,403,404]);
+  const handoff=await (await request(reviewPath,second.cookie,reviewBody)).json();
+  assert.equal(handoff.review.status,'submitted');
   assert.equal((await waitState(secondOrder.id,'pending')).cleared,0);
   assert.equal(db.prepare('SELECT last_error FROM contract_mail WHERE order_id=?').bind(secondOrder.id).first().last_error,'MAIL_OUTCOME_UNKNOWN');
   const sent=mail.find(m=>m.key===key);
@@ -266,6 +274,9 @@ try{
   const synced=await (await request('/api/workspace',customerCookie)).json();
   assert.ok(synced.documents.some(d=>d.id===second.documentId));
   await request(second.path,second.cookie,undefined,[401,403,404]);
+  await request(reviewPath,second.cookie,undefined,[401,403,404]);
+  const frozen=await (await request(reviewPath,customerCookie)).json();
+  assert.equal(frozen.snapshot.sections[1].content,'PRIVATE_SECOND_ORDER');
 
   // A separate receipt address on a signed-in checkout must never receive the document.
   const third=await draft('PRIVATE_SIGNED_IN_ORDER','consultation');

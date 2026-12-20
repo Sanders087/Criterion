@@ -156,6 +156,9 @@ async function testVideoPurchase(admin,customer,fixture) {
   await results.getByText('Тестовая оплата подтверждена',{exact:false}).waitFor();
   assert.equal(await customer.getByRole('button',{name:'Внести правки с ИИ'}).count(),0);
 
+  await results.getByRole('checkbox',{name:/Подтверждаю выбор версии/}).check();
+  await results.getByRole('button',{name:'Отправить Андрею'}).click();
+  await results.getByRole('button',{name:'Открыть отправленную версию'}).waitFor();
   await tab(admin,'Мои задачи');
   await admin.getByRole('button',{name:'Открыть задачу — '+documentTitle,exact:true}).click();
   await admin.getByText('Тестовый заказ · без списания',{exact:true}).waitFor();
@@ -197,7 +200,7 @@ async function testVideoPurchase(admin,customer,fixture) {
 }
 try {
   app=await createTestApp({localOrigin:true,bindings:{
-    CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
+    CRITERION_REVIEWER_ID:'admin', CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
   }});
   const db=app.database(),now=Date.now();
   for(const role of ['customer','support','operator','admin','managed']){

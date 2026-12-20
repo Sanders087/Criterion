@@ -1,13 +1,16 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronRight, Clock3, FileSearch, FileText, ListFilter, RefreshCw, Search } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowRight, ChevronRight, Clock3, FileSearch, FileText, Layers, ListFilter, RefreshCw, Search } from 'lucide-react';
 import { asClientError, requestJson, type ApiError } from '../lib/criterion/client-session';
-import type { TaskFilter, TaskPage, TaskStep, TaskSummary } from '../lib/criterion/admin-tasks';
+import type { TaskFilter, TaskPackage, TaskPage, TaskSort, TaskStep, TaskSummary } from '../lib/criterion/admin-tasks';
 import { CriterionError } from './criterion-error';
-import { OperatorTaskDetail } from './operator-task-detail';
+import { OperatorTaskDetail, ReviewDeadline } from './operator-task-detail';
 import '../app/operator-queue.css';
 
 const stepLabels: Record<TaskStep, string> = {
+  version: 'Ожидает выбора версии',
+  submitted: 'Передан на проверку',
+  working: 'На проверке',
   signature: 'Выдать подписанный PDF',
   video: 'Выдать видео',
   offer: 'Предложить время',
@@ -25,16 +28,16 @@ const timeFormat = new Intl.DateTimeFormat('ru-RU', {
   hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow',
 });
 
-function requestQueue(stage: TaskFilter, q: string, page: number, signal: AbortSignal) {
+function requestQueue(stage: TaskFilter, packageId: TaskPackage, sort: TaskSort, q: string, page: number, signal: AbortSignal) {
   if (q) return requestJson<TaskPage>('/api/admin/tasks', {
     method:'POST', cache:'no-store', signal, headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({stage,q,page}),
+    body:JSON.stringify({stage,packageId,sort,q,page}),
   }, 'open');
-  const params = new URLSearchParams({stage, page: String(page)});
+  const params = new URLSearchParams({stage, packageId, sort, page: String(page)});
   return requestJson<TaskPage>('/api/admin/tasks?'+params, {cache:'no-store', signal}, 'open');
 }
 
-function TaskRow({task,open}:{task:TaskSummary;open:()=>void}) {
+function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) {
   const appointment = task.appointment && ['waiting','scheduled','reschedule','finish'].includes(task.step)
     ? new Date(task.appointment) : null;
   return <article className="op-queue-row">
@@ -45,6 +48,8 @@ function TaskRow({task,open}:{task:TaskSummary;open:()=>void}) {
     <div className="op-queue-package">{task.packageName}</div>
     <div className="op-queue-stage">
       <span className="op-queue-status" data-step={task.step}>{stepLabels[task.step]}</span>
+      {task.dueAt!=null && !['done','refunded'].includes(task.step) &&
+        <ReviewDeadline dueAt={task.dueAt} asOf={asOf} dueSoon={task.dueSoon}/>}
       {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
     </div>
     <div className="op-queue-payment"><span>{task.isTest?'Тестовый заказ · подтверждён ':'Оплачен '}</span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
@@ -59,6 +64,8 @@ type ReadResult = {key:string; data?:TaskPage; error?:ApiError};
 
 export function AdminTasks() {
   const [filter, setFilter] = useState<TaskFilter>('active');
+  const [packageId,setPackageId] = useState<TaskPackage>('all');
+  const [sort,setSort] = useState<TaskSort>('priority');
   const [input, setInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -68,16 +75,16 @@ export function AdminTasks() {
   const returnToTask = useRef<string|null>(null);
   const list = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const key = JSON.stringify([filter,search,page,refresh]);
+  const key = JSON.stringify([filter,packageId,sort,search,page,refresh]);
   const current = result?.key === key ? result : null;
 
   useEffect(() => {
     const request = new AbortController();
-    requestQueue(filter,search,page,request.signal)
+    requestQueue(filter,packageId,sort,search,page,request.signal)
       .then(data => {if (!request.signal.aborted) setResult({key,data});})
       .catch(cause => {if (!request.signal.aborted) setResult({key,error:asClientError(cause,'open')});});
     return () => request.abort();
-  }, [filter,search,page,key]);
+  }, [filter,packageId,sort,search,page,key]);
 
   useEffect(() => {
     if (selected || !current || !returnToTask.current) return;
@@ -93,7 +100,7 @@ export function AdminTasks() {
 
   const data = current?.data;
   function reset() {
-    setInput('');setSearch('');setFilter('active');setPage(1);
+    setInput('');setSearch('');setFilter('active');setPackageId('all');setSort('priority');setPage(1);
     searchInput.current?.focus();
   }
   return <section ref={list} className="op-queue" aria-label="Очередь исполнения">
@@ -116,12 +123,29 @@ export function AdminTasks() {
             maxLength={254} value={input} onChange={event=>setInput(event.target.value)}/>
         </span>
       </label>
-      <label className="op-queue-filter">
+      <label className="op-queue-filter op-queue-package-filter">
+        <span>Пакет</span><span className="op-queue-field"><Layers size={16} aria-hidden="true"/>
+          <select value={packageId} onChange={event=>{setPackageId(event.target.value as TaskPackage);setPage(1);}}>
+            <option value="all">Все пакеты</option>
+            <option value="video">Видеоразбор</option>
+            <option value="consultation">Консультация</option>
+          </select>
+        </span>
+      </label>
+      <label className="op-queue-filter op-queue-step-filter">
         <span>Этап исполнения</span><span className="op-queue-field"><ListFilter size={16} aria-hidden="true"/>
           <select value={filter} onChange={event=>{setFilter(event.target.value as TaskFilter);setPage(1);}}>
-            <option value="active">В работе</option>
+            <option value="active">Все активные</option>
             {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>{text}</option>)}
             <option value="all">Все заказы с услугами</option>
+          </select>
+        </span>
+      </label>
+      <label className="op-queue-filter op-queue-sort">
+        <span>Сортировка</span><span className="op-queue-field"><ArrowDownWideNarrow size={16} aria-hidden="true"/>
+          <select value={sort} onChange={event=>{setSort(event.target.value as TaskSort);setPage(1);}}>
+            <option value="priority">Сначала срочные</option>
+            <option value="activity">По активности</option>
           </select>
         </span>
       </label>
@@ -133,13 +157,13 @@ export function AdminTasks() {
     {data && data.items.length === 0 && <div className="op-queue-empty">
       <FileSearch size={28} aria-hidden="true"/>
       <p role="status">По выбранным условиям задач нет.</p>
-      {(search || filter!=='active' || page>1) && <button className="button secondary" type="button" onClick={reset}>Сбросить фильтры</button>}
+      {(search || filter!=='active' || packageId!=='all' || page>1) && <button className="button secondary" type="button" onClick={reset}>Сбросить фильтры</button>}
     </div>}
     {data && data.items.length > 0 && <div className="op-queue-list">
       <div className="op-queue-columns" aria-hidden="true">
         <span>Договор и клиент</span><span>Пакет</span><span>Следующее действие</span><span>Дата оплаты</span>
       </div>
-      {data.items.map(task=><TaskRow key={task.id} task={task} open={()=>setSelected(task.id)}/>)}
+      {data.items.map(task=><TaskRow key={task.id} task={task} asOf={data.asOf} open={()=>setSelected(task.id)}/>)}
     </div>}
     {data && (page>1 || data.hasMore) && <nav className="op-queue-pages" aria-label="Страницы очереди">
       <button className="button secondary" type="button" disabled={page<=1} onClick={()=>setPage(n=>n-1)}>Назад</button>

@@ -127,6 +127,13 @@
       "when": 1797768967793,
       "tag": "0017_contract_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797769852574,
+      "tag": "0018_order_review",
+      "breakpoints": true
     }
   ]
 }

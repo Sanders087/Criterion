@@ -1,3 +1,4 @@
+import {openOrderReview} from './order-review';
 import { env } from '../runtime';
 import { adminRoles, recordAdminAction } from './admin-access';
 import { HttpError } from './app-error';
@@ -112,6 +113,7 @@ export function changeTestOrder(actor: string, orderId: string, action: TestActi
         WHERE id=? AND is_test=1`).bind(BANK_RANK.CONFIRMED,Date.now(),orderId).run();
       db.prepare("UPDATE documents SET billing_state='paid' WHERE id=? AND owner=? AND is_test=1")
         .bind(order.document_id,order.owner).run();
+      openOrderReview(orderId,Date.now());
       recordAdminAction(actor,'test_order.confirmed',orderId);
     }
     return result;

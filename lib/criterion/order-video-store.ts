@@ -1,3 +1,4 @@
+import {requireReviewOperator} from './order-review';
 import { env } from '../runtime';
 import { HttpError } from './app-error';
 import { isOrderOperator } from './service-orders';
@@ -16,6 +17,7 @@ export function startVideo(orderId: string, actor: string, version: number, size
   const db = env.DB;
   const result = db.writeTransaction(() => {
     if (!isOrderOperator(actor)) return new HttpError(403, 'Недостаточно прав.');
+    requireReviewOperator(orderId,actor);
     const order = db.prepare(`SELECT fulfillment_revision AS revision FROM payment_orders p WHERE p.id=? AND ${paidVideo}`)
       .bind(orderId).first<{revision:number}>();
     if (!order) return new HttpError(409, 'Выдача видео недоступна для этого заказа.');
@@ -41,6 +43,7 @@ export function startVideo(orderId: string, actor: string, version: number, size
 }
 
 function uploadFor(orderId: string, actor: string, uploadId: string): Upload | HttpError {
+  requireReviewOperator(orderId,actor);
   const upload = env.DB.prepare(`SELECT u.id,u.size,u.mime,u.version,u.created_at,p.fulfillment_revision AS revision,p.video_upload_id AS current
     FROM order_video_uploads u JOIN payment_orders p ON p.id=u.order_id
     WHERE u.id=? AND u.order_id=? AND u.actor=? AND ${paidVideo}`)
@@ -100,6 +103,8 @@ export function publishVideo(orderId: string, actor: string, id: string) {
 }
 
 export function readableVideo(orderId: string, actor: string) {
+  if(isOrderOperator(actor) && !env.DB.prepare('SELECT 1 FROM payment_orders WHERE id=? AND owner=?').bind(orderId,actor).first())
+    requireReviewOperator(orderId,actor);
   const file = env.DB.prepare(`SELECT u.id,u.mime,u.size,u.version+1 AS publishedVersion,
     p.fulfillment_revision AS orderVersion FROM payment_orders p
     JOIN order_video_uploads u ON u.id=p.video_upload_id AND u.order_id=p.id

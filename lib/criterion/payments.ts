@@ -1,3 +1,4 @@
+import {openOrderReview} from './order-review';
 import {queuePaidWord,cancelPaidWord,kickContractMail} from './contract-mail';
 import {registerCheckout} from './checkout-email';
 import { recordServerGoal } from '../server/metrika-goals';
@@ -156,6 +157,7 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
           db.prepare("UPDATE documents SET billing_state='refunded' WHERE id=? AND owner=? AND billing_state IN ('unpaid','paid')")
             .bind(current.document_id,current.owner).run();
         }
+        if (granted) openOrderReview(current.id,Date.now());
         if (granted && status==='CONFIRMED') queuePaidWord(db,current.id);
         if (status==='REFUNDED') cancelPaidWord(db,current.id);
         // An earlier intermediate reply can arrive after a failed confirmation.
