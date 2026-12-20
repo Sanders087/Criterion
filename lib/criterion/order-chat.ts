@@ -1,3 +1,4 @@
+import {getServiceOrder,presentOrder} from './service-orders';
 import {env} from '../runtime';
 import {HttpError} from './app-error';
 import {reviewAccess} from './order-review';
@@ -45,7 +46,7 @@ function present(row:Message,refunded:boolean):ChatItem{
   return item;
 }
 
-export function readChat(id:string,actor:string,cursor:{before?:number;after?:number}):ChatPage {
+export function readChat(id:string,actor:string,cursor:{before?:number;after?:number;version?:number}):ChatPage {
   const scope=conversation(id,actor);
   const forward=cursor.after!==undefined;
   const sql=forward?'m.seq>? ORDER BY m.seq':'m.seq<? ORDER BY m.seq DESC';
@@ -53,10 +54,16 @@ export function readChat(id:string,actor:string,cursor:{before?:number;after?:nu
     .bind(id,cursor.after??cursor.before??Number.MAX_SAFE_INTEGER,pageSize+1).all().results as Message[];
   const items=rows.slice(0,pageSize).map(row=>present(row,scope.refunded));
   if(!forward)items.reverse();
-  const counts=env.DB.prepare(`SELECT coalesce(c.read_through,0) AS readThrough,${unreadSql(scope.side)} AS unread
+  const counts=env.DB.prepare(`SELECT p.fulfillment_revision AS version, coalesce(c.read_through,0) AS readThrough,${unreadSql(scope.side)} AS unread
     FROM payment_orders p LEFT JOIN order_chat_reads c ON c.order_id=p.id AND c.participant=? WHERE p.id=?`)
-    .bind(scope.side,id).first<{readThrough:number;unread:number}>()!;
-  return {items,hasMore:rows.length>pageSize,...counts,status:currentStatus(id,scope)};
+    .bind(scope.side,id).first<{version:number;readThrough:number;unread:number}>()!;
+  const {version,...receipt}=counts;
+  const page:ChatPage={items,hasMore:rows.length>pageSize,...receipt,status:currentStatus(id,scope)};
+  if(scope.side==='customer'&&!scope.refunded&&cursor.version!==undefined&&cursor.version<version){
+    const order=presentOrder(getServiceOrder(id,actor),actor);
+    if(order.snapshot.video&&order.paid)page.updatedOrder=order;
+  }
+  return page;
 }
 
 export function markRead(id:string,actor:string,seq:number){

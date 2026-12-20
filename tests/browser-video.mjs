@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {buffer as collect} from 'node:stream/consumers';
 import {isAbsolute,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
@@ -267,6 +268,56 @@ async function cancelUpload(page,order){
   }finally{unblock();await page.unroute(endpoint,intercept);}
 }
 
+async function receive(client,order,clip){
+  const item=chat(client).locator('li[data-clip="'+clip+'"]');
+  await item.waitFor();
+  await item.scrollIntoViewIfNeeded();
+  const player=item.locator('video[aria-label="Видеоразбор"]');
+  const startURL=client.url();
+  await button(item,'Воспроизвести').click();
+  await client.waitForFunction(id=>{
+    const media=document.querySelector('li[data-clip="'+id+'"] video');
+    return media?.videoWidth>0&&media.currentTime>0&&!media.muted&&media.volume>0;
+  },clip);
+  await button(item,'Пауза').click();
+  const playback=await player.evaluate(node=>({
+    source:node.currentSrc||node.src,paused:node.paused,duration:node.duration,
+    audio:node.webkitAudioDecodedByteCount>0||node.captureStream().getAudioTracks().length>0,
+  }));
+  assert.ok(playback.paused&&playback.audio,'A video with a decodable audio track must play and pause');
+  assert.ok(playback.duration>0&&playback.duration<=90);
+  assert.equal(new URL(playback.source).origin,origin);
+  assert.equal(new URL(playback.source).pathname,order.endpoint);
+  assert.equal(new URL(playback.source).searchParams.get('clip'),clip);
+  await button(item,'Выключить звук').click();
+  assert.ok(await player.evaluate(node=>node.muted));
+  await button(item,'Включить звук').click();
+  assert.equal(await player.evaluate(node=>node.muted),false);
+  assert.match(await item.innerText(),/\d:\d\d/);
+  const times=await item.locator('time[datetime]').evaluateAll(nodes=>nodes.map(node=>Date.parse(node.dateTime)));
+  assert.ok(times.some(ms=>Math.abs(ms-Date.now()-90*86400000)<=86400000),'Show the planned expiry date');
+  const [file]=await Promise.all([
+    client.waitForEvent('download'),
+    item.getByRole('link',{name:'Скачать видео',exact:true}).click(),
+  ]);
+  try{
+    const bytes=await collect(await file.createReadStream());
+    const comparison=await client.evaluate(async id=>{
+      const response=await fetch(id);
+      const hash=await crypto.subtle.digest('SHA-256',await response.arrayBuffer());
+      return {status:response.status,cache:response.headers.get('cache-control'),
+        digest:Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')};
+    },order.endpoint+'?clip='+clip);
+    assert.equal(comparison.status,200);
+    assert.match(comparison.cache,/no-store/);
+    assert.equal(bytes.toString('latin1',4,8),'ftyp');
+    assert.equal(digest(bytes),comparison.digest);
+  }finally{await file.delete();}
+  await fits(client);
+  assert.equal(client.url(),startURL);
+  assert.equal(client.context().pages().length,1);
+}
+
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE||undefined,
     args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--mute-audio']});
@@ -294,9 +345,22 @@ try{
   const uploaded=await publication(operator,client,video,selected,2);
   assert.notEqual(recorded,uploaded);
   await fits(operator);
+  await client.bringToFront();
+  // Existing chat receives both publications by polling without a manual refresh.
+  await receive(client,video,recorded);
+  await receive(client,video,uploaded);
+  const summary=client.getByRole('region',{name:'Ваш заказ',exact:true});
+  await summary.locator('video[controls]').waitFor();
+  assert.equal(await summary.getByText('Ожидает подготовки видео',{exact:true}).count(),0);
+  assert.equal(new URL(await summary.locator('video[controls]').getAttribute('src'),origin).searchParams.get('v'),'2');
+  assert.equal(await chat(client).locator('li[data-clip]').count(),2);
+  await client.reload();
+  await chat(client).locator('li[data-clip="'+uploaded+'"]').waitFor();
+  assert.equal(await chat(client).locator('li[data-clip]').count(),2);
+  await assertNoVideoControls(client);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unexpected,[]);
-  console.log('Video messages passed: private mobile capture, permission denial, clock limit, retake, cleanup, file selection, upload interruption and retry.');
+  console.log('Video messages passed: private mobile capture, permission denial, clock limit, retake, cleanup, file selection, upload interruption, retry, protected playback and downloads.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

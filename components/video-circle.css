@@ -1,0 +1,94 @@
+.order-chat .order-chat-feed li.circle-message {
+  align-self:flex-start;
+  box-sizing:border-box;
+  width:min(268px,100%);
+  padding:10px 12px 12px;
+  background:#1b2c43;
+  border:1px solid #9dbddd30;
+  border-radius:18px 18px 18px 5px;
+}
+.order-chat .order-chat-feed li.circle-message[data-mine=true] {
+  align-self:flex-end;
+  background:#18395b;
+  border-radius:18px 18px 5px 18px;
+}
+.circle-message header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:4px;
+  margin-bottom:8px;
+  font-size:13px;
+  color:var(--accent-light);
+}
+.circle-player {text-align:center}
+.circle-player .circle-track {
+  position:relative;
+  margin:auto;
+  width:min(100%,206px,24dvh);
+  aspect-ratio:1;
+  border-radius:50%;
+  isolation:isolate;
+}
+.circle-player .circle-track video {
+  display:block;
+  position:absolute;
+  inset:4px;
+  width:calc(100% - 8px);
+  height:calc(100% - 8px);
+  background:#0a1422;
+  object-fit:cover;
+  border-radius:50%;
+}
+.circle-player button, .circle-toggle span, .circle-save {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  border:0;
+  color:white;
+  cursor:pointer;
+}
+.circle-player button {
+  position:absolute;
+  border-radius:50%;
+  padding:0;
+}
+.circle-player .circle-toggle {
+  inset:0;
+  width:100%;
+  height:100%;
+  background:transparent;
+}
+.circle-toggle span, .circle-player .circle-audio, .circle-length {
+  color:white;
+  background:#071727bf;
+  border:1px solid #ffffff50;
+}
+.circle-toggle span {width:50px;height:50px;border-radius:50%}
+.circle-toggle[data-playing=true] span {opacity:.4;width:38px;height:38px}
+.circle-toggle:is(:focus-visible,:hover) span {opacity:1;background:#0b1c33}
+.circle-player .circle-audio {bottom:2%;right:3%;width:44px;height:44px;background:#102e4c}
+.circle-length {
+  position:absolute;
+  left:6%;
+  bottom:6%;
+  pointer-events:none;
+  font-variant-numeric:tabular-nums;
+  font-size:13px;
+  padding:3px 9px;
+  border-radius:14px;
+}
+.order-chat .circle-save {
+  margin:8px 0 4px;
+  gap:7px;
+  min-height:40px;
+  font-size:14px;
+  color:#ceeaff;
+  border-radius:10px;
+  background:#71acdf1f;
+  text-decoration:none;
+}
+.order-chat .circle-save:is(:hover,:focus-visible) {background:#71acdf40}
+.circle-player small {display:block;line-height:1.35}
+.order-chat .circle-player p {font-size:13px;margin:6px 0;color:var(--ink)}

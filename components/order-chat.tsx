@@ -1,16 +1,17 @@
 'use client';
 
-import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {ArrowDown, CalendarDays, CheckCircle2, Download, FileText, MessageCircle, Paperclip, Send, Video, X} from 'lucide-react';
 import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
+import {VideoCircle} from './video-circle';
 import {VideoComposer} from './video-composer';
 import {IssueDownloads} from './review-results';
 import './order-chat.css';
 
-type Props = {order:ServiceOrder; reviewer?:boolean; videoControls?:{busy:boolean;setBusy:(value:boolean)=>void;refresh:(message?:string)=>void}};
+type Props = {order:ServiceOrder; onOrder?:(order:ServiceOrder)=>void; reviewer?:boolean; videoControls?:{busy:boolean;setBusy:(value:boolean)=>void;refresh:(message?:string)=>void}};
 type Fail = (cause:ApiError)=>void;
 const statuses:Record<ChatPage['status'],string>={
   submitted:'Версия передана', working:'Договор на проверке', issued:'Договор проверен',
@@ -32,6 +33,12 @@ function Message({item,reviewer,endpoint,filesAllowed}:{
   const mine=item.author===(reviewer?'reviewer':'customer');
   const at=<time dateTime={new Date(item.at).toISOString()}>{dateFormat.format(item.at)}</time>;
   if(item.author==='system'){
+    if(item.kind==='video'&&item.video&&filesAllowed){
+      return <li className="circle-message" data-seq={item.seq} data-clip={item.video.id} data-mine={reviewer}>
+        <header><strong>{reviewer?'Вы':'Андрей'} · Видеоразбор</strong>{at}</header>
+        <VideoCircle endpoint={endpoint} clip={item.video}/>
+      </li>;
+    }
     if(item.kind==='issue'&&item.issueNumber){
       return <li className="order-chat-event" data-seq={item.seq} data-issue={item.issueNumber}>
         <FileText size={18} aria-hidden="true"/>
@@ -162,7 +169,7 @@ function Composer({endpoint,canAttach,onSent,onDenied}:{
   </form>;
 }
 
-function Conversation({order,reviewer=false,onDenied,videoControls}:Props&{onDenied:Fail}){
+function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Props&{onDenied:Fail}){
   const endpoint='/api/service-orders/'+encodeURIComponent(order.id);
   const [page,setPage]=useState<ChatPage|null>(null);
   const [problem,setProblem]=useState<ApiError|null>(null);
@@ -179,6 +186,10 @@ function Conversation({order,reviewer=false,onDenied,videoControls}:Props&{onDen
   const session=useRef<AbortController|null>(null);
   const refunded=!order.paid||order.paymentStatus==='REFUNDED'||page?.status==='refunded';
   const latest=page?.items.at(-1)?.seq??0;
+  const knownVersion=useEffectEvent(()=>onOrder&&order.snapshot.video&&!refunded?order.version:undefined);
+  const notifyOrder=useEffectEvent((next:ServiceOrder)=>{
+    if(next.id===order.id&&next.version>order.version&&!refunded)onOrder?.(next);
+  });
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -192,10 +203,15 @@ function Conversation({order,reviewer=false,onDenied,videoControls}:Props&{onDen
         // Only a GET advances the cursor. A concurrent POST response could skip incoming messages.
         for(let i=0;i<5;i++){
           const after=cursor.current;
-          const data=await requestJson<ChatPage>(endpoint+'/messages'+(after?'?after='+after:''),{
+          const query=new URLSearchParams();
+          if(after)query.set('after',String(after));
+          const version=knownVersion();
+          if(version!==undefined)query.set('version',String(version));
+          const data=await requestJson<ChatPage>(endpoint+'/messages'+(query.size?'?'+query:''),{
             cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),
           },'open');
           if(signal.aborted)return;
+          if(data.updatedOrder)notifyOrder(data.updatedOrder);
           const next=Math.max(after,...data.items.map(item=>item.seq));
           cursor.current=next;
           setPage(current=>{
@@ -353,7 +369,7 @@ function PrivateChat(props:Props){
   </section>;
 }
 
-export function OrderChat({order,reviewer=false,videoControls}:Props){
+export function OrderChat({order,reviewer=false,videoControls,onOrder}:Props){
   if(!order.review||order.review.status==='waiting'||(reviewer&&!order.review.canReview))return null;
-  return <PrivateChat key={order.id+':'+reviewer} order={order} reviewer={reviewer} videoControls={videoControls}/>;
+  return <PrivateChat key={order.id+':'+reviewer} order={order} reviewer={reviewer} videoControls={videoControls} onOrder={onOrder}/>;
 }

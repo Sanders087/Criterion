@@ -146,7 +146,7 @@ docker exec --user 10001:10001 criterion python scripts/backup-db.py
 
 ## Проверки разработки
 
-Нужны Node.js 24 и pnpm 11.25.0. Зависимости закреплены в lock-файле.
+Нужны Node.js 24 и pnpm 11.25.0. Для проверки видеокружков вне Docker нужен FFmpeg 9 с libx264 и AAC в PATH. [Проверка записи и выдачи видео](docs/admin.md#выдача-видеоразбора). Зависимости закреплены в lock-файле.
 
 ```sh
 pnpm install --frozen-lockfile

@@ -213,7 +213,7 @@ async function testVideoPurchase(admin,customer,fixture) {
   assert.equal(await results.getByRole('link',{name:'Скачать подписанный PDF'}).count(),0);
   assert.equal(await results.getByRole('button',{name:'Исправить мою ошибку'}).count(),0);
   await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
-  await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===96);
+  await customer.waitForFunction(()=>document.querySelector('video[controls]')?.currentTime>0 && document.querySelector('video[controls]').videoWidth===96);
   const externalVideo='https://video.example.test/review/personal';
   await admin.getByRole('combobox',{name:'Способ выдачи'}).selectOption('link');
   await admin.getByLabel('Ссылка на персональное видео').fill(externalVideo);
@@ -225,7 +225,8 @@ async function testVideoPurchase(admin,customer,fixture) {
   await results.getByRole('button',{name:'Обновить статус'}).click();
   const issuedVideo=results.getByRole('link',{name:'Открыть персональное видео',exact:true});
   await issuedVideo.waitFor();
-  assert.equal(await results.locator('video').count(),0);
+  assert.equal(await results.locator('video[controls]').count(),0);
+  await customer.locator('#order-chat li[data-clip] video').waitFor();
   assert.equal(await issuedVideo.getAttribute('href'),externalVideo);
   assert.equal(await issuedVideo.getAttribute('target'),'_blank');
   assert.match(await issuedVideo.getAttribute('rel'),/\bnoreferrer\b/);

@@ -7,6 +7,7 @@ export type ChatItem={
   file?:{id:string; name:string; size:number};
 };
 export type ChatPage={
+  updatedOrder?:import('./packages').ServiceOrder;
   items:ChatItem[]; hasMore:boolean; unread:number; readThrough:number;
   status:'submitted'|'working'|'issued'|'complete'|'refunded';
 };
