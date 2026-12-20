@@ -326,3 +326,11 @@ export const consultationNotifications=sqliteTable('consultation_notifications',
   foreignKey({columns:[t.orderId,t.requestId],foreignColumns:[consultationChanges.orderId,consultationChanges.requestId]}).onDelete('cascade'),
   index('consultation_notifications_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
   check('consultation_notification_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
+
+// Proposals only. Publishing one never deletes data or changes customer access.
+export const retentionPolicies=sqliteTable('retention_policies',{
+  version:integer('version').primaryKey(),
+  author:text('author').notNull(),
+  createdAt:integer('created_at').notNull(),
+  policy:text('policy').notNull(),
+},()=>[check('retention_policy_json',sql`json_valid(policy)`)]);

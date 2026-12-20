@@ -4,6 +4,8 @@ import { closeSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import {retentionPreview} from '../lib/criterion/retention-preview.mjs';
+import {defaultPolicy,migrationBackups} from '../lib/criterion/retention-policy.mjs';
 
 const hour = 3600000, day = 24 * hour;
 const limits = { openOrderDays: 7, confirmedHours: 12, unfinishedVideoHours: 2, regularBackupDays: 14 };
@@ -120,7 +122,15 @@ export function retentionReport(snapshot, backups, now = Date.now()) {
         coalesce(sum(stored) FILTER(WHERE published),0) AS publishedBytes,
         count(*) FILTER(WHERE NOT published AND created_at<=?) AS unfinishedAtLimit
       FROM uploads`, now - limits.unfinishedVideoHours * hour);
-    const report = {
+    const configured=one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retention_policies'")
+      ? one('SELECT version,policy FROM retention_policies ORDER BY version DESC LIMIT 1'):null;
+    const policy=configured?JSON.parse(configured.policy):defaultPolicy;
+    const inventory=migrationBackups(backups,policy.backupDays,now);
+    const preview=one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='consultation_notifications'")
+      ? {version:configured?.version??0,policy,asOf:now,backupsAvailable:inventory.backupsAvailable,
+          rows:[...retentionPreview(one,policy,now),inventory.row]}
+      : {status:'not_in_schema'};
+    const report = {preview,
       mode: 'report_only', accounts: { retention: unspecified, ...accounts },
       materials: { retention: unspecified, ...materials }, documents: { retention: unspecified, ...documents },
       orders: { retention: unspecified, ...orders },

@@ -35,7 +35,7 @@ COPY --from=site-build --chown=criterion:criterion /app/public/ ./public/
 COPY --chown=criterion:criterion drizzle/ ./drizzle/
 COPY --chown=criterion:criterion db/sqlite.mjs ./db/sqlite.mjs
 COPY --chown=criterion:criterion lib/diagnostics.mjs lib/storage-monitor.mjs lib/payment-reconciliation.mjs lib/metrika-purchases.mjs lib/metrika-payments.mjs lib/diagnostic-*.mjs lib/request-context.mjs ./lib/
-COPY --chown=criterion:criterion lib/criterion/packages.ts ./lib/criterion/packages.ts
+COPY --chown=criterion:criterion lib/criterion/packages.ts lib/criterion/retention-preview.mjs lib/criterion/retention-policy.mjs ./lib/criterion/
 COPY --chown=criterion:criterion scripts/start-site.mjs scripts/run-with-pii.mjs scripts/check-pii-endpoint.py scripts/backup-db.py scripts/backup-schedule.mjs scripts/backup-before-migration.mjs scripts/storage-diagnostics.mjs scripts/payment-reconciliation-review.mjs scripts/retention-report.mjs ./scripts/
 COPY --chown=criterion:criterion services/pii/__init__.py services/pii/app.py services/pii/detector.py services/pii/integrity.py ./services/pii/
 RUN --network=none /opt/pii/bin/python -B -m services.pii.integrity

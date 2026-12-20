@@ -183,6 +183,13 @@
       "when": 1797781988616,
       "tag": "0025_consultation_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797782998036,
+      "tag": "0026_retention_policies",
+      "breakpoints": true
     }
   ]
 }

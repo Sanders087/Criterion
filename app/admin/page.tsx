@@ -1,11 +1,12 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { LayoutDashboard, ClipboardList, CreditCard, UsersRound, ListChecks, Activity, History, Settings2, Files, ArrowLeft } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, CreditCard, UsersRound, ListChecks, Activity, History, Settings2, Files, ArrowLeft, Database } from 'lucide-react';
 import { getAccount } from '../../lib/criterion/auth';
 import { adminRoles } from '../../lib/criterion/admin-access';
 import { AdminSales } from '../../components/admin-sales';
 import { AdminTasks } from '../../components/admin-tasks';
 import { AdminSettings } from '../../components/admin-settings';
+import { AdminRetention } from '../../components/admin-retention';
 import { templateView } from '../../lib/criterion/admin-templates';
 import { AdminTemplates } from '../../components/admin-templates';
 import { AdminActivity, Analytics, ServiceHealth } from '../../components/admin-insights';
@@ -18,7 +19,7 @@ const tabs=[
   ['payments','Платежи','support',CreditCard],['users','Пользователи','support',UsersRound],
   ['overview','Обзор продаж','admin',LayoutDashboard],['settings','Пакеты и команда','admin',Settings2],
   ['templates','Шаблоны и качество','admin',Files],['health','Состояние сервисов','admin',Activity],
-  ['history','Журнал действий','admin',History],
+  ['retention','Хранение','admin',Database],['history','Журнал действий','admin',History],
 ] as const;
 export default async function AdminPage({searchParams}:{searchParams:Promise<{tab?:string;days?:string;page?:string;task?:string}>}) {
   const params=await searchParams;
@@ -36,5 +37,5 @@ export default async function AdminPage({searchParams}:{searchParams:Promise<{ta
     <Link className="staff-back" href="/documents"><ArrowLeft size={16}/>К договорам</Link></aside>
     <main className="staff-main"><div className="staff-identity">{user.email}</div>
     {(tab==='orders'||tab==='payments'||tab==='users')&&<header className="admin-head"><h1>{allowed.find(([id])=>id===tab)?.[1]}</h1></header>}
-    {tab==='tasks'?<AdminTasks key={task} initialTask={task}/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab} admin={roles.admin} accountId={user.userId}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
+    {tab==='tasks'?<AdminTasks key={task} initialTask={task}/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab} admin={roles.admin} accountId={user.userId}/>:tab==='settings'?<AdminSettings/>:tab==='retention'?<AdminRetention/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
 }

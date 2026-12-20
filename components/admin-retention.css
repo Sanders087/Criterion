@@ -1,0 +1,123 @@
+.retention {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.retention .retention-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+}
+.retention .retention-meta h2 {margin-bottom: 0}
+.retention .retention-meta p,
+.retention .retention-report-caption {font-size: 13px}
+.retention :is(h2,fieldset) {scroll-margin-top: 24px}
+.retention fieldset {
+  margin: 20px 0 0;
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+.retention legend {
+  border-top: 1px solid var(--line);
+  padding: 18px 0 2px;
+  width: 100%;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+}
+.retention fieldset p {font-size: 13px}
+.retention .retention-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(185px,100%),1fr));
+  gap: 12px 20px;
+  margin-top: 14px;
+}
+.retention .retention-fields label {
+  color: var(--ink);
+  line-height: 1.4;
+}
+.retention .retention-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.retention .retention-input input[type="number"] {
+  margin: 0;
+  font-size: 16px;
+  min-height: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.retention .retention-input span {
+  flex: 0 0 3rem;
+  color: var(--muted);
+  font-size: 14px;
+}
+.retention .retention-fields small {
+  display: block;
+  line-height: 1.55;
+  color: var(--muted);
+  font-size: 12px;
+}
+.retention .retention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+.retention .button {min-height: 44px;white-space: normal}
+.retention .retention-table {
+  font-variant-numeric: tabular-nums;
+  margin: 14px 0;
+}
+.retention .retention-table tr > :not(:first-child) {text-align: right}
+.retention .retention-table td span {display: none}
+.retention .retention-table td strong {color: var(--accent-light);font-weight: 500}
+.retention .retention-table td small {margin-top: 4px}
+.retention .retention-notes p {font-size: 12px}
+.retention .retention-history svg {vertical-align: middle;margin-right: 8px}
+.retention .retention-history .staff-record {padding: 8px 0;font-size: 14px}
+.retention .retention-history .staff-record:first-of-type {margin-top: 12px}
+.retention .retention-history dl {margin-top: 8px;max-width: 520px}
+.retention .retention-history dl div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  padding: 5px 0;
+}
+.retention .retention-history dt {color: var(--muted)}
+.retention .retention-history dd {margin: 0;font-variant-numeric: tabular-nums}
+
+@container (max-width: 610px) {
+  .retention .retention-table,
+  .retention .retention-table tbody {display: block}
+  .retention .retention-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .retention .retention-table tr {
+    display: grid;
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 8px;
+    padding: 14px 0;
+    border-top: 1px solid var(--line);
+  }
+  .retention .retention-table tr > :is(td,th) {padding: 0;border: 0;text-align: left}
+  .retention .retention-table th {grid-column: 1/-1}
+  .retention .retention-table td span {
+    display: block;
+    font-size: 12px;
+    min-height: 2.6em;
+    color: var(--muted);
+    line-height: 1.3;
+    margin-bottom: 4px;
+  }
+}
+@container (max-width: 460px) {
+  .retention .button {width: 100%}
+}

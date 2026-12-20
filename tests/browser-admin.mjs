@@ -454,7 +454,30 @@ try {
   const page=admin.page;
   await page.goto(app.origin+'/admin');
   await page.getByRole('heading',{name:'Обзор продаж'}).waitFor();
-  assert.equal(await nav(page).getByRole('link').count(),9);
+  assert.equal(await nav(page).getByRole('link').count(),10);
+  await tab(page,'Хранение');
+  await page.getByRole('heading',{name:'Сроки хранения',exact:true}).waitFor();
+  await page.locator('[data-category="videos"]').waitFor();
+  const videoDays=page.locator('input[name="videoDays"]');
+  assert.equal(await videoDays.inputValue(),'90');
+  await videoDays.fill('45');
+  const savePolicy=page.getByRole('button',{name:'Сохранить версию',exact:true});
+  assert.equal(await savePolicy.count(),0);
+  await page.setViewportSize({width:360,height:800});
+  const updatePolicy=async name=>{
+    const [response]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/api/admin/retention')),
+      page.getByRole('button',{name,exact:true}).click()]);
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  assert.equal((await updatePolicy('Рассчитать изменения')).current.version,0);
+  await fits(page);
+  assert.equal((await updatePolicy('Сохранить версию')).current.version,1);
+  await page.reload();
+  await page.locator('[data-category="videos"]').waitFor();
+  assert.equal(await videoDays.inputValue(),'45');
+  await fits(page);
+  await page.setViewportSize({width:1280,height:820});
   await nav(page).getByRole('link',{name:'Пакеты и команда'}).click();
   await page.getByLabel('Условия подготовки видеоразбора').fill('Синтетическое условие тестовой покупки');
   await page.getByLabel('Условия предоставления подписи').fill('Подписанный тестовый PDF');
