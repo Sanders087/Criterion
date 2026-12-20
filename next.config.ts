@@ -1,7 +1,9 @@
 import type { NextConfig } from 'next';
 const config: NextConfig = {
   output: 'standalone',
+  serverExternalPackages: ['pdfkit'],
   outputFileTracingIncludes: {
+    '/api/service-orders/*/issue': ['./tests/fixtures/review-test.png'],
     '/api/admin/health/test': ['./tests/fixtures/order-video.webm'],
   },
   poweredByHeader: false,

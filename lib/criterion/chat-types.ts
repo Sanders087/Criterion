@@ -1,7 +1,8 @@
 export type Participant = 'customer'|'reviewer';
-export type ChatEvent='submitted'|'working'|'signature'|'video'|'offer'|'accept'|'complete'|'refund';
+export type ChatEvent='submitted'|'working'|'issue'|'correction'|'signature'|'video'|'offer'|'accept'|'complete'|'refund';
 export type ChatItem={
   seq:number; author:Participant|'system'; kind:ChatEvent|'text'|'file'; text:string; at:number;
+  issueNumber?:number;
   file?:{id:string; name:string; size:number};
 };
 export type ChatPage={

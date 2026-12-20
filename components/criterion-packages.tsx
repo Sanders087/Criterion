@@ -2,6 +2,7 @@
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
 import {OrderVideo} from './order-video';
+import {ReviewResults,hasReviewResults} from './review-results';
 import {useId,useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
 import {PACKAGES,PACKAGE_INTRO,packageContents,packageById,rubles,type PackageAvailability,type PackageId,type ServiceOrder} from '../lib/criterion/packages';
@@ -90,10 +91,11 @@ export function OrderResults({order,busy,onAccept,onRefresh,children}:{order:Ser
   <div className="section-heading"><div><span className="eyebrow">{order.isTest?'ТЕСТОВЫЙ ЗАКАЗ':'ВАШ ЗАКАЗ'}</span><h2>{p.name}{order.isTest?' · без списания':' · '+rubles(p.amount)}</h2></div><button className="text-button" disabled={busy} onClick={onRefresh}>Обновить статус</button></div>
   <p>{order.isTest&&order.paid?'Тестовая оплата подтверждена':order.paid?'Оплачено':order.paymentStatus==='REFUNDED'?'Оплата возвращена':'Оплата не подтверждена'} · {waiting?'Ожидает отправки на проверку':order.complete?'Все результаты получены':order.paid?'Ожидаются результаты':'Результаты пока недоступны'}</p>
   {children}
+  <ReviewResults order={order}/>
   <ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul>
   {!waiting&&<div className="results-grid">
    <div><h3>Договор</h3><p>{order.paid?'Доступен ниже. Можно редактировать и скачать.':'Ожидает оплаты'}</p></div>
-   {p.signature&&<div><h3>Подпись Андрея Витько</h3>{order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
+   {p.signature&&!hasReviewResults(order)&&<div><h3>Подпись Андрея Витько</h3>{order.paid&&order.paymentStatus!=='REFUNDED'&&order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
    {p.video&&<div className={order.videoFileReady?'order-video-result':undefined}><h3>Видеоразбор</h3><OrderVideo order={order}/></div>}
    {p.consultationMinutes>0&&<div><h3>Консультация · 60 минут</h3><p>{({pending:'Ожидается предложение времени',offered:'Предложено время — подтвердите запись',scheduled:'Вы записаны на консультацию',completed:'Консультация состоялась'} as Record<string,string>)[order.consultationStatus]||'Ожидает оплаты'}</p>{order.consultationAt&&order.timezone&&<p>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:order.timezone}).format(new Date(order.consultationAt))}<br/>Часовой пояс: {order.timezone}</p>}{order.consultationStatus==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}{order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}</div>}
   </div>}

@@ -162,16 +162,56 @@ async function testVideoPurchase(admin,customer,fixture) {
   await tab(admin,'Мои задачи');
   await admin.getByRole('button',{name:'Открыть задачу — '+documentTitle,exact:true}).click();
   await admin.getByText('Тестовый заказ · без списания',{exact:true}).waitFor();
-  await admin.getByLabel('Выдать подписанный PDF',{exact:false}).setInputFiles({
-    name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nSynthetic fixture\n%%EOF'),
-  });
-  await admin.getByRole('link',{name:'Скачать выданный PDF'}).waitFor();
+  const order=(await read(customer,'/api/documents/'+documentId)).body.order;
+  assert.ok(order.isTest&&order.paid&&order.review.status==='submitted');
+  const endpoint='/api/service-orders/'+order.id;
+  const task=admin.getByRole('region',{name:'Проверка договора',exact:true});
+  assert.equal(await admin.getByLabel('Выдать подписанный PDF',{exact:false}).count(),0);
+  await task.getByRole('button',{name:'Взять в работу',exact:true}).click();
+  await task.getByRole('button',{name:'Открыть редактор',exact:true}).click();
+  const editor=admin.getByRole('dialog',{name:'Редактор договора'});
+  await editor.getByRole('combobox',{name:'Оглавление'}).selectOption('parties');
+  const parties=demoContract().sections.find(section=>section.id==='parties');
+  assert.equal(await editor.getByRole('textbox',{name:'Текст раздела',exact:true}).inputValue(),parties.content);
+  assert.equal(await editor.getByRole('textbox',{name:'Заголовок раздела'}).count(),0);
+  assert.ok(await editor.getByRole('button',{name:'Сохранить правки'}).isDisabled());
+  await editor.getByRole('button',{name:'Предпросмотр выдачи'}).click();
+  const preview=editor.getByRole('region',{name:'Предпросмотр выдачи'});
+  await preview.getByText(/Тестовый заказ.*макет/).waitFor();
+  await preview.getByText(email('customer'),{exact:true}).waitFor();
+  const paper=preview.getByRole('article',{name:'Договор без печати и подписи'});
+  assert.equal(await paper.getByRole('heading',{name:parties.title,exact:true}).count(),0);
+  assert.ok((await paper.innerText()).includes('Договор № ДЕМО-2026/12'));
+  const issue=preview.getByRole('button',{name:'Подтвердить выдачу'});
+  assert.ok(await issue.isDisabled());
+  await preview.getByRole('checkbox',{name:/Подтверждаю выдачу комплекта/}).check();
+  const [approved]=await Promise.all([
+    admin.waitForResponse(r=>new URL(r.url()).pathname===endpoint+'/issue'&&r.request().method()==='POST'),
+    issue.click(),
+  ]);
+  assert.equal(approved.status(),200);
+  const {approval}=await approved.json();
+  assert.equal(approval.number,1);
+  assert.equal(approval.revision,0,'A tester can issue the original contract without editing');
+  await editor.getByText('Выдача подтверждена',{exact:true}).waitFor();
+  await editor.getByRole('button',{name:'Закрыть редактор'}).click();
+  const bundle=scope=>scope.getByRole('region',{name:'Проверенные договоры'}).getByRole('article',{name:'Комплект №1'});
+  await bundle(admin).waitFor();
+  assert.equal(await admin.getByLabel('Заменить подписанный PDF',{exact:false}).count(),0);
+  assert.equal(await admin.getByRole('link',{name:'Скачать выданный PDF'}).count(),0);
   await admin.getByLabel('Файл видео',{exact:false}).setInputFiles(fixture);
   await admin.getByRole('button',{name:'Выдать видео',exact:true}).click();
   await admin.getByText('Видео загружено и доступно клиенту.',{exact:true}).waitFor();
   await results.getByRole('button',{name:'Обновить статус'}).click();
   await results.getByText('Все результаты получены',{exact:false}).waitFor();
-  await results.getByRole('link',{name:'Скачать подписанный PDF'}).waitFor();
+  for(const scope of [admin,results]){
+    for(const [name,type] of [['Скачать Word','word'],['Скачать PDF','pdf']]){
+      const link=bundle(scope).getByRole('link',{name,exact:true});
+      assert.equal(await link.getAttribute('href'),endpoint+'/issues/1/'+type);
+    }
+  }
+  assert.equal(await results.getByRole('link',{name:'Скачать подписанный PDF'}).count(),0);
+  assert.equal(await results.getByRole('button',{name:'Исправить мою ошибку'}).count(),0);
   await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
   await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===64);
   const externalVideo='https://video.example.test/review/personal';
@@ -475,7 +515,7 @@ try {
   await admin.context.close();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Admin browser checks passed for guest, customer, operator, support and admin. Verified administrator delegation, account lifecycle, audit reasons, bank confirmation UI with a simulated response, test checkout, PDF/video delivery and the full-cycle system report.');
+  console.log('Admin browser checks passed for guest, customer, operator, support and admin. Verified administrator delegation, account lifecycle, audit reasons, bank confirmation UI with a simulated response, test checkout, legacy PDF delivery, unchanged draft approval, Word/PDF access, video delivery and the full-cycle system report.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }

@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {createTestApp,createFetchMock} from './node-app.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -15,7 +16,8 @@ for(const method of ['Init','GetState','Cancel'])mock.get('https://securepay.tin
  }
  const p=payments.get(data.PaymentId);assert.ok(p);if(method==='Cancel'){assert.ok(['NEW','FORM_SHOWED'].includes(p.Status));p.Status='CANCELED';}return JSON.stringify(p);
 }).persist();
-const bindings={TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',CRITERION_SIGNATURE_TERMS:'Тестовое условие подписи.',CRITERION_VIDEO_TERMS:'Тестовое условие видео.',CRITERION_CONSULTATION_TERMS:'Тестовое условие записи, Europe/Moscow.'};
+const bindings={CRITERION_REVIEW_MARK_BASE64:readFileSync('tests/fixtures/review-test.png').toString('base64'),
+    TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',CRITERION_SIGNATURE_TERMS:'Тестовое условие подписи.',CRITERION_VIDEO_TERMS:'Тестовое условие видео.',CRITERION_CONSULTATION_TERMS:'Тестовое условие записи, Europe/Moscow.'};
 const app=await createTestApp({bindings,fetchMock:mock});
 const db=app.database();
 const sessions={client:'a',other:'b',operator:'c'};
@@ -29,6 +31,43 @@ async function choose(doc,id,status=200,user='client'){return req('/api/payments
 async function checkout(doc,id,status=200){return req('/api/payments/checkout','POST',{documentId:doc.id,packageId:id,offerKey:await quote(id)},status);}
 async function notify(p,changes={},status=200){const data={...p,...changes};delete data.PaymentURL;data.Token=token(data);const r=await app.dispatchFetch('https://criterion.test/api/payments/tbank/notification',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});assert.equal(r.status,status,await r.text());checks++;}
 async function signature(order,user='operator',status=200,body='%PDF-1.7\nfixture signed document'){const r=await app.dispatchFetch(`https://criterion.test/api/service-orders/${order.id}/signature`,{method:'PUT',headers:{...headers(user),'Content-Type':'application/pdf','X-Order-Version':String(order.version)},body});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));checks++;return data;}
+async function publish(order,checkRollback=false){
+ const path='/api/service-orders/'+order.id;
+ await signature(order,'operator',409);
+ await req(path+'/review','PATCH',{action:'start'},200,'operator');
+ const {preview}=await req(path+'/preview','POST',{revision:0},200,'operator');
+ const command={token:preview.token,revision:0,requestId:randomUUID(),confirm:true};
+ if(checkRollback){
+  db.prepare("CREATE TRIGGER reject_test_fulfillment_event BEFORE INSERT ON order_service_events BEGIN SELECT RAISE(ABORT,'fixture event failure'); END").run();
+  try{
+   await req(path+'/issue','POST',command,500,'operator');
+   assert.equal(db.prepare('SELECT signature_file FROM payment_orders WHERE id=?').bind(order.id).first().signature_file,null);
+   assert.equal(db.prepare('SELECT count(*) AS n FROM review_issues WHERE order_id=?').bind(order.id).first().n,0);
+   assert.equal(db.prepare('SELECT count(*) AS n FROM review_approvals WHERE order_id=?').bind(order.id).first().n,0);
+   assert.equal(db.prepare('SELECT count(*) AS n FROM review_issue_mail WHERE order_id=?').bind(order.id).first().n,0);
+   assert.equal(db.prepare('SELECT state FROM order_reviews WHERE order_id=?').bind(order.id).first().state,'working');
+  }finally{db.prepare('DROP TRIGGER reject_test_fulfillment_event').run();}
+ }
+ const {approval}=await req(path+'/issue','POST',command,200,'operator');
+ assert.equal(approval.number,1);
+ return req(path,'GET',undefined,200,'operator');
+}
+
+// Purchases without an order_reviews row retain manually uploaded PDF support.
+async function legacySignature(){
+ const doc=seed(),id=randomUUID(),now=Date.now(),pack=PACKAGES.find(p=>p.id==='video');
+ db.prepare("UPDATE documents SET billing_state='paid' WHERE id=?").bind(doc.id).run();
+ db.prepare(`INSERT INTO payment_orders(id,document_id,owner,active_document,amount,terminal_key,status,created_at,updated_at,package_snapshot)
+   VALUES(?,?,'client',?,?,?,'CONFIRMED',?,?,?)`).bind(id,doc.id,doc.id,pack.amount,terminal,now,now,JSON.stringify({...pack,contents:[],terms:[]})).run();
+ const legacy=await req('/api/service-orders/'+id);
+ assert.ok(!legacy.review);
+ await signature(legacy,'operator',413,'x'.repeat(5*1024*1024+1));
+ await signature(legacy,'operator',400,'not-pdf');
+ await signature(legacy,'client',403);
+ const result=await signature(legacy);
+ assert.equal(result.signatureReady,true);
+ await signature(legacy,'operator',409);
+}
 try{
  const anonymous=await app.dispatchFetch('https://criterion.test/api/service-orders');
  assert.equal(anonymous.status,401);assert.ok(anonymous.headers.get('x-request-id'));checks++;
@@ -72,11 +111,10 @@ try{
  assert.equal(cross.status,403);checks++;
  const crossPatch=await app.dispatchFetch(signaturePath.replace('/signature',''),{method:'PATCH',headers:{...headers('operator'),Origin:'https://other.example.test','Content-Type':'application/json'},body:JSON.stringify({action:'complete',version:order.version})});
  assert.equal(crossPatch.status,403);checks++;
- await signature(order,'operator',413,'x'.repeat(5*1024*1024+1));
- db.prepare("CREATE TRIGGER reject_test_fulfillment_event BEFORE INSERT ON order_service_events BEGIN SELECT RAISE(ABORT,'fixture event failure'); END").run();
- try{await signature(order,'operator',500);assert.equal(db.prepare('SELECT signature_file FROM payment_orders WHERE id=?').bind(order.id).first().signature_file,null);}
- finally{db.prepare('DROP TRIGGER reject_test_fulfillment_event').run();}
- await signature(order,'client',403);await signature(order,'operator',400,'not-pdf');order=await signature(order);assert.equal(order.signatureReady,true);assert.equal(order.complete,false);
+ await signature(order,'client',403);
+ order=await publish(order,true);
+ assert.equal(order.signatureReady,true);
+ assert.equal(order.complete,false);
  await signature({...order,version:0},'operator',409);
  const signed=await app.dispatchFetch(`https://criterion.test/api/service-orders/${order.id}/signature`,{headers:headers('client')});assert.equal(signed.status,200);assert.equal(signed.headers.get('x-content-type-options'),'nosniff');assert.match(signed.headers.get('content-disposition'),/^attachment;/);assert.match(await signed.text(),/%PDF-/);checks++;
  assert.equal((await app.dispatchFetch(`https://criterion.test/api/service-orders/${order.id}/signature`,{headers:headers('other')})).status,404);checks++;
@@ -106,7 +144,7 @@ try{
  assert.equal(bankCalls.length,beforeConfirmation);
  order=paidOriginal.order;assert.equal(order.complete,false);
  await req('/api/service-orders/'+order.id+'/review','POST',{revision:paidOriginal.revision,number:1,requestId:randomUUID()});
- order=await signature(order);
+ order=await publish(order);
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'invalid',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'https://user:pass@example.test',version:order.version},400,'operator');
  await req('/api/service-orders/'+order.id,'PATCH',{action:'video',url:'javascript:alert(1)',version:order.version},400,'operator');
@@ -142,6 +180,7 @@ try{
  await notify(expiring);
  const replacement=await checkout(expiredDoc,'video');
  assert.notEqual(replacement.document.order.id,attempt.document.order.id);
+ await legacySignature();
  assert.equal(replacement.document.order.snapshot.id,'video');
  console.log(`Package integration checks passed: ${checks}. All three packages, fulfillment, isolation, selection, cancellation, refunds; no live calls.`);
 }finally{await app.dispose();}

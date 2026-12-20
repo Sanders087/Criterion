@@ -20,6 +20,7 @@ export const PUT = apiRoute(path, async (req: Request, context: Context) => {
   if (!isOrderOperator(user.userId) || !sameOrigin(req)) throw new HttpError(403, 'Недостаточно прав.');
   const { id } = await context.params;
   const order = presentOrder(getServiceOrder(id, user.userId, true),user.userId);
+  if (order.review) throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
   if (!order.paid || !order.snapshot.signature) throw new HttpError(409, 'Подпись недоступна для этого заказа.');
   const header = req.headers.get('x-order-version') || '';
   const version = Number(header);

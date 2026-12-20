@@ -7,13 +7,15 @@ export function nextMessage(id:string) {
 }
 
 // Called inside the same write transaction as the business event.
-export function chatEvent(id:string,kind:ChatEvent,at:number) {
+export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number) {
   const review=env.DB.prepare("SELECT version_number FROM order_reviews WHERE order_id=? AND state<>'waiting'")
     .bind(id).first<{version_number:number}>();
   if(!review)return;
   const labels:Record<ChatEvent,string>={
     submitted:'Версия '+review.version_number+' передана Андрею',
     working:'Андрей начал проверку договора',
+    correction:'Андрей исправляет свою ошибку. Прежний комплект остаётся доступен.',
+    issue:'Комплект №'+issueNumber+' готов. Скачайте проверенный договор.',
     signature:'Подписанный PDF доступен в результатах заказа',
     video:'Видеоразбор доступен в результатах заказа',
     offer:'Андрей предложил время консультации. Проверьте расписание в заказе.',
@@ -21,8 +23,8 @@ export function chatEvent(id:string,kind:ChatEvent,at:number) {
     complete:'Консультация состоялась',
     refund:'Оплата возвращена. Доступ к файлам закрыт, переписка сохранена.',
   };
-  env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at) VALUES(?,?,'system',?,?,?)")
-    .bind(id,nextMessage(id),kind,labels[kind],at).run();
+  env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at,issue_number) VALUES(?,?,'system',?,?,?,?)")
+    .bind(id,nextMessage(id),kind,labels[kind],at,issueNumber??null).run();
 }
 
 export function unreadSql(side:Participant){

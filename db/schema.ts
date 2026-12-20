@@ -169,6 +169,7 @@ export const orderReviews = sqliteTable('order_reviews', {
 // participant side rather than a guest cookie, so login does not change the key.
 export const orderMessages = sqliteTable('order_messages',{
   orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  issueNumber:integer('issue_number'),
   seq:integer('seq').notNull(), author:text('author').notNull(),kind:text('kind').notNull(),
   text:text('text').notNull(), createdAt:integer('created_at').notNull(), requestId:text('request_id'),
 },t=>[primaryKey({columns:[t.orderId,t.seq]}),
@@ -230,3 +231,28 @@ export const reviewApprovals=sqliteTable('review_approvals',{
 },t=>[primaryKey({columns:[t.orderId,t.number]}),
   uniqueIndex('review_approval_request').on(t.orderId,t.requestId),
   uniqueIndex('review_approval_draft').on(t.orderId,t.revision)]);
+
+export const reviewIssues=sqliteTable('review_issues',{
+  orderId:text('order_id').notNull(),number:integer('number').notNull(),
+  docx:blob('docx',{mode:'buffer'}).notNull(),pdf:blob('pdf',{mode:'buffer'}).notNull(),
+  docxHash:text('docx_hash').notNull(),pdfHash:text('pdf_hash').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.number]}),
+  foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewApprovals.orderId,reviewApprovals.number]}).onDelete('cascade')]);
+
+export const reviewIssueMail=sqliteTable('review_issue_mail',{
+  orderId:text('order_id').notNull(),number:integer('number').notNull(),
+  state:text('state').notNull(),attempts:integer('attempts').notNull().default(0),
+  nextAt:integer('next_at').notNull(),createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),lastError:text('last_error'),
+},t=>[primaryKey({columns:[t.orderId,t.number]}),
+  foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewIssues.orderId,reviewIssues.number]}).onDelete('cascade'),
+  index('review_issue_mail_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  check('review_issue_mail_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
+
+export const reviewCorrections=sqliteTable('review_corrections',{
+  orderId:text('order_id').notNull(),number:integer('number').notNull(),
+  reason:text('reason').notNull(),requestId:text('request_id').notNull(),
+  createdAt:integer('created_at').notNull(),reviewerId:text('reviewer_id').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.number]}),
+  uniqueIndex('review_correction_request').on(t.orderId,t.requestId),
+  foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewIssues.orderId,reviewIssues.number]}).onDelete('cascade')]);

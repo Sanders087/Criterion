@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
@@ -10,7 +11,8 @@ const denied=[401,403,404,409],uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12
 const tokens=new Set();
 let outbound=0,checks=0;
 const app=await createTestApp({
-  bindings:{CRITERION_REVIEWER_ID:actor,CRITERION_ADMIN_IDS:'admin2',
+  bindings:{CRITERION_REVIEW_MARK_BASE64:readFileSync('tests/fixtures/review-test.png').toString('base64'),
+    CRITERION_REVIEWER_ID:actor,CRITERION_ADMIN_IDS:'admin2',
     CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator2'},
   fetchMock:{async dispatch(){outbound++;throw new Error('Review approval must not contact external providers');}},
 });
@@ -48,7 +50,7 @@ function purchase(customer=owner,packageId='video'){
   return {id,doc,customer};
 }
 async function request(order,endpoint,payload,{who=actor,method='POST',status=200,headers={}}={}){
-  const url=origin+'/api/service-orders/'+order.id+'/'+endpoint;
+  const url=origin+'/api/service-orders/'+order.id+(endpoint?'/'+endpoint:'');
   const response=await app.dispatchFetch(url,{method,headers:{
     origin,cookie:cookies.get(who)||'','content-type':'application/json',...headers,
   },body:JSON.stringify(payload)});
@@ -106,6 +108,10 @@ function verifyApproval(order,choice,result){
   assert.equal(rows[0].reviewer_id,actor);
   assert.equal(rows[0].request_id,choice.requestId);
   assert.equal(rows[0].confirmed_at,approval.confirmedAt);
+  const files=db.prepare('SELECT count(*) AS total FROM review_issues WHERE order_id=? AND length(docx)>0 AND length(pdf)>0')
+    .bind(order.id).first();
+  assert.equal(files.total,1);
+  assert.equal(db.prepare('SELECT state FROM order_reviews WHERE order_id=?').bind(order.id).first().state,'issued');
 }
 
 try{
@@ -162,6 +168,9 @@ try{
   verifyApproval(order,approved,duplicate[0]);
   assert.deepEqual(duplicate[1].approval,duplicate[0].approval);
   await request(order,'issue',confirm(refreshed),{status:409});
+  const current=await request(order,'',undefined,{method:'GET',who:owner});
+  assert.equal(current.review.status,'issued');
+  assert.equal(current.signatureReady,true);
   await edit(order,1,denied);
   await request(order,'issue',approved,{who:owner,status:denied});
   const retry=await request(order,'issue',approved);

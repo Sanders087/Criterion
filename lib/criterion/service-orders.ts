@@ -1,3 +1,4 @@
+import {hasSignatureSql} from './signature-status';
 import {chatEvent,unreadSql} from './chat-events';
 import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
 import { env } from '../runtime';
@@ -28,20 +29,22 @@ type Fulfillment = ReviewFields & {
   has_video: number; consultation_status: string;
 };
 type OrderRow = Fulfillment & {
+  issue_number:number|null;
   id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
-const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,(p.signature_file IS NOT NULL) AS has_signature,
+const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,${hasSignatureSql} AS has_signature,
   (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
-  p.consultation_timezone,p.meeting_url,p.fulfillment_revision`;
+  p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
+  (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
 const paidSql = "('CONFIRMED','PARTIAL_REFUNDED')";
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
 
 function fulfillment(row: Fulfillment) {
   const snapshot = JSON.parse(row.package_snapshot) as OrderSnapshot;
   const paid = row.status === 'CONFIRMED' || row.status === 'PARTIAL_REFUNDED';
-  const complete = paid && (!snapshot.signature || Boolean(row.has_signature)) && (!snapshot.video || Boolean(row.has_video))
+  const complete = paid && row.review_state!=='working' && (!snapshot.signature || Boolean(row.has_signature)) && (!snapshot.video || Boolean(row.has_video))
     && (!snapshot.consultationMinutes || row.consultation_status === 'completed');
   return { paid, complete, snapshot: { ...snapshot, amount: row.amount } };
 }
@@ -51,6 +54,7 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const review = summary(row,actor);
   const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
   return { ...result, review, id: row.id, documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
+    ...(canAccess && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canAccess) && Boolean(row.has_signature), videoFileReady: Boolean(canAccess) && Boolean(row.video_upload_id),
     videoUrl: canAccess ? row.video_url : null,
     consultationAt: canAccess ? row.consultation_at : null, timezone: canAccess ? row.consultation_timezone : null,
@@ -109,11 +113,11 @@ export function listOperatorOrders(actor:string) {
 
 export function signedDocument(id: string, owner: string, operator: boolean) {
   if(operator && !env.DB.prepare('SELECT 1 FROM payment_orders WHERE id=? AND owner=?').bind(id,owner).first())requireReviewOperator(id,owner);
-  const row = env.DB.prepare(`SELECT p.signature_file FROM payment_orders p
+  const row = env.DB.prepare(`SELECT coalesce((SELECT i.pdf FROM review_issues i WHERE i.order_id=p.id ORDER BY i.number DESC LIMIT 1),p.signature_file) AS signature_file FROM payment_orders p
     WHERE p.id=? AND (p.owner=? OR ?=1) AND p.status IN ${paidSql}
-    AND json_extract(p.package_snapshot,'$.signature')=1 AND p.signature_file IS NOT NULL`)
+    AND json_extract(p.package_snapshot,'$.signature')=1 AND ${hasSignatureSql}`)
     .bind(id, owner, Number(operator)).first<{signature_file: Uint8Array}>();
-  if (!row) throw new HttpError(404, 'Подписанный документ пока недоступен.');
+  if (!row?.signature_file) throw new HttpError(404, 'Подписанный документ пока недоступен.');
   return row.signature_file;
 }
 
@@ -156,6 +160,8 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     } else if (!isOrderOperator(actor)) {
       return new HttpError(403,'Недостаточно прав для выполнения заказа.');
     }
+    if(change.action==='signature' && db.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(id).first())
+      throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
     if(change.action!=='accept')requireReviewOperator(id,actor);
     const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
@@ -164,8 +170,6 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
     if(update.meta.changes)chatEvent(id,change.action,now);
-    if(update.meta.changes && change.action==='signature')
-      db.prepare("UPDATE order_reviews SET state='issued' WHERE order_id=? AND reviewer_id=?").bind(id,actor).run();
     // Publishing the link retires both the current file and pending uploads in the same transaction.
     if (update.meta.changes && change.action === 'video') {
       db.prepare('DELETE FROM order_video_uploads WHERE order_id=?').bind(id).run();

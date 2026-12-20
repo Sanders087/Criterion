@@ -6,6 +6,7 @@ import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
+import {IssueDownloads} from './review-results';
 import './order-chat.css';
 
 type Props = {order:ServiceOrder; reviewer?:boolean};
@@ -30,6 +31,15 @@ function Message({item,reviewer,endpoint,filesAllowed}:{
   const mine=item.author===(reviewer?'reviewer':'customer');
   const at=<time dateTime={new Date(item.at).toISOString()}>{dateFormat.format(item.at)}</time>;
   if(item.author==='system'){
+    if(item.kind==='issue'&&item.issueNumber){
+      return <li className="order-chat-event" data-seq={item.seq} data-issue={item.issueNumber}>
+        <FileText size={18} aria-hidden="true"/>
+        <div>{item.text}
+          {filesAllowed&&<IssueDownloads endpoint={endpoint} number={item.issueNumber}/>}
+          {at}
+        </div>
+      </li>;
+    }
     const Icon=item.kind==='video'?Video:item.kind==='offer'||item.kind==='accept'?CalendarDays:
       item.kind==='signature'||item.kind==='submitted'?FileText:CheckCircle2;
     return <li className="order-chat-event" data-seq={item.seq}>
@@ -166,7 +176,7 @@ function Conversation({order,reviewer=false,onDenied}:Props&{onDenied:Fail}){
   const oldHeight=useRef<number|null>(null);
   const cursor=useRef(0);
   const session=useRef<AbortController|null>(null);
-  const refunded=!order.paid||page?.status==='refunded';
+  const refunded=!order.paid||order.paymentStatus==='REFUNDED'||page?.status==='refunded';
   const latest=page?.items.at(-1)?.seq??0;
 
   useEffect(()=>{

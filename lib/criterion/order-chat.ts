@@ -18,22 +18,24 @@ export function conversation(id:string,actor:string){
 
 function currentStatus(id:string,scope:ReturnType<typeof conversation>):ChatPage['status'] {
   if(scope.refunded)return 'refunded';
-  const issued=env.DB.prepare(`SELECT 1 FROM payment_orders WHERE id=? AND signature_file IS NOT NULL AND
+  if(scope.review.review_state==='working')return 'working';
+  const issued=env.DB.prepare(`SELECT 1 FROM payment_orders WHERE id=? AND (signature_file IS NOT NULL OR EXISTS(SELECT 1 FROM review_issues i WHERE i.order_id=payment_orders.id)) AND
     (CASE json_extract(package_snapshot,'$.id') WHEN 'video' THEN video_upload_id IS NOT NULL OR video_url IS NOT NULL
        WHEN 'consultation' THEN consultation_status='completed' ELSE 0 END)`).bind(id).first();
   if(issued)return 'complete';
-  return scope.review.review_state==='issued'?'issued':scope.review.review_state==='working'?'working':'submitted';
+  return scope.review.review_state==='issued'?'issued':'submitted';
 }
 
 type Message = Pick<ChatItem,'seq'|'author'|'kind'|'text'|'at'> & {
-  fileId:string|null; name:string|null;size:number|null;digest:string|null;
+  issueNumber:number|null; fileId:string|null; name:string|null;size:number|null;digest:string|null;
 };
-const messages=`SELECT m.seq,m.author,m.kind,m.text,m.created_at AS at,
+const messages=`SELECT m.seq,m.author,m.kind,m.text,m.created_at AS at,m.issue_number AS issueNumber,
   f.id AS fileId,f.name,f.size,f.digest FROM order_messages m
   LEFT JOIN order_chat_files f ON f.order_id=m.order_id AND f.seq=m.seq WHERE m.order_id=?`;
 function present(row:Message,refunded:boolean):ChatItem{
   const {seq,author,kind,at,text}=row;
   const item:ChatItem={seq,author,kind,at,text};
+  if(!refunded&&kind==='issue'&&row.issueNumber)item.issueNumber=row.issueNumber;
   if(!refunded&&row.fileId)item.file={id:row.fileId,name:row.name!,size:row.size!};
   return item;
 }

@@ -10,11 +10,13 @@ import { OperatorConsultation } from './operator-consultation';
 import { OrderChat } from './order-chat';
 import { OrderVideoUpload } from './order-video-upload';
 import { ReviewerEditor } from './reviewer-editor';
+import { ReviewResults, hasReviewResults } from './review-results';
 import '../app/operator-detail.css';
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
 const events:Record<string,string> = {
   review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
+  issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };
@@ -156,13 +158,16 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
                 <div className="opd-actions">
                   {review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
                     onClick={()=>void startReview()}>Взять в работу</button>}
-                  {review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}/>}
+                  {review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}
+                    onIssued={()=>refreshOrder('Выдача подтверждена. Комплект доступен клиенту.')}/>}
                   <a className="text-button" href="#order-chat">К чату с клиентом</a>
                   <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
                 </div>
               </>}
           </section>}
-          {canFulfill&&order.snapshot.signature&&<section className="opd-card" aria-label="Подписанный договор">
+          <ReviewResults order={order} reviewer={{busy:disabled,setBusy,refresh:refreshOrder}}/>
+          {order.snapshot.signature&&!hasReviewResults(order)&&(!review||(review.canReview&&order.signatureReady))&&
+          <section className="opd-card" aria-label="Подписанный договор">
             <header className="opd-card-heading"><span className="opd-icon"><FileText size={20}/></span>
               <div><h2>Подписанный договор</h2></div>
               <span className={'opd-state'+(order.signatureReady?' opd-state-done':'')}>{order.signatureReady?'Выдан':'Ожидает подписи'}</span>
@@ -171,13 +176,13 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
               {!review&&(data.documentAvailable?<a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>:<p>Исходный договор удалён.</p>)}
               {order.signatureReady&&<a className="text-button" href={endpoint+'/signature'}>Скачать выданный PDF</a>}
             </div>}
-            <label className="opd-upload-label">{order.signatureReady?'Заменить подписанный PDF':'Выдать подписанный PDF'} · до 5 МБ
+            {!review&&<><label className="opd-upload-label">{order.signatureReady?'Заменить подписанный PDF':'Выдать подписанный PDF'} · до 5 МБ
               <input type="file" accept=".pdf,application/pdf" disabled={disabled} onChange={event=>{
                 const file=event.target.files?.[0];event.target.value='';
                 if(file)void sign(file,order.version);
               }}/>
             </label>
-            <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small>
+            <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small></>}
           </section>}
           {canFulfill&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
             refresh={refreshOrder} update={update}/>}

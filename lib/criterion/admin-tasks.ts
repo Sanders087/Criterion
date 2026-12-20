@@ -1,3 +1,4 @@
+import {hasSignatureSql} from './signature-status';
 import {unreadSql} from './chat-events';
 import {activeReviewer} from './admin-access';
 import { env } from '../runtime';
@@ -57,8 +58,8 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
         WHEN p.status='REFUNDED' THEN 'refunded'
         WHEN r.state='waiting' THEN 'version'
         WHEN r.state='submitted' THEN 'submitted'
-        WHEN r.state='working' AND p.signature_file IS NULL THEN 'working'
-        WHEN p.signature_file IS NULL THEN 'signature'
+        WHEN r.state='working' THEN 'working'
+        WHEN NOT ${hasSignatureSql} THEN 'signature'
         WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_upload_id IS NULL AND p.video_url IS NULL THEN 'video'
         WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 THEN CASE p.consultation_status
           WHEN 'completed' THEN 'done'

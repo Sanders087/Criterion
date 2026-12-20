@@ -1,3 +1,4 @@
+import {hasSignatureSql} from './signature-status';
 import { env } from '../runtime';
 import { HttpError, readBody } from './server';
 import { sameOrigin } from './request-security';
@@ -39,7 +40,7 @@ const fields = `p.id,p.document_id AS documentId,p.owner,a.email,p.payment_id AS
   p.created_at AS createdAt,p.updated_at AS updatedAt,p.checked_at AS checkedAt,
   CASE WHEN p.status='REFUNDED' THEN 'refunded' WHEN p.status NOT IN ('CONFIRMED','PARTIAL_REFUNDED') THEN 'unpaid'
     WHEN d.id IS NOT NULL AND d.billing_state NOT IN ('paid','legacy') THEN 'check_access'
-    WHEN json_extract(p.package_snapshot,'$.signature')=1 AND p.signature_file IS NULL THEN 'signature'
+    WHEN json_extract(p.package_snapshot,'$.signature')=1 AND (NOT ${hasSignatureSql} OR EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state='working')) THEN 'signature'
     WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_upload_id IS NULL AND p.video_url IS NULL THEN 'video'
     WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 AND p.consultation_status<>'completed' THEN p.consultation_status
     ELSE 'complete' END AS fulfillment`;
@@ -140,7 +141,7 @@ export async function staffPaymentCheck(id:string, actor:string) {
 }
 export function staffOrder(id:string,allowManagement=false): StaffOrderDetail {
   const row=env.DB.prepare(`SELECT ${fields},p.package_snapshot AS snapshot,
-    (p.signature_file IS NOT NULL) AS hasSignature,(p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS hasVideo,
+    ${hasSignatureSql} AS hasSignature,(p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS hasVideo,
     p.consultation_status AS consultationStatus,p.consultation_at AS consultationAt,p.consultation_timezone AS consultationTimezone,
     p.active_document AS activeDocument,p.notification_failed_at AS failedAt ${joins} WHERE p.id=?`).bind(id)
     .first<StaffOrder & {snapshot:string;hasSignature:number;hasVideo:number;consultationStatus:string;consultationAt:string|null;consultationTimezone:string|null;activeDocument:string|null;failedAt:number}>();

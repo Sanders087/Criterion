@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {isAbsolute,resolve} from 'node:path';
 import {buffer as collect} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
@@ -14,7 +15,10 @@ const first='Согласован срок поставки в пять рабо
 const latest='Партия товара будет доставлена в течение двух недель.';
 const errors=[],unexpected=[];
 const app=await createTestApp({localOrigin:true,
-  bindings:{CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:reviewer},
+  bindings:{
+    CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:reviewer,
+    CRITERION_REVIEW_MARK_BASE64:await readFile(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
+  },
   fetchMock:{async dispatch({url}){unexpected.push(new URL(url).origin);throw new Error('No external providers in browser tests');}},
 });
 const origin=app.origin;
@@ -189,7 +193,7 @@ async function saveDraft(page,id,expectedStatus){
   return response.request().postDataJSON();
 }
 
-async function approveDraft(page,id,doc,width,expected){
+async function approveDraft(page,id,doc,width,expected,number,revision){
   const dialog=editor(page),preview=dialog.getByRole('region',{name:'Предпросмотр выдачи',exact:true});
   const confirm=button(preview,'Подтвердить выдачу');
   const consent=preview.getByRole('checkbox',{name:/Подтверждаю выдачу комплекта/});
@@ -204,10 +208,10 @@ async function approveDraft(page,id,doc,width,expected){
   }
   async function open(){
     const {payload,result}=await submit('preview',button(dialog,'Предпросмотр выдачи'));
-    assert.deepEqual(payload,{revision:1});
+    assert.deepEqual(payload,{revision});
     await preview.waitFor();
     const details=await preview.innerText();
-    for(const text of ['Комплект №1','Версия клиента №1','Редакция №1',owner+'@example.test']){
+    for(const text of ['Комплект №'+number,'Версия клиента №1','Редакция №'+revision,owner+'@example.test']){
       assert.ok(details.includes(text),'Missing preview detail: '+text);
     }
     const paper=preview.getByRole('article',{name:'Договор без печати и подписи'});
@@ -215,6 +219,7 @@ async function approveDraft(page,id,doc,width,expected){
     for(const text of [expected.title,expected.heading,expected.text,doc.versions[0].sections[1].content])
       assert.ok(content.includes(text),'The full saved draft must be shown for confirmation');
     assert.ok(!content.includes(latest));
+    assert.ok(!details.includes('Тестовый заказ. Вместо печати'),'Paid order must use the configured mark');
     assert.equal(await paper.locator('img,canvas,embed,object').count(),0);
     assert.ok(!await consent.isChecked());
     assert.ok(await confirm.isDisabled());
@@ -230,22 +235,124 @@ async function approveDraft(page,id,doc,width,expected){
     assert.equal(await textField(dialog).inputValue(),expected.text);
     token=await open();
   }
-  const approvals=()=>db.prepare('SELECT * FROM review_approvals WHERE order_id=?').bind(id).all().results;
-  assert.equal(approvals().length,0);
+  const approvals=()=>db.prepare('SELECT * FROM review_approvals WHERE order_id=? ORDER BY number').bind(id).all().results;
+  assert.equal(approvals().length,number-1);
   await consent.check();
   const {payload,result}=await submit('issue',confirm);
   assert.match(payload.requestId,/^[a-f0-9-]{36}$/i);
-  assert.deepEqual(payload,{token,revision:1,confirm:true,requestId:payload.requestId});
-  assert.equal(result.approval.number,1);
-  assert.equal(result.approval.revision,1);
+  assert.deepEqual(payload,{token,revision,confirm:true,requestId:payload.requestId});
+  assert.equal(result.approval.number,number);
+  assert.equal(result.approval.revision,revision);
   await dialog.getByText('Выдача подтверждена',{exact:true}).first().waitFor();
   assert.ok(await button(dialog,'Сохранить правки').isHidden());
   assert.ok(await button(dialog,'Предпросмотр выдачи').isHidden());
   assert.ok(!await textField(dialog).isEditable());
-  assert.equal(approvals().length,1);
-  assert.equal(approvals()[0].request_id,payload.requestId);
-  assert.equal(approvals()[0].reviewer_id,reviewer);
+  assert.equal(approvals().length,number);
+  assert.equal(approvals().at(-1).request_id,payload.requestId);
+  assert.equal(approvals().at(-1).reviewer_id,reviewer);
   await fits(page);
+}
+
+const bundles=page=>page.getByRole('region',{name:'Проверенные договоры',exact:true});
+const bundle=(page,number)=>bundles(page).getByRole('article',{name:'Комплект №'+number,exact:true});
+const chatBundle=(page,number)=>chat(page).locator('li[data-issue="'+number+'"]');
+const correction=page=>button(bundles(page),'Исправить мою ошибку');
+const formats=[['word','Скачать Word'],['pdf','Скачать PDF']];
+
+async function checkBundles(page,id,numbers){
+  await bundle(page,numbers[0]).waitFor();
+  assert.deepEqual(await bundles(page).getByRole('heading',{level:3}).allTextContents(),
+    numbers.map(n=>'Комплект №'+n),'Newest issue must be displayed first, older versions remain available');
+  await bundle(page,numbers[0]).getByText('Актуальный',{exact:true}).waitFor();
+  for(const number of numbers){
+    for(const entry of [bundle(page,number),chatBundle(page,number)]){
+      await entry.waitFor();
+      assert.equal(await entry.count(),1);
+      for(const [type,name] of formats){
+        const link=entry.getByRole('link',{name,exact:true});
+        assert.equal(await link.getAttribute('href'),'/api/service-orders/'+id+'/issues/'+number+'/'+type);
+      }
+    }
+  }
+  assert.equal(await page.locator('a[href$="/signature"]').count(),0);
+  await fits(page);
+}
+
+async function downloadPair(page,entry,id,number,expected){
+  const archive=db.prepare('SELECT docx_hash,pdf_hash FROM review_issues WHERE order_id=? AND number=?').bind(id,number).first();
+  const hashes={};
+  for(const [type,name] of formats){
+    const link=entry.getByRole('link',{name,exact:true});
+    const [download]=await Promise.all([page.waitForEvent('download'),link.click()]);
+    try {
+      assert.match(download.suggestedFilename(),type==='word'?/\.docx$/i:/\.pdf$/i);
+      const bytes=await collect(await download.createReadStream());
+      hashes[type]=createHash('sha256').update(bytes).digest('hex');
+      if(type==='word'){
+        assert.equal(bytes.readUInt32LE(0),0x04034b50);
+        assert.ok(bytes.includes(Buffer.from(expected)),'Word download must contain the selected reviewed edition');
+        assert.equal(hashes.word,archive.docx_hash);
+      }else{
+        assert.match(bytes.subarray(0,8).toString(),/^%PDF-/);
+        assert.equal(hashes.pdf,archive.pdf_hash);
+      }
+    } finally {await download.delete();}
+  }
+  return hashes;
+}
+
+async function correctionFlow(client,operator,id,doc,width,expected){
+  await review(operator).locator('[data-review="issued"]').waitFor();
+  assert.equal(await editControl(operator).count(),0);
+  await checkBundles(operator,id,[1]);
+  await client.bringToFront();
+  await client.reload();
+  await checkBundles(client,id,[1]);
+  assert.equal(await correction(client).count(),0);
+  const original=await downloadPair(client,bundle(client,1),id,1,expected.text);
+
+  await operator.bringToFront();
+  await correction(operator).click();
+  const reason=bundles(operator).getByRole('textbox',{name:'Причина исправления',exact:true});
+  const submit=button(bundles(operator),'Начать исправление');
+  await bundles(operator).getByText(/нужно оформить новый заказ/).waitFor();
+  await reason.fill('  Да  ');
+  assert.ok(await submit.isDisabled(),'A short reason must not start a correction');
+  const explanation='Исправляю опечатку в обозначении поставщика.';
+  await reason.fill(explanation);
+  const [response]=await Promise.all([
+    operator.waitForResponse(r=>r.url()===origin+'/api/service-orders/'+id+'/correction'&&r.request().method()==='POST'),
+    submit.click(),
+  ]);
+  assert.equal(response.status(),200);
+  assert.equal((await response.json()).review.status,'working');
+  const request=response.request().postDataJSON();
+  assert.deepEqual(request,{number:1,reason:explanation,requestId:request.requestId});
+  assert.match(request.requestId,/^[a-f0-9-]{36}$/i);
+  await review(operator).locator('[data-review="working"]').waitFor();
+  assert.equal(await correction(operator).count(),0);
+  await bundle(operator,1).waitFor();
+  const dialog=await openEditor(operator);
+  assert.equal(await textField(dialog).inputValue(),expected.text);
+  const corrected='Поставщик ООО «Тест» передаёт товар в течение пяти рабочих дней с даты оплаты.';
+  await textField(dialog).fill(corrected);
+  const saved=await saveDraft(operator,id,200);
+  assert.equal(saved.revision,2,'A correction starts with a new copy of the previously issued revision');
+  await dialog.getByText(/Сохранено/).first().waitFor();
+  await approveDraft(operator,id,doc,width,{...expected,text:corrected},2,3);
+  await button(dialog,'Закрыть редактор').click();
+  await review(operator).locator('[data-review="issued"]').waitFor();
+  await checkBundles(operator,id,[2,1]);
+  await client.bringToFront();
+  await client.reload();
+  await checkBundles(client,id,[2,1]);
+  assert.equal(await correction(client).count(),0);
+  assert.ok(!(await client.locator('body').innerText()).includes(explanation),'Private reason stays with the reviewer');
+  const current=await downloadPair(client,chatBundle(client,2),id,2,corrected);
+  assert.notEqual(current.word,original.word);
+  assert.notEqual(current.pdf,original.pdf);
+  assert.deepEqual(await downloadPair(client,chatBundle(client,1),id,1,expected.text),original,
+    'The original chat entry must keep serving the exact first pair after a correction');
 }
 
 async function editContract(client,operator,id,doc,width){
@@ -325,9 +432,10 @@ async function editContract(client,operator,id,doc,width){
   assert.equal(await title.inputValue(),editTitle);
   assert.equal(await text.inputValue(),edited);
   await fits(operator);
-  await approveDraft(operator,id,doc,width,{title:editTitle,heading:editHeading,text:edited});
+  const expected={title:editTitle,heading:editHeading,text:edited};
+  await approveDraft(operator,id,doc,width,expected,1,1);
   await button(dialog,'Закрыть редактор').click();
-  await client.reload();
+  await correctionFlow(client,operator,id,doc,width,expected);
   await button(review(client),'Открыть отправленную версию').click();
   const sent=review(client).getByRole('article',{name:'Отправленная версия'});
   await sent.getByText(first,{exact:true}).waitFor();
@@ -418,7 +526,7 @@ async function scenario(width,packageId){
     assert.equal(row.version_number,1);
     assert.equal(row.request_id,body.requestId);
     assert.equal(row.due_at,dueAt);
-    assert.equal(row.state,'working');
+    assert.equal(row.state,'issued');
     assert.deepEqual(JSON.parse(row.snapshot).sections,doc.versions[0].sections);
   }finally{
     await Promise.all([client,operator].map(async page=>{
@@ -436,7 +544,7 @@ try{
   await scenario(1280,'consultation');
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, two-device conflict, unsigned preview and explicit approval.');
+  console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, two-device conflict, unsigned preview, two explicit approvals, correction and immutable downloads through chat and order history.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

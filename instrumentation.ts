@@ -4,6 +4,8 @@ export async function register() {
   startContractMail();
   const {startChatMail} = await import('./lib/criterion/chat-mail');
   startChatMail();
+  const {startIssueMail} = await import('./lib/criterion/issue-mail');
+  startIssueMail();
   if (process.env.PAYMENT_RECONCILIATION_ENABLED !== 'true') return;
   const {getDatabase} = await import('./db/sqlite.mjs');
   const {reconciliationConfig,startReconciliation} = await import('./lib/payment-reconciliation.mjs');

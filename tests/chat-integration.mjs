@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -9,16 +10,22 @@ const origin='https://criterion.test',owner='customer',reviewer='andrey';
 const strangers=['other','admin2','support','operator2',null];
 const denied=[401,403,404,409],invalid=[400,413,415,422];
 const pdf=Buffer.from('%PDF-1.7\n%PRIVATE_ATTACHMENT\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');
-const sent=[],unexpected=[],mock=createFetchMock();
+const sent=[],releaseMail=[],unexpected=[],mock=createFetchMock();
 let checks=0,loseReply=false;
 mock.get('https://api.resend.com').intercept({method:'POST',path:'/emails'}).reply(200,req=>{
-  const id=randomUUID();
-  sent.push({body:JSON.parse(req.body),key:req.headers['idempotency-key'],id});
-  if(loseReply)throw new DOMException('PRIVATE_PROVIDER_TIMEOUT','TimeoutError');
+  const id=randomUUID(),key=req.headers['idempotency-key'];
+  const event={body:JSON.parse(req.body),key,id};
+  if(key?.startsWith('criterion-issue-')){
+    releaseMail.push(event);
+  }else if(key?.startsWith('criterion-chat-')){
+    sent.push(event);
+    if(loseReply)throw new DOMException('PRIVATE_PROVIDER_TIMEOUT','TimeoutError');
+  }else unexpected.push('Unexpected notification type');
   return JSON.stringify({id});
 }).persist();
 const app=await createTestApp({
-  bindings:{CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:'operator2',
+  bindings:{CRITERION_REVIEW_MARK_BASE64:readFileSync('tests/fixtures/review-test.png').toString('base64'),
+    CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:'operator2',
     CRITERION_ADMIN_IDS:'admin2',CRITERION_SUPPORT_IDS:'support',
     AUTH_PUBLIC_URL:origin,RESEND_API_KEY:'synthetic-mail',EMAIL_FROM:'Criterion <mail@example.test>'},
   fetchMock:{dispatch(req){
@@ -263,14 +270,29 @@ try{
   assert.equal((await list(order,owner)).unread,0);
   assert.equal(sent.length,1);
 
-  const signed=await request(order,reviewer,'PUT','signature',pdf,200,{'x-order-version':String(service.version)});
+  await request(order,reviewer,'PUT','signature',pdf,409,{'x-order-version':String(service.version)});
+  const {preview}=await request(order,reviewer,'POST','preview',{revision:0});
+  const {approval}=await request(order,reviewer,'POST','issue',{
+    token:preview.token,revision:0,requestId:randomUUID(),confirm:true,
+  });
+  assert.equal(approval.number,1);
+  const signed=await request(order,reviewer,'GET','');
+  assert.equal(signed.signatureReady,true);
+  const deadline=Date.now()+5000;
+  while(!releaseMail.length&&Date.now()<deadline)await delay(25);
+  assert.equal(releaseMail.length,1);
+  assert.equal(releaseMail[0].key,'criterion-issue-'+order.id+'-1');
+  assert.deepEqual(releaseMail[0].body.to,[owner+'@example.test']);
+  assert.equal(releaseMail[0].body.attachments.length,2);
+  assert.equal(sent.length,1,'a system card does not send a message notification to the reviewer');
   assert.equal((await list(order,owner)).status,'issued');
   const complete=await request(order,reviewer,'PATCH','',{action:'video',version:signed.version,url:'https://example.test/PRIVATE_VIDEO'});
   assert.equal(complete.complete,true);
   const done=await list(order,owner);
   assert.equal(done.status,'complete');
   assert.equal(done.unread,0);
-  for(const kind of ['signature','video'])assert.ok(done.items.some(i=>i.author==='system'&&i.kind===kind));
+  assert.deepEqual(done.items.filter(i=>i.kind==='issue').map(i=>i.issueNumber),[1]);
+  for(const kind of ['issue','video'])assert.ok(done.items.some(i=>i.author==='system'&&i.kind===kind));
   const later=(await send(order,owner,message('PRIVATE_AFTER_COMPLETION'))).item;
   await waitMail(order,later.seq,'accepted');
   assert.equal(sent.length,2);
@@ -300,6 +322,7 @@ try{
   for(const who of [owner,reviewer]){
     const refunded=await list(order,who);
     assert.equal(refunded.status,'refunded');
+    assert.ok(!refunded.items.some(item=>item.issueNumber));
     assert.ok(refunded.items.some(i=>i.text===after.text));
     await download(order,who,file.file.id,denied);
   }
@@ -317,6 +340,7 @@ try{
   const original=JSON.parse(db.prepare('SELECT body FROM documents WHERE id=?').bind(order.doc.id).first().body);
   assert.deepEqual(original.messages,order.doc.messages,'the customer conversation is not part of the AI interview');
   assert.doesNotMatch(app.logs(),/PRIVATE_|@example\.test|%PDF/);
+  assert.equal(releaseMail.length,1);
   assert.deepEqual(unexpected,[]);
   console.log('Order chat passed: '+checks+' HTTP checks for access, notifications, retries, history, uploads, completion and refund.');
 }finally{

@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
@@ -9,7 +10,8 @@ const actor='andrey', customer='customer', strangers=['admin2','support','other'
 const issuedPdf='%PDF-1.7\nPRIVATE_ISSUED_DOCUMENT';
 let outbound=0, checks=0;
 const app=await createTestApp({
-  bindings:{CRITERION_REVIEWER_ID:actor,CRITERION_ADMIN_IDS:'admin2',
+  bindings:{CRITERION_REVIEW_MARK_BASE64:readFileSync('tests/fixtures/review-test.png').toString('base64'),
+    CRITERION_REVIEWER_ID:actor,CRITERION_ADMIN_IDS:'admin2',
     CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator2'},
   fetchMock:{async dispatch(){outbound++;throw new Error('Review must not contact external services');}},
 });
@@ -81,7 +83,7 @@ async function call(url,who,method='GET',body,status=200,headers={}){
   if(method==='GET' && url.endsWith('/signature')){
     assert.equal(response.headers.get('content-type'),'application/pdf');
     assert.match(response.headers.get('cache-control'),/no-store/);
-    return response.text();
+    return Buffer.from(await response.arrayBuffer());
   }
   return {status:response.status,data:await response.json()};
 }
@@ -183,6 +185,7 @@ try{
   assert.equal(waiting.review.dueAt,dueAt);
   assert.ok(!waiting.snapshot);
   assert.equal(state(video).reviewer_id,null);
+  await signature(video,actor,409);
   await denyEditor(video,actor);
   await call(review,null,'GET',undefined,401);
   await call(docx,actor,'GET',undefined,denied);
@@ -231,6 +234,7 @@ try{
   await call(review,actor,'PATCH',{action:'start'},403,{origin:'https://other.test'});
   await call(review,actor,'PATCH',{action:'start',sections:[section('PRIVATE_FORGED')]},400);
   assert.equal(state(video).state,'submitted');
+  await signature(video,actor,409);
   await denyEditor(video,actor);
   await call(review,actor,'PATCH',{action:'start'});
   await call(review,actor,'PATCH',{action:'start'});
@@ -271,11 +275,26 @@ try{
   assert.deepEqual((await call(path(video,'editor'),actor)).data.draft,draft);
   await signature(video,'admin2',denied);
   assert.equal(state(video).state,'working');
-  await signature(video,actor,200);
+  await signature(video,actor,409);
+  const {preview}=(await call(path(video,'preview'),actor,'POST',{revision:draft.revision})).data;
+  assert.deepEqual(preview.sections,draft.sections);
+  const command={token:preview.token,revision:draft.revision,requestId:randomUUID(),confirm:true};
+  await call(path(video,'issue'),customer,'POST',command,denied);
+  await call(path(video,'issue'),'admin2','POST',command,denied);
+  const {approval}=(await call(path(video,'issue'),actor,'POST',command)).data;
+  assert.equal(approval.revision,draft.revision);
+  const released=(await call('/api/service-orders/'+video.id,customer)).data;
+  assert.ok(released.paid&&released.signatureReady&&!released.complete);
   assert.equal((await call(review,customer)).data.review.status,'issued');
   await denyEditor(video,actor,draft.revision);
   assert.equal(state(video).snapshot,saved.snapshot);
-  for(const user of [customer,actor])assert.equal(await call(path(video,'signature'),user),issuedPdf);
+  const issued=db.prepare('SELECT pdf FROM review_issues WHERE order_id=? AND number=?').bind(video.id,approval.number).first();
+  for(const user of [customer,actor]){
+    const signed=await call(path(video,'signature'),user);
+    assert.ok(signed.equals(issued.pdf));
+    assert.match(signed.subarray(0,8).toString(),/^%PDF-/);
+    assert.ok(signed.includes(Buffer.from('/Subtype /Image')));
+  }
   for(const user of strangers)await call(path(video,'signature'),user,'GET',undefined,denied);
   await call(review,actor,'PATCH',{action:'start'},denied);
 
@@ -310,6 +329,9 @@ try{
   await call(path(old),customer,'GET',undefined,404);
   assert.ok((await call(path(old,'document'),actor)).includes(Buffer.from('REVIEW_PRIVATE_V2')));
   assert.equal(state(old),null);
+  await signature(old,actor,200);
+  assert.ok((await call(path(old,'signature'),customer)).equals(Buffer.from(issuedPdf)));
+  assert.equal(state(old),null,'legacy upload must not create a new-style review');
 
   db.prepare("UPDATE payment_orders SET status='REFUNDED' WHERE id=?").bind(video.id).run();
   db.prepare("UPDATE documents SET billing_state='refunded' WHERE id=?").bind(video.doc.id).run();

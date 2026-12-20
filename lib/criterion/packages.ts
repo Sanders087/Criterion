@@ -30,4 +30,4 @@ export type ServiceOrderSummary = {
   paid:boolean; complete:boolean; videoReady:boolean; signatureReady:boolean; consultationStatus:string|null;
   snapshot:Pick<OrderSnapshot,'name'|'amount'>;
 };
-export type ServiceOrder={review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};
+export type ServiceOrder={issueNumber?:number;review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};

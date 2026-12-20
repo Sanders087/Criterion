@@ -56,14 +56,14 @@ function ReadSection({source,other,index,original}:{source:Draft|ReviewSnapshot;
   return <article aria-label={label} data-original={original}>
     <strong>{label}</strong>
     <h3>{other?highlight(source.title,other.title):source.title}</h3>
-    <h4>{other?highlight(section.title,other.sections[index].title):section.title}</h4>
+    {section.id!=='parties'&&<h4>{other?highlight(section.title,other.sections[index].title):section.title}</h4>}
     <p>{other?highlight(section.content,other.sections[index].content):section.content}</p>
   </article>;
 }
 
 function CopyDraft({draft}:{draft:Draft}){
   const [result,setResult]=useState<'copied'|'manual'>();
-  const text=[draft.title,...draft.sections.map(section=>[section.title,section.content].join('\n'))].join('\n\n');
+  const text=[draft.title,...draft.sections.map(section=>section.id==='parties'?section.content:[section.title,section.content].join('\n'))].join('\n\n');
   async function copy(){
     try {await navigator.clipboard.writeText(text);setResult('copied')}
     catch {setResult('manual')}
@@ -77,7 +77,7 @@ function CopyDraft({draft}:{draft:Draft}){
   </>;
 }
 
-function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
+function EditorDialog({endpoint,close}:{endpoint:string;close:(issued:boolean)=>void}){
   const dialog=useRef<HTMLDialogElement>(null);
   const saving=useRef<AbortController|null>(null);
   const attempt=useRef<{draft:Draft;requestId:string}|null>(null);
@@ -132,7 +132,7 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
   function exit(){
     if(saving.current)return;
     if(dirty)setLeaving(true);
-    else close();
+    else close(!!data?.approval);
   }
   function changeSection(patch:Partial<Pick<Section,'title'|'content'>>){
     if(!draft||readOnly)return;
@@ -215,7 +215,7 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
     }}>
     <header className="re-head">
       <div><h2>Редактор договора</h2>
-        {data&&<p>Версия клиента №{data.original.number} · Ваша редакция №{data.draft.revision}</p>}
+        {data&&<p>Версия клиента №{data.original.number} · {data.draft.revision?'Ваша редакция №'+data.draft.revision:'Без сохранённых правок'}</p>}
       </div>
       <button type="button" className="icon-button" disabled={busy} aria-label="Закрыть редактор" onClick={exit}>
         <X size={21} aria-hidden="true"/>
@@ -227,7 +227,7 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
       <p>Ваши несохранённые изменения пропадут. Последняя сохранённая редакция останется доступна.</p>
       <div>
         <button type="button" className="button secondary" autoFocus onClick={()=>setLeaving(false)}>Продолжить редактирование</button>
-        <button type="button" className="button danger" onClick={close}>Выйти без сохранения</button>
+        <button type="button" className="button danger" onClick={()=>close(false)}>Выйти без сохранения</button>
       </div>
     </div>:data&&draft&&section?<>
       <div className="re-controls">
@@ -251,10 +251,10 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
             <input maxLength={160} value={draft.title} readOnly={readOnly} autoComplete="off"
               onChange={event=>{setError(null);setDraft({...draft,title:event.target.value})}}/>
           </label>
-          <label>Заголовок раздела
+          {section.id!=='parties'&&<label>Заголовок раздела
             <input maxLength={200} value={section.title} readOnly={readOnly} autoComplete="off"
               onChange={event=>changeSection({title:event.target.value})}/>
-          </label>
+          </label>}
           <label className="re-text">Текст раздела
             <textarea maxLength={18000} value={section.content} readOnly={readOnly} autoComplete="off"
               onChange={event=>changeSection({content:event.target.value})}/>
@@ -267,7 +267,7 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
       {data.approval?<footer className="re-save">
         <div role="status">
           <span><CheckCheck size={17} aria-hidden="true"/>Выдача подтверждена</span>
-          <small>Комплект №{data.approval.number} · Редакция №{data.approval.revision} · {dateFormat.format(data.approval.confirmedAt)}</small>
+          <small>Комплект №{data.approval.number} · {data.approval.revision?'Редакция №'+data.approval.revision:'Без правок'} · {dateFormat.format(data.approval.confirmedAt)}</small>
         </div>
       </footer>:stale?<div className="re-conflict">
         <strong role="alert">На сервере уже есть другая редакция</strong>
@@ -300,12 +300,12 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
   </dialog>;
 }
 
-export function ReviewerEditor({endpoint,disabled}:{endpoint:string;disabled:boolean}){
+export function ReviewerEditor({endpoint,disabled,onIssued}:{endpoint:string;disabled:boolean;onIssued:()=>void}){
   const [open,setOpen]=useState(false);
   return <>
     <button type="button" className="button primary" disabled={disabled} onClick={()=>setOpen(true)}>
       <FilePenLine size={16} aria-hidden="true"/>Открыть редактор
     </button>
-    {open&&<EditorDialog endpoint={endpoint} close={()=>setOpen(false)}/>}
+    {open&&<EditorDialog endpoint={endpoint} close={issued=>{setOpen(false);if(issued)onIssued()}}/>}
   </>;
 }

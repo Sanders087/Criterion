@@ -9,7 +9,7 @@ import './review-confirmation.css';
 
 export type Approval = {number:number;revision:number;confirmedAt:number};
 type Preview = Omit<WorkingCopy,'updatedAt'> & {
-  token:string;number:number;recipient:string;sourceVersion:number;
+  token:string;number:number;recipient:string;sourceVersion:number;isTest?:boolean;
 };
 type Pending = {preview:Preview;requestId:string};
 export type IssueState = {pending?:Pending;error?:ApiError};
@@ -63,15 +63,16 @@ export function ReviewConfirmation({state,busy,back,submit,reload}:Props){
     </div>:<>
       <div className="rc-summary">
         <h3>Комплект №{preview.number}</h3>
-        <span>Версия клиента №{preview.sourceVersion}</span><span>Редакция №{preview.revision}</span>
+        <span>Версия клиента №{preview.sourceVersion}</span><span>{preview.revision?'Редакция №'+preview.revision:'Без правок'}</span>
         <p>Получатель <bdi>{preview.recipient}</bdi></p>
+        {preview.isTest&&<p role="status">Тестовый заказ. Вместо печати и подписи в PDF будет макет.</p>}
       </div>
       <div className="rc-scroll" tabIndex={0}>
         <article aria-label="Договор без печати и подписи">
           <div>Предпросмотр без печати и подписи</div>
           <h3>{preview.title}</h3>
           {preview.sections.map(section=><section key={section.id}>
-            <h4>{section.title}</h4>
+            {section.id!=='parties'&&<h4>{section.title}</h4>}
             <p>{section.content}</p>
           </section>)}
         </article>
