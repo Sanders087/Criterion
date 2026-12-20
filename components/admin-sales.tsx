@@ -76,6 +76,9 @@ function Pages({page,hasNext,onPage}:{page:number;hasNext:boolean;onPage:(page:n
   </nav>;
 }
 
+function orderCustomer(order:StaffOrder){
+  return order.owner.startsWith('guest:')?'Гостевой заказ':order.email??'Аккаунт удалён';
+}
 function orderStatus(order:StaffOrder) {
   if(order.isTest&&order.status==='NEW')return 'Ожидает теста';
   if(order.isTest&&order.status==='CONFIRMED')return 'Подтверждено в тесте';
@@ -150,7 +153,7 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
     {order&&<>
       <header className="admin-head"><div><h1>{order.packageName}</h1>{order.isTest&&<p>Тестовый заказ · расчёт без списания денег</p>}</div></header>
       <dl className="admin-facts">
-        <dt>Заказ</dt><dd>{order.id}</dd><dt>Клиент</dt><dd>{order.email??'Аккаунт удалён'}</dd>
+        <dt>Заказ</dt><dd>{order.id}</dd><dt>Клиент</dt><dd>{orderCustomer(order)}</dd>
         {!order.isTest&&<><dt>Платёж банка</dt><dd>{order.paymentId??'Номер пока не получен'}</dd></>}
         <dt>{order.isTest?'Условная сумма':'Сумма заказа'}</dt><dd>{rubles(order.amount)}</dd><dt>Оплата</dt><dd>{orderStatus(order)}</dd>
         <dt>Доступ к договору</dt><dd>{order.access ? accessNames[order.access]||order.access : 'Договор удалён'}</dd>
@@ -186,7 +189,7 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
       }}/>}
       {bankAction&&<AdminConfirmation title={bankLabels[bankAction]} confirmLabel={bankAction==='refund'?'Подтвердить полный возврат':'Подтвердить закрытие'} pending={busy}
         onCancel={()=>setBankAction(null)} onConfirm={managePayment}>
-        <p>Заказ <strong>{order.id}</strong></p><p>Клиент: {order.email??'аккаунт удалён'}. Сумма: <strong>{rubles(order.amount)}</strong>.</p>
+        <p>Заказ <strong>{order.id}</strong></p><p>Клиент: {orderCustomer(order)}. Сумма: <strong>{rubles(order.amount)}</strong>.</p>
         <p>{bankAction==='refund'?'Банку будет направлен запрос на полный возврат. После подтверждения возврата доступ по этому платежу закроется.':
           'Если деньги поступят до обработки запроса, банк может полностью вернуть эту сумму покупателю.'}</p>
       </AdminConfirmation>}
@@ -265,7 +268,7 @@ function SalesView({view,admin,accountId}:SalesProps) {
       :<table className="admin-table"><thead><tr><th>Заказ</th><th>Клиент</th><th>Сумма</th><th>Оплата</th><th>{view==='payments'?'Платёж банка':'Исполнение'}</th></tr></thead>
         <tbody>{(data.items as StaffOrder[]).map(order=><tr key={order.id}>
           <td><button className="text-button" onClick={()=>setOrderId(order.id)}>{order.packageName}</button>{!!order.isTest&&<small>Тестовый заказ</small>}<small>{when(order.createdAt)}</small></td>
-          <td>{order.email??'Аккаунт удалён'}</td><td>{order.isTest?'Без списания':rubles(order.amount)}</td><td>{orderStatus(order)}</td>
+          <td>{orderCustomer(order)}</td><td>{order.isTest?'Без списания':rubles(order.amount)}</td><td>{orderStatus(order)}</td>
           <td>{view==='payments'?(order.paymentId??'—'):(fulfillmentNames[order.fulfillment]||order.fulfillment)}</td>
         </tr>)}</tbody></table>}
     </div>}

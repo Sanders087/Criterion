@@ -159,7 +159,7 @@ export function AdminDelivery({orderId,admin,busy,refresh}:Props){
       {data.held&&<p className="delivery-warning" role="status">Отправка документов приостановлена.</p>}
       {data.correctionRequested&&<p className="delivery-warning">Клиент сообщил об ошибке в адресе. До возобновления отправки проверьте заявку.</p>}
       {data.verification&&<p>
-        {data.documentRevision!==null&&<strong>Редакция при оформлении · {data.documentRevision}. </strong>}
+        {data.documentRevision!==null&&<strong>Снимок при оформлении. </strong>}
         {checks[data.verification]}
       </p>}
       <div className="delivery-mails">
