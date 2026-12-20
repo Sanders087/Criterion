@@ -206,3 +206,27 @@ export const reviewDrafts=sqliteTable('review_drafts',{
   updatedAt:integer('updated_at').notNull(),
   updatedBy:text('updated_by').notNull(),
 });
+
+export const reviewPreviews=sqliteTable('review_previews',{
+  orderId:text('order_id').primaryKey().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  token:text('token').notNull().unique(),
+  reviewerId:text('reviewer_id').notNull(),
+  revision:integer('revision').notNull(),
+  number:integer('number').notNull(),
+  digest:text('digest').notNull(),
+  expiresAt:integer('expires_at').notNull(),
+});
+
+export const reviewApprovals=sqliteTable('review_approvals',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  number:integer('number').notNull(),
+  revision:integer('revision').notNull(),
+  reviewerId:text('reviewer_id').notNull(),
+  recipient:text('recipient').notNull(),
+  token:text('token').notNull(),
+  requestId:text('request_id').notNull(),
+  confirmedAt:integer('confirmed_at').notNull(),
+  body:text('body').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.number]}),
+  uniqueIndex('review_approval_request').on(t.orderId,t.requestId),
+  uniqueIndex('review_approval_draft').on(t.orderId,t.revision)]);

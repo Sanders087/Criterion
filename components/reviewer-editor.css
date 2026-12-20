@@ -138,3 +138,12 @@
   .reviewer-editor .re-content {min-height: 230px}
   .reviewer-editor .re-head, .reviewer-editor .re-save, .reviewer-editor .re-controls {padding-block: 6px}
 }
+.reviewer-editor .re-buttons {display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; min-width: 0}
+@media (max-width: 790px) {
+  .reviewer-editor .re-save {align-items: stretch; flex-direction: column; gap: 8px}
+  .reviewer-editor .re-buttons button {flex: 1 1 200px; white-space: normal; min-width: 0}
+}
+@media (max-width: 420px) {
+  .reviewer-editor .re-buttons button {flex-basis: 110px; height: auto; line-height: 1.3; font-size: 13px; padding: 8px 6px}
+  .reviewer-editor .re-buttons svg {display: none}
+}

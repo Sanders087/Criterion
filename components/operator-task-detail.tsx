@@ -14,7 +14,7 @@ import '../app/operator-detail.css';
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
 const events:Record<string,string> = {
-  review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',
+  review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };

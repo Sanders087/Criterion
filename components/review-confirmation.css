@@ -1,0 +1,51 @@
+.review-confirmation {
+  min-height: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.review-confirmation .rc-summary {
+  display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline;
+  padding: 14px var(--re-gap); color: var(--muted); font-size: 14px;
+}
+.review-confirmation .rc-summary h3 {margin: 0; color: var(--ink); font: 500 20px/1.2 var(--display)}
+.review-confirmation .rc-summary p {width: 100%; margin: 0}
+.review-confirmation .rc-summary bdi {color: var(--accent-light); margin-left: 4px}
+.review-confirmation .rc-scroll {
+  min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain;
+  padding: 0 var(--re-gap) 18px;
+}
+.review-confirmation .rc-scroll:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
+.review-confirmation article {
+  max-width: 780px; margin: auto; padding: clamp(18px, 4vw, 48px);
+  background: #f3f6fb; border-radius: 9px; color: #17273a;
+  font: 17px/1.6 Georgia, 'Times New Roman', serif;
+}
+.review-confirmation article > div {color: #506177; text-align: center; font: 400 13px/1.4 var(--sans)}
+.review-confirmation article h3 {margin: 14px 0 24px; font: bold 22px/1.35 var(--serif); text-align: center}
+.review-confirmation article h4 {margin: 20px 0 8px; font: bold 18px/1.35 var(--serif)}
+.review-confirmation article p {margin: 0; color: inherit; white-space: pre-wrap; tab-size: 4}
+.review-confirmation .rc-actions {
+  max-height: 42dvh; overflow-y: auto; flex: none; padding: 14px var(--re-gap);
+  border-top: 1px solid var(--line); background: var(--panel-raised);
+}
+.operator-detail .review-confirmation .rc-actions label {
+  display: flex; align-items: start; gap: 10px; cursor: pointer; color: var(--ink); font: 400 14px/1.5 var(--sans);
+}
+.review-confirmation .rc-actions input[type=checkbox] {width: 19px; height: 19px; margin: 1px 0 0; flex: none}
+.review-confirmation .rc-actions > div:last-child {display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 12px}
+.review-confirmation .rc-actions button {min-height: 42px; white-space: normal}
+@media (max-width: 560px) {
+  .review-confirmation .rc-summary {gap: 3px 12px; font-size: 13px; padding-block: 10px}
+  .review-confirmation .rc-summary h3 {width: 100%; font-size: 18px}
+  .review-confirmation article {font-size: 16px}
+  .review-confirmation article h3 {font-size: 19px}
+  .review-confirmation .rc-actions {padding-bottom: max(12px, env(safe-area-inset-bottom))}
+  .review-confirmation .rc-actions > div:last-child {gap: 4px}
+  .review-confirmation .rc-actions button {width: 100%; justify-content: center}
+}
+@media (max-height: 510px) {
+  .review-confirmation {min-height: 420px}
+  .review-confirmation .rc-scroll {min-height: 150px}
+}

@@ -189,6 +189,65 @@ async function saveDraft(page,id,expectedStatus){
   return response.request().postDataJSON();
 }
 
+async function approveDraft(page,id,doc,width,expected){
+  const dialog=editor(page),preview=dialog.getByRole('region',{name:'Предпросмотр выдачи',exact:true});
+  const confirm=button(preview,'Подтвердить выдачу');
+  const consent=preview.getByRole('checkbox',{name:/Подтверждаю выдачу комплекта/});
+  const endpoint=origin+'/api/service-orders/'+id;
+  async function submit(action,control){
+    const [response]=await Promise.all([
+      page.waitForResponse(r=>r.url()===endpoint+'/'+action && r.request().method()==='POST'),
+      control.click(),
+    ]);
+    assert.equal(response.status(),200,action);
+    return {payload:response.request().postDataJSON(),result:await response.json()};
+  }
+  async function open(){
+    const {payload,result}=await submit('preview',button(dialog,'Предпросмотр выдачи'));
+    assert.deepEqual(payload,{revision:1});
+    await preview.waitFor();
+    const details=await preview.innerText();
+    for(const text of ['Комплект №1','Версия клиента №1','Редакция №1',owner+'@example.test']){
+      assert.ok(details.includes(text),'Missing preview detail: '+text);
+    }
+    const paper=preview.getByRole('article',{name:'Договор без печати и подписи'});
+    const content=await paper.innerText();
+    for(const text of [expected.title,expected.heading,expected.text,doc.versions[0].sections[1].content])
+      assert.ok(content.includes(text),'The full saved draft must be shown for confirmation');
+    assert.ok(!content.includes(latest));
+    assert.equal(await paper.locator('img,canvas,embed,object').count(),0);
+    assert.ok(!await consent.isChecked());
+    assert.ok(await confirm.isDisabled());
+    await fits(page);
+    return result.preview.token;
+  }
+  let token=await open();
+  if(width===390){
+    // Leaving the preview cancels consent without approving the order.
+    await consent.check();
+    await button(preview,'Вернуться к редактированию').click();
+    await preview.waitFor({state:'hidden'});
+    assert.equal(await textField(dialog).inputValue(),expected.text);
+    token=await open();
+  }
+  const approvals=()=>db.prepare('SELECT * FROM review_approvals WHERE order_id=?').bind(id).all().results;
+  assert.equal(approvals().length,0);
+  await consent.check();
+  const {payload,result}=await submit('issue',confirm);
+  assert.match(payload.requestId,/^[a-f0-9-]{36}$/i);
+  assert.deepEqual(payload,{token,revision:1,confirm:true,requestId:payload.requestId});
+  assert.equal(result.approval.number,1);
+  assert.equal(result.approval.revision,1);
+  await dialog.getByText('Выдача подтверждена',{exact:true}).first().waitFor();
+  assert.ok(await button(dialog,'Сохранить правки').isHidden());
+  assert.ok(await button(dialog,'Предпросмотр выдачи').isHidden());
+  assert.ok(!await textField(dialog).isEditable());
+  assert.equal(approvals().length,1);
+  assert.equal(approvals()[0].request_id,payload.requestId);
+  assert.equal(approvals()[0].reviewer_id,reviewer);
+  await fits(page);
+}
+
 async function editContract(client,operator,id,doc,width){
   const dialog=await openEditor(operator);
   const title=dialog.getByLabel('Название договора',{exact:true});
@@ -210,6 +269,7 @@ async function editContract(client,operator,id,doc,width){
   await outline.selectOption('term');
   assert.equal(await text.inputValue(),edited);
   await dialog.getByText('Есть несохранённые изменения',{exact:true}).waitFor();
+  assert.ok(await button(dialog,'Предпросмотр выдачи').isDisabled());
   await button(dialog,'Закрыть редактор').click();
   await button(dialog,'Продолжить редактирование').click();
   assert.equal(await text.inputValue(),edited);
@@ -265,6 +325,7 @@ async function editContract(client,operator,id,doc,width){
   assert.equal(await title.inputValue(),editTitle);
   assert.equal(await text.inputValue(),edited);
   await fits(operator);
+  await approveDraft(operator,id,doc,width,{title:editTitle,heading:editHeading,text:edited});
   await button(dialog,'Закрыть редактор').click();
   await client.reload();
   await button(review(client),'Открыть отправленную версию').click();
@@ -375,7 +436,7 @@ try{
   await scenario(1280,'consultation');
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, compare and two-device conflict.');
+  console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, two-device conflict, unsigned preview and explicit approval.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

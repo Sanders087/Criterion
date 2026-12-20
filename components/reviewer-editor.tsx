@@ -4,12 +4,13 @@ import {useEffect, useRef, useState} from 'react';
 import {CheckCheck, ChevronLeft, ChevronRight, Copy, FilePenLine, Save, X} from 'lucide-react';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {Section} from '../lib/criterion/domain';
+import type {WorkingCopy as Draft} from '../lib/criterion/review-editor';
 import type {ReviewSnapshot} from '../lib/criterion/order-review';
 import {CriterionError} from './criterion-error';
+import {ReviewConfirmation, prepareIssue, confirmIssue, type Approval, type IssueState} from './review-confirmation';
 import './reviewer-editor.css';
 
-type Draft = {revision:number; title:string; sections:Section[]; updatedAt:number};
-type EditorData = {draft:Draft; original:ReviewSnapshot};
+type EditorData = {draft:Draft; original:ReviewSnapshot; approval?:Approval};
 type Mode = 'edit'|'source'|'compare';
 const modes = [['edit','Редактировать'],['source','Исходник'],['compare','Сравнить']] as const;
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
@@ -86,9 +87,11 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
   const [retry,setRetry]=useState(0);
   const [busy,setBusy]=useState(false);
   const [leaving,setLeaving]=useState(false);
+  const [issue,setIssue]=useState<IssueState|null>(null);
   const [mode,setMode]=useState<Mode>('edit');
   const [index,setIndex]=useState(0);
   const stale=error?.status===409&&!!draft;
+  const readOnly=busy||stale||!!data?.approval||!!issue;
   const dirty=!!(draft&&data&&(draft.title!==data.draft.title||draft.sections.some((section,i)=>changed(section,data.draft.sections[i]))));
   const invalid=draft&&data&&dirty?validationError(draft,data.original):undefined;
   const section=draft?.sections[index];
@@ -120,11 +123,11 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
   },[endpoint,retry]);
 
   useEffect(()=>{
-    if(!dirty)return;
+    if(!dirty&&!(busy&&issue?.pending))return;
     const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=true};
     window.addEventListener('beforeunload',warn);
     return ()=>window.removeEventListener('beforeunload',warn);
-  },[dirty]);
+  },[dirty,busy,issue?.pending]);
 
   function exit(){
     if(saving.current)return;
@@ -132,12 +135,12 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
     else close();
   }
   function changeSection(patch:Partial<Pick<Section,'title'|'content'>>){
-    if(!draft||busy||stale)return;
+    if(!draft||readOnly)return;
     setError(null);
     setDraft({...draft,sections:draft.sections.map((entry,i)=>i===index?{...entry,...patch}:entry)});
   }
   async function save(){
-    if(!draft||!data||!dirty||invalid||stale||saving.current)return;
+    if(!draft||!data||!dirty||invalid||readOnly||saving.current)return;
     const request=new AbortController();
     saving.current=request;
     setBusy(true);setError(null);
@@ -166,6 +169,42 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
     }
   }
 
+  function reload(){
+    setIssue(null);setError(null);setDraft(null);setData(null);setIndex(0);setMode('edit');
+    setRetry(previous=>previous+1);
+  }
+
+  async function submitIssue(){
+    if(!draft||!data||dirty||data.approval||stale||issue?.error?.status===409||saving.current)return;
+    const pending=issue?.pending;
+    const request=new AbortController();
+    saving.current=request;
+    setBusy(true);setError(null);setIssue({pending});
+    try {
+      const base=endpoint.replace(/\/editor$/,'');
+      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(30000)]);
+      if(!pending){
+        const next=await prepareIssue(base,draft,data.original.number,signal);
+        if(!request.signal.aborted)setIssue({pending:next});
+        return;
+      }
+      const approval=await confirmIssue(base,pending,signal);
+      if(request.signal.aborted)return;
+      setData({...data,approval});
+      setMode('edit');setIssue(null);
+    } catch(cause){
+      if(request.signal.aborted)return;
+      const problem=asClientError(cause,pending?'save':'open');
+      if([401,403,404].includes(problem.status)){
+        setDraft(null);setData(null);setIndex(0);attempt.current=null;
+        setIssue(null);setError(problem);
+      } else setIssue({pending,error:problem});
+    } finally {
+      saving.current=null;
+      if(!request.signal.aborted)setBusy(false);
+    }
+  }
+
   return <dialog ref={dialog} className="reviewer-editor ym-hide-content" aria-label="Редактор договора"
     onCancel={event=>{event.preventDefault();if(leaving)setLeaving(false);else exit()}}
     onKeyDown={event=>{
@@ -182,7 +221,8 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
         <X size={21} aria-hidden="true"/>
       </button>
     </header>
-    {leaving?<div role="alert" className="re-notice">
+    {issue?<ReviewConfirmation state={issue} busy={busy} submit={()=>void submitIssue()} back={()=>setIssue(null)} reload={reload}/>
+    :leaving?<div role="alert" className="re-notice">
       <h3>Выйти без сохранения?</h3>
       <p>Ваши несохранённые изменения пропадут. Последняя сохранённая редакция останется доступна.</p>
       <div>
@@ -208,15 +248,15 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
       <div className="re-content" key={mode+':'+section.id}>
         {mode==='edit'?<>
           <label>Название договора
-            <input maxLength={160} value={draft.title} readOnly={busy||stale} autoComplete="off"
+            <input maxLength={160} value={draft.title} readOnly={readOnly} autoComplete="off"
               onChange={event=>{setError(null);setDraft({...draft,title:event.target.value})}}/>
           </label>
           <label>Заголовок раздела
-            <input maxLength={200} value={section.title} readOnly={busy||stale} autoComplete="off"
+            <input maxLength={200} value={section.title} readOnly={readOnly} autoComplete="off"
               onChange={event=>changeSection({title:event.target.value})}/>
           </label>
           <label className="re-text">Текст раздела
-            <textarea maxLength={18000} value={section.content} readOnly={busy||stale} autoComplete="off"
+            <textarea maxLength={18000} value={section.content} readOnly={readOnly} autoComplete="off"
               onChange={event=>changeSection({content:event.target.value})}/>
           </label>
         </>:<div className="re-compare" data-split={mode==='compare'}>
@@ -224,7 +264,12 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
           {mode==='compare'&&<ReadSection source={draft} index={index} original={false} other={data.original}/>}
         </div>}
       </div>
-      {stale?<div className="re-conflict">
+      {data.approval?<footer className="re-save">
+        <div role="status">
+          <span><CheckCheck size={17} aria-hidden="true"/>Выдача подтверждена</span>
+          <small>Комплект №{data.approval.number} · Редакция №{data.approval.revision} · {dateFormat.format(data.approval.confirmedAt)}</small>
+        </div>
+      </footer>:stale?<div className="re-conflict">
         <strong role="alert">На сервере уже есть другая редакция</strong>
         <p>Скопируйте свой текст, затем закройте и снова откройте редактор, чтобы увидеть последние изменения.</p>
         <CopyDraft draft={draft}/>
@@ -238,9 +283,14 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:()=>void}){
           <small>{invalid||'До выдачи правки видны только вам.'}</small>
           <CriterionError error={error}/>
         </div>
-        <button type="button" className="button primary" disabled={!dirty||busy||!!invalid} onClick={()=>void save()}>
-          <Save size={16} aria-hidden="true"/>Сохранить правки
-        </button>
+        <div className="re-buttons">
+          <button type="button" className={'button '+(dirty?'primary':'secondary')} disabled={!dirty||busy||!!invalid}
+            onClick={()=>void save()}>
+            <Save size={16} aria-hidden="true"/>Сохранить правки
+          </button>
+          <button type="button" className={'button '+(dirty?'secondary':'primary')} disabled={dirty||busy}
+            onClick={()=>void submitIssue()}>Предпросмотр выдачи</button>
+        </div>
       </footer>}
     </>:<div className="re-notice">
       {error?<><CriterionError error={error}/>

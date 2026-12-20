@@ -40,13 +40,16 @@ export function loadEditor(id:string,actor:string){
   const draft:WorkingCopy=saved
     ? {...JSON.parse(saved.body) as ReviewContent,revision:saved.revision,updatedAt:saved.updated_at}
     : {title:original.title,sections:original.sections,revision:0,updatedAt:row.submitted_at!};
-  return {draft,original};
+  const approval=env.DB.prepare('SELECT revision,number,confirmed_at AS confirmedAt FROM review_approvals WHERE order_id=? AND revision=?')
+    .bind(id,draft.revision).first<{revision:number;number:number;confirmedAt:number}>();
+  return {draft,original,...(approval?{approval}:{})};
 }
 
 export function saveEditor(id:string,actor:string,data:z.infer<typeof draftInput>){
   const db=env.DB;
   return db.writeTransaction(()=>{
-    const {original}=loadEditor(id,actor);
+    const {original,approval}=loadEditor(id,actor);
+    if(approval)throw new HttpError(409,'Выдача этой редакции уже подтверждена.');
     const previous=privateCopy(id);
     const {revision,requestId,title,sections}=data;
     if(original.sections.length!==sections.length || sections.some((s,i)=>s.id!==original.sections[i].id||
