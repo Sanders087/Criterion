@@ -219,6 +219,9 @@ try{
   await andrey.locator('button[data-task-id="'+order.id+'"]').click();
   const operatorChat=andrey.getByRole('region',{name:'Чат заказа',exact:true});
   await checkEvent(operatorChat,order.id,'rescheduled');
+  const notice=andrey.locator('.opd-deadlines [data-service="consultation"] .opd-late-meeting');
+  await notice.waitFor();
+  assert.match(await notice.innerText(),/16:00 МСК/);
   const panel=andrey.locator('.calendar-reviewer');
   assert.equal(await button(panel,'Отменить встречу').count(),0);
   await button(panel,'Перенести встречу').click();
@@ -228,6 +231,7 @@ try{
   await fits(andrey,panel);
   scheduled(await submit(andrey,path,button(panel,'Подтвердить перенос'),'reschedule'),reviewerTime);
   await andrey.locator('.opd-agenda time[datetime="'+reviewerTime+'"]').waitFor();
+  assert.match(await notice.innerText(),/18:00 МСК/);
   await andrey.clock.fastForward(31000);
   await panel.locator('[data-notification="accepted"]').waitFor();
   await checkEvent(operatorChat,order.id,'rescheduled',2);
@@ -237,6 +241,9 @@ try{
   await client.bringToFront();
   await client.clock.fastForward(31000);
   await checkEvent(chat,order.id,'rescheduled',2);
+  const appointment=client.locator('.customer-appointment time[datetime="'+reviewerTime+'"]');
+  await appointment.waitFor();
+  assert.match(await appointment.textContent(),/18:00/);
   const latest=confirmedAt(booking,reviewerTime);
   await latest.first().waitFor();
   assert.match(await latest.first().innerText(),/18:00.*19:00/);

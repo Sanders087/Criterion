@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import { useCallback,useEffect,useEffectEvent,useState,useRef } from 'react';
+import { useCallback,useEffect,useEffectEvent,useState,useRef,useSyncExternalStore } from 'react';
 import { ArrowUpRight,ArrowRight,ArrowLeft,Plus,FileText,FolderOpen,House,Settings2,MessageSquare,Check,CheckCheck,ChevronRight,Download,X,ShieldCheck,BriefcaseBusiness,Package,KeyRound,Hammer,Shield,Menu,Sparkles,LoaderCircle,Send,History,Pencil,RefreshCw,Trash2,LogOut,Printer,Info,CheckCircle2,ExternalLink,LockKeyhole } from 'lucide-react';
 import { KINDS,fields,demoContract,review,snapshot,type Contract,type Kind,type Section,type Materials } from '../lib/criterion/domain';
 import { download,downloadBlob } from '../lib/criterion/export';
@@ -23,6 +23,32 @@ import {nextGuidance, type PackagePhase} from '../lib/criterion/guidance';
 import {ContractProgress} from '../components/criterion-progress';
 import CustomerDocuments, {type DocumentSummary} from '../components/customer-documents';
 type State={user:{id:string;name:string;email:string}|null;ai:boolean;aiPaused?:boolean;documents:DocumentSummary[];materials:Materials;paymentsReady?:boolean;contractMailReady?:boolean;paymentTestMode?:boolean;packages?:PackageAvailability;orderOperator?:boolean;staffPanel?:boolean};
+// The browser and the server can be on different calendar days. Leave the
+// server label blank and refresh the device date at its own local midnight.
+function watchLocalDay(refresh:()=>void){
+ let timer:number;
+ function schedule(){
+  const midnight=new Date();
+  midnight.setHours(24,0,0,0);
+  window.clearTimeout(timer);
+  timer=window.setTimeout(update,Math.max(1,midnight.getTime()-Date.now()));
+ }
+ function update(){refresh();schedule();}
+ schedule();
+ document.addEventListener('visibilitychange',update);
+ window.addEventListener('pageshow',update);
+ return ()=>{
+  window.clearTimeout(timer);
+  document.removeEventListener('visibilitychange',update);
+  window.removeEventListener('pageshow',update);
+ };
+}
+const today=()=>new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'});
+function LocalDay(){
+ const date=useSyncExternalStore(watchLocalDay,today,()=>'');
+ return <span className="top-date">{date}</span>;
+}
+
 const stages={interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия'};
 const kindIcon:Record<string,typeof FileText>={services:BriefcaseBusiness,sale:Package,lease:KeyRound,work:Hammer,nda:Shield,other:FileText};
 function Mark({small=false}:{small?:boolean}){return <svg className={small?'mark small':'mark'} viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M28 10a14 14 0 1 0 0 20M11 16h20M11 24h20" stroke="currentColor" strokeWidth="2.3"/></svg>}
@@ -443,7 +469,7 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
  </aside>
  {mobile&&<button className="backdrop" aria-label="Закрыть меню" onClick={()=>setMobile(false)}/>}
  <main className={accountId?'workspace-has-id':undefined}>
-  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><nav className="breadcrumbs" aria-label="Навигация по страницам">{view==='document'&&<><Link href="/documents" onClick={event=>navigateLink(event,'documents')}>Мои документы</Link><ChevronRight size={14}/></>}<span aria-current="page">{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы':view==='documents'?'Мои документы':'Главная'}</span></nav><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><span className="top-date">{new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</span></div></header>
+  <header className="topbar"><button className="icon-button mobile-menu" aria-label="Открыть меню" onClick={()=>setMobile(true)}><Menu size={22}/></button><nav className="breadcrumbs" aria-label="Навигация по страницам">{view==='document'&&<><Link href="/documents" onClick={event=>navigateLink(event,'documents')}>Мои документы</Link><ChevronRight size={14}/></>}<span aria-current="page">{view==='document'?'Договор':view==='settings'?'Аккаунт':view==='orders'?'Заказы':view==='documents'?'Мои документы':'Главная'}</span></nav><div className="topbar-right">{!state?.user&&<button className="button secondary topbar-signin" onClick={openAuth}>Вход / Регистрация</button>}<span className="live-dot"/>{state?.ai?'ИИ подключён':'Режим конструктора'}<span className="top-divider"/><LocalDay/></div></header>
   <CriterionError error={error} onDismiss={()=>setError(null)}/>
   {authRequired&&<div className="session-notice" role="status"><p>Войдите в новой вкладке, затем вернитесь сюда и повторите действие. Несохранённые правки остаются в этой вкладке.</p><a className="button secondary" href={signInPath(doc&&!demo?`/?document=${doc.id}`:'/documents')} target="_blank" rel="noopener noreferrer">Войти в аккаунт<ExternalLink size={16}/></a></div>}
   {!state&&!error&&<div className="loading"><LoaderCircle className="spin"/>Открываем пространство…</div>}

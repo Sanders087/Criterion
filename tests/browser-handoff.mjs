@@ -56,8 +56,12 @@ function purchase(packageId){
 }
 
 // Each actor uses an isolated cookie jar. Chromium downloads must use the real loopback server.
+// Exercise both sides of the international date line. At least one customer
+// session always starts on a different day from the server.
+const clientZone=width=>width===390?'Pacific/Kiritimati':'Pacific/Pago_Pago';
 async function session(actor,width,attempts){
-  const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',reducedMotion:'reduce'});
+  const timezoneId=actor===owner?clientZone(width):'Asia/Bangkok';
+  const context=await browser.newContext({timezoneId,viewport:{width,height:844},serviceWorkers:'block',reducedMotion:'reduce'});
   context.setDefaultTimeout(12000);
   await context.addCookies([{name:'__Host-criterion_session',value:cookies.get(actor),url:origin.replace('http:', 'https:'),httpOnly:true,secure:true}]);
   await context.route('**/*',async route=>{
@@ -461,7 +465,12 @@ async function scenario(width,packageId){
     await button(client,'Разберусь самостоятельно').click();
     const urgency=packageId==='video'?'soon':'overdue';
     const dueIso=new Date(dueAt).toISOString();
-    await client.locator('.cdoc-row .customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]').waitFor();
+    const date=client.locator('.cdoc-row .customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]');
+    await date.waitFor();
+    await client.waitForFunction(()=>document.querySelector('.top-date')?.textContent===
+      new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long'}));
+    const clock=timeZone=>new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone}).format(dueAt);
+    assert.ok((await date.textContent()).includes(clock(clientZone(width))));
     await client.getByRole('link',{name:doc.title,exact:true}).click();
     await client.waitForURL(u=>u.searchParams.get('document')===doc.id);
     await choose.waitFor();
@@ -489,6 +498,8 @@ async function scenario(width,packageId){
     for(const service of ['review',packageId]){
       await operator.locator('[aria-label="Сроки исполнения"] [data-service="'+service+'"][data-urgency="'+urgency+'"]').waitFor();
     }
+    const staffTime=operator.locator('.opd-deadlines [data-service="review"] time');
+    assert.ok((await staffTime.textContent()).includes(clock('Europe/Moscow')+' МСК'));
     assert.equal(await editControl(operator).count(),0);
     assert.equal(await chat(client).count(),0);
     assert.equal(await chat(operator).count(),0);
