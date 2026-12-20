@@ -72,8 +72,7 @@ const serviceNames:Record<ServiceDeadline['service'],string>={
   review:'Проверка и документы',video:'Видеоразбор',consultation:'Консультация',
 };
 
-function ServiceDeadlines({order,asOf}:{order:ServiceOrder;asOf:number}){
-  const now=useDeadlineClock(order.complete?undefined:asOf);
+function ServiceDeadlines({order,asOf:now}:{order:ServiceOrder;asOf:number}){
   const meeting=order.consultationAt&&['offered','scheduled'].includes(order.consultationStatus)
     ?Date.parse(order.consultationAt):null;
   return <section className="opd-deadlines" aria-label="Сроки исполнения">
@@ -90,6 +89,17 @@ function ServiceDeadlines({order,asOf}:{order:ServiceOrder;asOf:number}){
       </div>;
     })}
   </section>;
+}
+
+function AwaitingVersion({paidAt,dueAt,asOf}:{paidAt:number;dueAt:number;asOf:number}){
+  const urgency=deadlineState(dueAt,asOf);
+  return <div className="opd-handoff" data-urgency={urgency}>
+    <strong>Ждём версию от клиента с <time dateTime={new Date(paidAt).toISOString()}>{dateFormat.format(paidAt)} МСК</time></strong>
+    <p>{urgency==='overdue'
+      ?'Срок прошёл. Заказ остаётся открытым, клиент может передать версию без повторной оплаты. Исходный срок сохраняется.'
+      :'Срок исполнения идёт с момента оплаты, в том числе во время ожидания.'}</p>
+    <p>Клиенту нужно открыть заказ в «Моих документах», выбрать версию и нажать «Отправить Андрею». Только после этого проверяющему откроются текст договора и чат.</p>
+  </div>;
 }
 
 function ReviewPreview({endpoint}:{endpoint:string}) {
@@ -167,6 +177,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   const review=order?.review;
   const access=order?resultAccess(order):undefined;
   const hasService=access&&(access.review||access.video||access.consultation);
+  const asOf=useDeadlineClock(hasService&&!order?.complete?data?.asOf:undefined);
   const canFulfill=hasService&&(!review || Boolean(review.canReview && review.status!=='waiting' && data?.documentAvailable));
   const loading=result?.key!==key;
   const currentError=loading?undefined:result?.error;
@@ -228,10 +239,10 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
         <h1>{data.context.title}</h1>
         {data.context.email&&<p><Mail size={15}/><span>{data.context.email}</span></p>}
       </header>
-      {hasService&&!!order.deadlines?.length&&<ServiceDeadlines order={order} asOf={data.asOf}/>}
+      {hasService&&!!order.deadlines?.length&&<ServiceDeadlines order={order} asOf={asOf}/>}
       <div className="opd-layout"><div className="opd-work">
         <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
-        {access.pending?<p className="opd-card" role="status">Идёт сверка частичного возврата. До решения администратора доступны чат и история заказа.</p>:
+        {access.pending?<p className="opd-card" role="status">Идёт сверка частичного возврата. До решения администратора {review?.status==='waiting'?'доступна история заказа.':'доступны чат и история заказа.'}</p>:
           order.paid ? <>
           {!hasService&&<p className="opd-card">После возврата дополнительных услуг для исполнения не осталось.</p>}
           {review&&hasService&&<section id="review-document" tabIndex={-1} className="opd-card opd-review" aria-label="Проверка договора">
@@ -244,8 +255,11 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
                 {!access.review&&review.status!=='waiting'?'Передан для исполнения':{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
               </span>
             </header>
+            {review.submittedAt!=null&&review.submittedAt>=review.dueAt&&<div className="opd-late-handoff">
+              Клиент передал версию после наступления срока. Срок остался прежним.
+            </div>}
             {review.status==='waiting'?<>
-                <p>Клиент ещё не выбрал редакцию. Текст станет доступен проверяющему после передачи.</p>
+                <AwaitingVersion paidAt={data.context.paidAt} dueAt={review.dueAt} asOf={asOf}/>
                 <div className="opd-actions"><button type="button" className="button secondary" disabled={disabled}
                   onClick={()=>refreshOrder()}>Обновить статус</button></div>
               </>
@@ -298,7 +312,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.isTest?'Тестовый заказ · без списания':order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
             <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
             {hasService&&review&&!order.deadlines?.length&&<div><dt>Срок от оплаты</dt>
-              <dd><ReviewDeadline dueAt={review.dueAt} asOf={data.asOf} done={order.complete}/></dd></div>}
+              <dd><ReviewDeadline dueAt={review.dueAt} asOf={asOf} done={order.complete}/></dd></div>}
             <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
           {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>
             <ul>{order.snapshot.terms.map((term,index)=><li key={index}>{term}</li>)}</ul></details>}

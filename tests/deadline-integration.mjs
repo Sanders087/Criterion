@@ -136,17 +136,68 @@ try{
     if(order!==contract&&order!==unpaid)verify((await detail(order)).order,order,expected);
   }
 
+  // A missed handoff stays payable and private until the owner actually submits.
+  const lost=fixture('Долго нет версии',now-9*24*hour,{kind:'consultation'});
+  await request(tasks+'?stage=awaiting_client','support',undefined,403);
+  const clients=await request(tasks+'?stage=awaiting_client');
+  assert.equal(clients.awaitingClientCount,1);
+  assert.deepEqual(ids(clients),[lost.id]);
+  assert.equal(clients.items[0].step,'version');
+  const empty=await request(tasks,'reviewer',{q:'Долго нет',stage:'active'});
+  assert.deepEqual(empty.items,[]);
+  assert.equal(empty.awaitingClientCount,1,'separate list must be visible from an empty queue');
+  assert.equal((await request(tasks+'?packageId=video')).awaitingClientCount,0);
+  assert.ok(!ids(await request(tasks+'?stage=overdue')).includes(lost.id));
+  assert.ok(ids(await request(tasks+'?stage=version')).includes(lost.id));
+  assert.ok(ids(await request(tasks+'?stage=all')).includes(lost.id));
+  assert.equal((await detail(lost)).documentAvailable,false);
+  const saved=()=>db.prepare('SELECT * FROM order_reviews WHERE order_id=?').bind(lost.id).first();
+  assert.equal(saved().snapshot,null);
+  assert.equal(saved().reviewer_id,null);
+  assert.equal(db.prepare('SELECT 1 FROM order_messages WHERE order_id=?').bind(lost.id).first(),null);
+  const submit=orders+lost.id+'/review';
+  await request(submit,'reviewer',undefined,404);
+  await request(submit,'reviewer',{action:'start'},404,'PATCH');
+  await request(submit,'other',{number:1,revision:0,requestId:randomUUID()},404);
+  const choice={number:1,revision:0,requestId:randomUUID()};
+  await request(submit,'buyer',choice);
+  await request(submit,'buyer',choice);
+  assert.equal(saved().due_at,lost.dueAt);
+  assert.equal(saved().paid_at,lost.paidAt);
+  assert.equal(saved().version_number,1);
+  assert.equal(saved().reviewer_id,'reviewer');
+  assert.equal(db.prepare("SELECT count(*) n FROM order_messages WHERE order_id=? AND kind='submitted'").bind(lost.id).first().n,1);
+  assert.equal((await request(tasks+'?stage=awaiting_client')).awaitingClientCount,0);
+  assert.ok(ids(await request(tasks+'?stage=overdue')).includes(lost.id));
+  assert.equal((await detail(lost)).documentAvailable,true);
+
   // Search and package filters run before pagination, including each deadline band.
-  for(const [stage,offset] of [['overdue',-2*hour],['soon',4*hour]]){
-    const expected=Array.from({length:22},(_,i)=>fixture('Пакетный поиск '+i,now+offset+i*1000).id);
+  for(const [stage,offset] of [['awaiting_client',-2*hour],['soon',4*hour],['overdue',-3*hour]]){
+    const state=stage==='overdue'?'submitted':'waiting';
+    const expected=Array.from({length:22},(_,i)=>fixture('Пакетный поиск '+i,now+offset+i*1000,{state}).id);
     fixture('Пакетный поиск другой тариф',now+offset,{kind:'consultation'});
     const filter={stage,packageId:'video',q:'Пакетный поиск'};
     const first=await request(tasks,'reviewer',{...filter,page:1});
     const second=await request(tasks,'reviewer',{...filter,page:2});
+    if(stage==='awaiting_client')assert.equal(first.awaitingClientCount,22);
     assert.equal(first.items.length,20);
     assert.ok(first.hasMore&&!second.hasMore);
     assert.deepEqual([...ids(first),...ids(second)],expected);
   }
+  // More than 200 newer documents must not strand an old paid order.
+  const outside=fixture('Ранее оплаченный',now-90*24*hour,{status:'PARTIAL_REFUNDED',revoked:['contract','review']});
+  db.prepare("UPDATE documents SET updated_at='2025-01-01T00:00:00Z' WHERE id=?").bind(outside.doc).run();
+  db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<205)
+    INSERT INTO documents(id,owner,title,kind,stage,body,created_at,updated_at)
+    SELECT 'filler-'||i,'buyer','Новый документ','services','review','{}','2030-01-01','2030-01-01' FROM n`).run();
+  const older=async()=> (await request('/api/workspace','buyer')).documents;
+  const docs=await older();
+  assert.equal(docs.filter(d=>d.id.startsWith('filler-')).length,200);
+  assert.equal(docs.find(d=>d.id===outside.doc).order.review.status,'waiting');
+  assert.ok(!docs.find(d=>d.id===completed.doc));
+  assert.equal((await request('/api/workspace','other')).documents.length,0);
+  await request(orders+outside.id+'/review','buyer',{...choice,requestId:randomUUID()});
+  assert.equal((await older()).find(d=>d.id===outside.doc).order.review.status,'submitted');
   assert.doesNotMatch(app.logs(),/PRIVATE_DEADLINE_TEXT/);
   console.log('Deadline controls passed:',checks,'HTTP checks for queue filters, pagination, late handoff, appointments, history and per-service rights.');
 }finally{

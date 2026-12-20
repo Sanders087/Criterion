@@ -1,5 +1,6 @@
 .order-review {
   container-type: inline-size;
+  scroll-margin-top: 90px;
   margin: 18px 0 22px;
   padding: clamp(14px, 2.4vw, 24px);
   border: 1px solid #6fb6ff40;
@@ -8,6 +9,8 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.order-review:focus-visible {outline: 2px solid var(--accent); outline-offset: 3px}
+.order-review .customer-handoff-sent {color:var(--ink); margin:12px 0; font:400 14px/1.5 var(--sans)}
 .order-review header,
 .order-review-options,
 .order-review-footer {

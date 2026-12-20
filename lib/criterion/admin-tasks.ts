@@ -11,7 +11,7 @@ import type { ServiceOrder } from './packages';
 
 export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','refund_pending','done','refunded'] as const;
 export type TaskStep = typeof taskSteps[number];
-export type TaskFilter = 'active' | 'all' | 'soon' | 'overdue' | TaskStep;
+export type TaskFilter = 'active' | 'all' | 'soon' | 'overdue' | 'awaiting_client' | TaskStep;
 export type TaskPackage = 'all' | 'video' | 'consultation';
 export type TaskSort = 'priority' | 'activity';
 const pageSize = 20;
@@ -21,7 +21,7 @@ export type TaskSummary = {
   id: string; title: string; email: string; packageName: string; step: TaskStep;
   unread:number; paidAt: number; appointment: string | null; isTest:boolean; dueAt:number|null; dueSoon:boolean;
 };
-export type TaskPage = { canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
+export type TaskPage = { awaitingClientCount:number; canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
 export type TaskDetail = {
   context: {title:string;email:string;paidAt:number};
@@ -39,15 +39,18 @@ const taskTables = `FROM payment_orders p LEFT JOIN documents d ON d.id=p.docume
   LEFT JOIN checkout_emails c ON c.order_id=p.id AND p.owner LIKE 'guest:%'`;
 
 export function taskQueue(filter: TaskFilter, search: string, page: number, packageId:TaskPackage='all', sort:TaskSort='priority', actor?:string): TaskPage {
-  const match = filter==='soon' ? 'dueSoon AND dueAt>?' : filter==='overdue' ? 'dueSoon AND dueAt<=?' :
-    filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded')" : 'step=?';
+  // Split overdue work from orders still awaiting the customer's explicit choice.
+  // This is a view over the saved clock. It must not change the payment or review.
+  const match = filter==='awaiting_client' ? 'awaitingClient' :
+    filter==='soon' ? 'dueSoon AND dueAt>?' : filter==='overdue' ? 'dueSoon AND dueAt<=? AND NOT awaitingClient' :
+    filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded') AND NOT awaitingClient" : 'step=?';
   const asOf = Date.now();
   const params: (number|string)[] = [actor&&activeReviewer(actor)?actor:'',asOf/1000, asOf/1000];
   const packageSql = packageId==='all' ? '' : "AND json_extract(p.package_snapshot,'$.id')=?";
   if (packageSql) params.push(packageId);
   const searchSql = search ? "AND (instr(lower(p.id),?)>0 OR instr(criterion_lower(coalesce(a.email,c.email,'')),?)>0 OR instr(criterion_lower(d.title),?)>0)" : '';
   if (search) { const term=search.toLowerCase(); params.push(term,term,term); }
-  params.push(asOf + dueSoonMs);
+  params.push(asOf + dueSoonMs,asOf);
   if (match === 'step=?') params.push(filter);
   else if(filter==='soon'||filter==='overdue')params.push(asOf);
   const sortSql = sort==='activity' ? 'activity DESC' : `dueSoon DESC, CASE WHEN dueSoon THEN dueAt END,
@@ -79,15 +82,25 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
           ELSE 'offer' END
         ELSE 'done' END AS step
     ${taskTables} WHERE ${eligible} ${packageSql} ${searchSql}
-  ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,reviewerId,
-      dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded','refund_pending') AS dueSoon
-    FROM queue WHERE ${match} ORDER BY ${sortSql}, paidAt, id
-    LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();
-  const items = rows.results as (Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number;reviewerId:string|null})[];
+  ), classified AS (
+    SELECT *,dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded','refund_pending') AS dueSoon,
+      step='version' AND dueAt IS NOT NULL AND dueAt<=? AS awaitingClient
+    FROM queue
+  ), selected AS (
+    SELECT * FROM classified WHERE ${match} ORDER BY ${sortSql}, paidAt, id LIMIT ? OFFSET ?
+  ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,reviewerId,dueSoon,awaitingClientCount
+    FROM (SELECT count(*) AS awaitingClientCount FROM classified WHERE awaitingClient)
+    LEFT JOIN selected ON 1 ORDER BY ${sortSql}, paidAt, id`).bind(...params,pageSize+1,(page-1)*pageSize).all();
+  // The left join retains the count even on an empty page.
+  type Row=Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number;reviewerId:string|null;awaitingClientCount:number};
+  const items=(rows.results as Row[]).filter(row=>row.id!=null);
   const canPublish=calendarEnabled()&&actor&&activeReviewer(actor);
-  return { ...(canPublish?{canPublishSlots:true}:{}),
-    items:items.slice(0,pageSize).map(({reviewerId,...row})=>({...row,
-      ...(canPublish&&reviewerId===actor&&row.step==='offer'?{bookingEnabled:true}:{}),
+  const awaitingClientCount=Number(rows.results[0]?.awaitingClientCount??0);
+  return { awaitingClientCount,...(canPublish?{canPublishSlots:true}:{}),
+    items:items.slice(0,pageSize).map(row=>({
+      id:row.id,title:row.title,email:row.email,packageName:row.packageName,step:row.step,
+      paidAt:row.paidAt,dueAt:row.dueAt,appointment:row.appointment,unread:row.unread,
+      ...(canPublish&&row.reviewerId===actor&&row.step==='offer'?{bookingEnabled:true}:{}),
       isTest:Boolean(row.isTest),dueSoon:Boolean(row.dueSoon)})),asOf,page,hasMore:items.length>pageSize };
 }
 

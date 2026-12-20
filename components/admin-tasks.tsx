@@ -17,7 +17,7 @@ const stepLabels: Record<TaskStep, string> = {
   video: 'Выдать видео',
   offer: 'Предложить время',
   reschedule: 'Предложить новое время',
-  waiting: 'Ждём ответа клиента',
+  waiting: 'Ждём ответа о встрече',
   scheduled: 'Встреча запланирована',
   finish: 'Подтвердить проведение встречи',
   no_show: 'Неявка · бесплатный перенос',
@@ -45,7 +45,8 @@ function requestQueue(stage: TaskFilter, packageId: TaskPackage, sort: TaskSort,
 function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) {
   const appointment = task.appointment && ['waiting','scheduled','reschedule','finish','no_show','manual_review'].includes(task.step)
     ? new Date(task.appointment) : null;
-  return <article className="op-queue-row">
+  const awaiting=task.step==='version'&&task.dueAt!==null&&task.dueAt<=asOf;
+  return <article className="op-queue-row" data-awaiting-client={awaiting||undefined}>
     <div className="op-queue-document">
       <span className="op-queue-file"><FileText size={19} aria-hidden="true"/></span>
       <div><h2>{task.title}</h2><p>{task.email || 'Аккаунт удалён'}</p></div>
@@ -53,7 +54,7 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
     <div className="op-queue-package">{task.packageName}</div>
     <div className="op-queue-stage">
       <span className="op-queue-status" data-step={task.step}>
-        {task.step==='offer' && task.bookingEnabled ? 'Ожидает записи' : stepLabels[task.step]}
+        {awaiting?'Ждём версию от клиента':task.step==='offer' && task.bookingEnabled ? 'Ожидает записи' : stepLabels[task.step]}
       </span>
       {!!task.unread&&<span className="chat-unread">Новых сообщений · {task.unread}</span>}
       {task.dueAt!=null && !['done','refunded','refund_pending'].includes(task.step) &&
@@ -155,6 +156,10 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
     changed={()=>setRefresh(n=>n+1)} close={()=>{returnToTask.current=selected;setSelected(null);}}/>;
 
   const data = current?.data;
+  function changeFilter(stage:TaskFilter) {
+    setFilter(stage);
+    setPage(1);
+  }
   function reset() {
     setInput('');setSearch('');setFilter('active');setPackageId('all');setSort('priority');setPage(1);
     searchInput.current?.focus();
@@ -169,6 +174,17 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
         </button>
       </div>
     </header>
+
+    <div className="op-queue-switch" role="group" aria-label="Быстрые фильтры очереди">
+      <button type="button" data-stage="active" aria-pressed={filter==='active'}
+        onClick={()=>changeFilter('active')}>Активные</button>
+      <button type="button" data-stage="awaiting_client" aria-pressed={filter==='awaiting_client'}
+        aria-label="Ждём клиента" aria-describedby="awaiting-client-count"
+        onClick={()=>changeFilter('awaiting_client')}>
+        Ждём клиента <span className="op-queue-count">{data?.awaitingClientCount??'…'}</span>
+      </button>
+      <span hidden id="awaiting-client-count">Заказов без версии после срока — {data?.awaitingClientCount??'…'}</span>
+    </div>
 
     {result?.data?.canPublishSlots && <ScheduleManager/>}
 
@@ -192,10 +208,11 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       </label>
       <label className="op-queue-filter op-queue-step-filter">
         <span>Этап исполнения</span><span className="op-queue-field"><ListFilter size={16} aria-hidden="true"/>
-          <select value={filter} onChange={event=>{setFilter(event.target.value as TaskFilter);setPage(1);}}>
+          <select value={filter} onChange={event=>changeFilter(event.target.value as TaskFilter)}>
             <option value="active">Все активные</option>
             <option value="soon">Срок близко</option>
             <option value="overdue">Просрочено</option>
+            <option value="awaiting_client">Ждём клиента</option>
             {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>
               {v==='offer' && result?.data?.canPublishSlots ? 'Ожидает записи' : text}
             </option>)}
@@ -214,8 +231,12 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       <button type="submit" className="button primary op-queue-find">Найти<ArrowRight size={15} aria-hidden="true"/></button>
     </form>
 
-    {(filter==='soon'||filter==='overdue')&&<p className="op-queue-filter-note">
-      {filter==='soon'?'До срока исполнения осталось не более '+deadlineWarningMs/3600000+' ч.':'Срок прошёл, по заказу остались незавершённые услуги.'}
+    {filter==='soon'&&<p className="op-queue-filter-note">До срока исполнения осталось не более {deadlineWarningMs/3600000} ч.</p>}
+    {filter==='overdue'&&<p className="op-queue-filter-note">
+      Срок прошёл, по заказу остались незавершённые услуги. Заказы без переданной версии находятся в списке «Ждём клиента».
+    </p>}
+    {filter==='awaiting_client'&&<p className="op-queue-filter-note">
+      Срок прошёл, клиент ещё не передал версию договора. После передачи заказ вернётся в активные с исходным сроком.
     </p>}
     {!current && <p className="op-queue-message" role="status">Загружаем очередь…</p>}
     {current?.error && <CriterionError error={current.error}/>}

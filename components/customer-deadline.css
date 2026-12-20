@@ -17,4 +17,8 @@
 .customer-deadline-date strong {display: block; font-weight: 600}
 .customer-deadline-date[data-urgency="soon"] {color: #ebc995}
 .customer-deadline-date[data-urgency="overdue"] {color: #ffb4a9}
-.customer-deadline-action {color: var(--ink)}
+.customer-deadline-action,.customer-handoff {color: var(--ink)}
+.customer-handoff-link {display: flex; align-items: center; gap: 5px; font-weight: 600; color: var(--accent-light)}
+.customer-handoff-link svg {margin: 0}
+.order-review .customer-handoff {margin-top: 5px}
+.order-review .customer-handoff[data-urgency="overdue"] {border-left: 2px solid #ebc995; padding-left: 10px}

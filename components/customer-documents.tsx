@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { Check, ChevronRight, FileText, FolderOpen, Plus, Search, SearchX } from 'lucide-react';
 import { KINDS, type Contract } from '../lib/criterion/domain';
 import { packageById, rubles, type ServiceOrderSummary } from '../lib/criterion/packages';
-import { activeDeadlines, CustomerDeadline } from './customer-deadline';
+import { activeDeadlines, awaitingVersion, CustomerDeadline } from './customer-deadline';
 import '../app/customer-documents.css';
 
 export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
@@ -11,10 +11,10 @@ export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updated
   isTest?:boolean;
   order?:ServiceOrderSummary|null;
 };
-type Filter='all'|'work'|'review'|'final';
+type Filter='all'|'handoff'|'work'|'review'|'final';
 type Selection={query:string;filter:Filter};
 const filters:readonly [Filter,string][]=[
-  ['all','Все документы'],['work','В работе'],['review','На проверке'],['final','Готовые'],
+  ['all','Все документы'],['handoff','Нужна версия'],['work','В работе'],['review','На проверке'],['final','Готовые'],
 ];
 const stageLabels:Record<Contract['stage'],string>={
   interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия',
@@ -38,19 +38,24 @@ function packageFor(doc:DocumentSummary) {
   return selected||doc.order?.snapshot;
 }
 
+function needsVersion(doc:DocumentSummary) {
+  // A partial refund may close the source text but leave a video or consultation paid.
+  return (doc.billingState==='paid'||(doc.billingState==='refunded'&&doc.order?.paymentStatus==='PARTIAL_REFUNDED'))&&
+    !!doc.order&&awaitingVersion(doc.order);
+}
+
 function documentStage(doc:DocumentSummary) {
   const access=doc.order?.access;
   if(doc.billingState==='refund_pending'||access?.pending)return {stage:'review',label:'Сверка частичного возврата'};
   if(doc.billingState==='refunded'&&!doc.order?.paid)return {stage:'final',label:'История заказа'};
+  if(needsVersion(doc))return {stage:'ready',label:'Договор ещё не отправлен'};
   const review=doc.order?.paid?doc.order.review:undefined;
   if(doc.order?.paid&&access&&!access.review){
     if(doc.order.complete)return {stage:'final',label:'Заказ выполнен'};
-    if(review?.status==='waiting'&&(access.video||access.consultation))return {stage:'ready',label:'Выберите версию'};
     if(review&&(access.video||access.consultation))return {stage:'review',label:'Передано Андрею'};
     return {stage:doc.stage,label:stageLabels[doc.stage]};
   }
   switch(review?.status){
-    case 'waiting': return {stage:'ready',label:'Выберите версию'};
     case 'submitted': return {stage:'review',label:'Передано Андрею'};
     case 'working': return {stage:'review',label:'Андрей проверяет договор'};
     case 'issued': return {stage:'final',label:'Договор проверен'};
@@ -76,7 +81,7 @@ function Delivery({doc}:{doc:DocumentSummary}) {
   const active=activeDeadlines(order);
   const results=[
     access&&!access.contract?'Доступ к исходному договору закрыт':'',
-    !active.length&&handedOff&&order.review?.status==='waiting'?(access?.review===false?'Отправьте договор Андрею':'Отправьте договор на проверку'):'',
+    !active.length&&needsVersion(doc)?'Выбрать версию для Андрея':'',
     handedOff&&order.review?.number?(access?.review===false?'Андрею отправлена версия ':'На проверку отправлена версия ')+order.review.number:'',
     order.signatureReady&&access?.review!==false?'Подписанный PDF готов':'',
     order.videoReady&&access?.video!==false?'Видеоразбор готов':'',
@@ -93,7 +98,11 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
   const [{query,filter},setSelection]=useState<Selection>(()=>restoreSelection(documents));
   const prefix=useId();
   const normalized=query.trim().toLocaleLowerCase('ru-RU');
-  const matched=documents.filter(doc=>{
+  const pending=documents.filter(needsVersion);
+  const source=filter==='handoff'
+    ? pending.sort((a,b)=>(a.order?.review?.dueAt??Infinity)-(b.order?.review?.dueAt??Infinity))
+    : documents;
+  const matched=source.filter(doc=>{
     const {stage}=documentStage(doc);
     if (filter==='work' && stage!=='interview' && stage!=='ready') return false;
     if ((filter==='review'||filter==='final') && stage!==filter) return false;
@@ -113,11 +122,14 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
     </header>
     <div className="cdoc-tools">
       <div className="cdoc-filters" role="group" aria-label="Этап договора">{filters.map(([key,label])=>
-        <button key={key} type="button" aria-pressed={filter===key} onClick={()=>setSelection({query,filter:key})}>{label}</button>)}</div>
+        key==='handoff'&&!pending.length&&filter!=='handoff'?null:
+        <button key={key} type="button" data-filter={key} aria-pressed={filter===key} onClick={()=>setSelection({query,filter:key})}>
+          {label}{key==='handoff'&&<span className="cdoc-count">{pending.length}</span>}
+        </button>)}</div>
       <label className="cdoc-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label="Поиск документов"
         placeholder="Найти договор" maxLength={200} value={query} onChange={event=>setSelection({query:event.target.value,filter})}/></label>
     </div>
-    {documents.length===200&&<p className="cdoc-limit">Поиск и фильтры охватывают 200 последних обновлённых договоров.</p>}
+    {documents.length>=200&&<p className="cdoc-limit">Поиск и фильтры охватывают 200 последних обновлённых договоров и более ранние заказы, по которым Андрей ещё не закончил работу.</p>}
     {constrained&&<div className="cdoc-matches"><span role="status">Найдено документов: {matched.length}</span>
       <button type="button" className="text-button" onClick={()=>setSelection({query:'',filter:'all'})}>Сбросить фильтры</button></div>}
     {matched.length ? <div className="cdoc-list">
@@ -127,7 +139,8 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
         const pack=packageFor(doc);
         const {stage,label}=documentStage(doc);
         const kind=KINDS.find(item=>item.id===doc.kind);
-        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId} aria-describedby={titleId+'-status'}
+        const waiting=needsVersion(doc);
+        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)+(waiting?'#review':'')} data-handoff={waiting?'waiting':undefined} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId} aria-describedby={titleId+'-status'}
           onClick={()=>remember(doc.id)}>
           <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
             <strong id={titleId}>{doc.title}</strong>
@@ -140,7 +153,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
       })}
     </div> : <div className="cdoc-empty">
       {constrained?<SearchX size={29} aria-hidden="true"/>:<FolderOpen size={29} aria-hidden="true"/>}
-      <h2>{constrained?'Договоры не найдены':'У вас пока нет договоров'}</h2>
+      <h2>{filter==='handoff'&&!pending.length?'Нет заказов, в которых нужно выбрать версию':constrained?'Договоры не найдены':'У вас пока нет договоров'}</h2>
       <p>{constrained?'Измените запрос или выберите другой этап.':'Создайте первый договор, чтобы начать работу.'}</p>
     </div>}
   </section>;

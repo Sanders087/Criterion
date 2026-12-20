@@ -7,7 +7,7 @@ import type {Contract, Section} from '../lib/criterion/domain';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
-import {CustomerDeadline} from './customer-deadline';
+import {awaitingVersion,CustomerDeadline} from './customer-deadline';
 import './order-review.css';
 
 type Review = NonNullable<ServiceOrder['review']>;
@@ -135,9 +135,17 @@ function SubmittedVersion({orderId,number}:{orderId:string;number?:number}){
 export function OrderReview({doc,order,busy,blocked,onSubmit}:Props){
   const review=order.review;
   const access=resultAccess(order);
+  const panel=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    if(!panel.current||location.hash!=='#review')return;
+    panel.current.focus({preventScroll:true});
+    panel.current.scrollIntoView({block:'start',behavior:'instant'});
+  },[order.id]);
   if(!review||!(access.review||access.video||access.consultation)||!['video','consultation'].includes(order.snapshot.id))return null;
   const waiting=review.status==='waiting';
-  return <section className="order-review ym-hide-content" aria-label={access.review?'Проверка договора':'Версия для Андрея'} data-status={review.status}>
+  if(waiting&&!awaitingVersion(order))return null;
+  const late=review.status==='submitted'&&!order.complete&&review.submittedAt!=null&&review.submittedAt>=review.dueAt;
+  return <section id="review" ref={panel} tabIndex={-1} className="order-review ym-hide-content" aria-label={access.review?'Проверка договора':'Версия для Андрея'} data-status={review.status}>
     <header>
       <h3 aria-live="polite">{waiting?(access.review?'Выберите версию для проверки':'Выберите версию для Андрея'):<>
         <CheckCircle2 size={18} aria-hidden="true"/>
@@ -145,7 +153,8 @@ export function OrderReview({doc,order,busy,blocked,onSubmit}:Props){
           review.number?'Версия '+review.number+' отправлена Андрею':'Договор отправлен Андрею'}
       </>}</h3>
     </header>
-    <CustomerDeadline order={order}/>
+    <CustomerDeadline order={order} detail/>
+    {late&&<p className="customer-handoff-sent" role="status">Версия у Андрея. Вы отправили её после планового срока. Уточните время выполнения в чате заказа.</p>}
     {waiting ? <ChooseVersion key={[doc.revision,access.contract,access.review].join(':')} doc={doc} order={order} busy={busy} blocked={blocked} onSubmit={onSubmit}/> : <>
       <p className="order-review-caption">
         {review.submittedAt&&<>Версия {review.number} · <DateLabel at={review.submittedAt}/>. </>}

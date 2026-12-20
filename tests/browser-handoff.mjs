@@ -465,6 +465,10 @@ async function scenario(width,packageId){
     await button(client,'Разберусь самостоятельно').click();
     const urgency=packageId==='video'?'soon':'overdue';
     const dueIso=new Date(dueAt).toISOString();
+    const filter=client.locator('.cdoc-filters button[data-filter="handoff"]');
+    await filter.click();
+    assert.equal(await filter.getAttribute('aria-pressed'),'true');
+    assert.equal(await client.locator('.cdoc-row[data-handoff="waiting"]').count(),1);
     const date=client.locator('.cdoc-row .customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]');
     await date.waitFor();
     await client.waitForFunction(()=>document.querySelector('.top-date')?.textContent===
@@ -474,6 +478,8 @@ async function scenario(width,packageId){
     await client.getByRole('link',{name:doc.title,exact:true}).click();
     await client.waitForURL(u=>u.searchParams.get('document')===doc.id);
     await choose.waitFor();
+    assert.equal(new URL(client.url()).hash,'#review');
+    if(urgency==='overdue')await panel.locator('.customer-handoff[data-urgency="overdue"]').waitFor();
     await panel.locator('.customer-deadline-date[data-urgency="'+urgency+'"] time[datetime="'+dueIso+'"]').waitFor();
     assert.equal(await choose.inputValue(),'2');
     assert.ok(await send.isDisabled());
@@ -490,11 +496,18 @@ async function scenario(width,packageId){
     await fits(client);
 
     // Both queues share the original clock even before customer handoff.
-    await operator.getByLabel('Этап исполнения').selectOption(urgency);
+    if(urgency==='overdue'){
+      const waiting=operator.locator('.op-queue-switch button[data-stage="awaiting_client"]');
+      await waiting.locator('.op-queue-count').filter({hasText:'1'}).waitFor();
+      assert.equal(await task.count(),0);
+      await waiting.click();
+      await operator.locator('.op-queue-row[data-awaiting-client="true"]').waitFor();
+    }else await operator.getByLabel('Этап исполнения').selectOption(urgency);
     await operator.locator('.op-queue-row .opd-deadline[data-urgency="'+urgency+'"]').first().waitFor();
     // Prior to submission the operator sees the deadline but has no document access.
     await task.click();
     await card.locator('[data-review="waiting"]').waitFor();
+    if(urgency==='overdue')await card.locator('.opd-handoff[data-urgency="overdue"]').waitFor();
     for(const service of ['review',packageId]){
       await operator.locator('[aria-label="Сроки исполнения"] [data-service="'+service+'"][data-urgency="'+urgency+'"]').waitFor();
     }
@@ -513,6 +526,7 @@ async function scenario(width,packageId){
     assert.deepEqual(body,{number:1,revision:doc.revision,requestId:body.requestId});
     await panel.getByText('Версия 1 отправлена Андрею',{exact:true}).waitFor();
     assert.equal(await choose.count(),0);
+    if(urgency==='overdue')await panel.locator('.customer-handoff-sent').waitFor();
     await button(panel,'Открыть отправленную версию').click();
     const sent=panel.getByRole('article',{name:'Отправленная версия'});
     await sent.getByText(first,{exact:true}).waitFor();
@@ -524,6 +538,7 @@ async function scenario(width,packageId){
     await card.locator('[data-review="submitted"]').waitFor();
     assert.equal(await editControl(operator).count(),0);
     await card.getByRole('heading',{name:'Версия №1'}).waitFor();
+    if(urgency==='overdue')await card.locator('.opd-late-handoff').waitFor();
     const excerpt=card.getByRole('region',{name:'Начало переданного договора'});
     await excerpt.getByText(first,{exact:false}).waitFor();
     assert.ok(!(await excerpt.innerText()).includes(latest));

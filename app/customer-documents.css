@@ -8,6 +8,8 @@
 .cdoc-filters button {min-height:34px;padding:5px 11px;border-radius:5px;color:var(--muted);font:500 13px/1.35 var(--sans)}
 .cdoc-filters button[aria-pressed=true] {color:var(--accent-light);background:var(--panel-raised)}
 .cdoc-filters button:hover {color:var(--ink)}
+.cdoc-count {display:inline-block;padding:0 6px;margin-left:6px;border-radius:10px;background:#ebc99521;color:#ebc995;line-height:1.55;font-variant-numeric:tabular-nums}
+.cdoc-row[data-handoff=waiting] .cdoc-stage {color:#ebc995}
 .cdoc-search {position:relative;min-width:0;gap:8px}
 .cdoc-search svg {position:absolute;left:11px;color:var(--dim);pointer-events:none}
 .cdoc-search input {width:100%;min-width:0;min-height:42px;padding:8px 11px 8px 35px;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:7px;font:inherit}

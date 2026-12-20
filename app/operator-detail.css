@@ -54,6 +54,16 @@
 .opd-deadline[data-urgency=soon] span {color: #f1c991;}
 .opd-deadline[data-urgency=overdue] span {color: #ffaba5;}
 .operator-detail .opd-review > p {margin: 0; line-height: 1.6; font-size: 14px; color: var(--muted);}
+.opd-handoff,.opd-late-handoff {
+  padding: 14px 16px; border-left: 2px solid #d4beef; background: var(--field);
+  border-radius: 0 7px 7px 0; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.opd-handoff strong {font-weight: 600;}
+.opd-handoff time {font-variant-numeric: tabular-nums;}
+.opd-handoff p {color: var(--muted); margin: 8px 0 0;}
+.opd-handoff[data-urgency=overdue] {border-color: #ffaba5;}
+.opd-handoff[data-urgency=overdue] p:first-of-type {color: #ffb4a9;}
+.opd-late-handoff {border-color: #f1c991; color: #f1c991; margin-bottom: 14px;}
 .opd-preview {padding: 14px 16px; border-left: 2px solid var(--accent); background: var(--field); overflow-wrap: anywhere;}
 .operator-detail .opd-preview strong {font-size: 14px; font-weight: 500;}
 .operator-detail .opd-preview p {margin: 8px 0 0; white-space: pre-line; font-size: 13px; line-height: 1.6; color: var(--muted);}

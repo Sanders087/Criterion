@@ -209,7 +209,11 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
   return()=>{stopped=true;clearInterval(timer);window.removeEventListener('pageshow',restoreCheckout);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)};
  },[pollingId,testPayment]);
- function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example')history.replaceState(null,'',`/?document=${next.id}`)}
+ function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example'){
+   const review=location.hash==='#review'&&new URLSearchParams(location.search).get('document')===next.id&&next.order?.review?.status==='waiting';
+   history.replaceState(null,'','/?document='+encodeURIComponent(next.id)+(review?'#review':''));
+  }
+ }
  async function run(label:string,fn:()=>Promise<void>){if(requestActive.current)return;requestActive.current=true;setBusy(label);setError(null);try{await fn();setAuthRequired(false)}catch(e){setAuthRequired(e instanceof ApiError&&e.status===401);setError(asClientError(e,'ui'))}finally{requestActive.current=false;setBusy('')}}
  async function saveForm(){if(!doc)return;if(demo){sync({...doc,facts,context});return}const next=await api(`/api/documents/${doc.id}`,'save','PATCH',{action:'save',revision:doc.revision,facts,context});sync(next)}
  async function navigate(next:string){
