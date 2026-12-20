@@ -83,7 +83,7 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
     const { paid, complete, snapshot } = fulfillment(row);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
-      paid, complete, review:summary(row), unread:row.unread, snapshot:{name:snapshot.name,amount:snapshot.amount},
+      paid, complete, review:summary(row), ...(row.version_number?{unread:row.unread}:{}), snapshot:{name:snapshot.name,amount:snapshot.amount},
       videoReady:paid && snapshot.video && Boolean(row.has_video),
       signatureReady:paid && snapshot.signature && Boolean(row.has_signature),
       consultationStatus:paid && snapshot.consultationMinutes>0 ? row.consultation_status : null,
