@@ -419,3 +419,40 @@ export const refundDecisions=sqliteTable('refund_decisions',{
   createdAt:integer('created_at').notNull(),
   ruleVersion:integer('rule_version').notNull(),
 },t=>[primaryKey({columns:[t.orderId,t.version]})]);
+
+// One durable operation per event. A move keeps the old booking and holds
+// its target until Google confirms the write. A cancelled event is never reused.
+export const calendarJobs=sqliteTable('calendar_jobs',{
+  eventId:text('event_id').primaryKey(),
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  calendarHash:text('calendar_hash').notNull(),
+  action:text('action').notNull(),
+  state:text('state').notNull(),
+  startAt:integer('start_at').notNull(),
+  targetAt:integer('target_at'),
+  targetSlot:text('target_slot'),
+  requestId:text('request_id').notNull(),
+  version:integer('version').notNull(),
+  actor:text('actor').notNull(),
+  meetRequest:text('meet_request'),
+  meet:text('meet').notNull(),
+  sent:integer('sent').notNull().default(0),
+  attempts:integer('attempts').notNull().default(0),
+  nextAt:integer('next_at').notNull(),
+  lease:text('lease'),
+  leaseUntil:integer('lease_until'),
+  updatedAt:integer('updated_at').notNull(),
+},t=>[
+  index('calendar_jobs_due').on(t.nextAt).where(sql`state <> 'closed'`),
+  uniqueIndex('calendar_jobs_active').on(t.orderId).where(sql`state <> 'closed'`),
+  uniqueIndex('calendar_jobs_target').on(t.targetAt).where(sql`target_at IS NOT NULL AND state <> 'closed'`),
+  check('calendar_job_action',sql`action IN ('create','check','move','cancel','meet','refund')`),
+  check('calendar_job_state',sql`state IN ('pending','synced','conflict','closed')`),
+  check('calendar_job_meet',sql`meet IN ('none','pending','ready','failed')`),
+]);
+
+// Preserve digests after cancellation so a room cannot cross between bookings.
+export const calendarRooms=sqliteTable('calendar_rooms',{
+  digest:text('digest').primaryKey(),
+  eventId:text('event_id').notNull().references(()=>calendarJobs.eventId,{onDelete:'cascade'}),
+});

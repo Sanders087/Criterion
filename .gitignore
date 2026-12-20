@@ -58,3 +58,6 @@ __pycache__/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# Google OAuth Desktop client downloads
+client_secret_*.json

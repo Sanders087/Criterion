@@ -315,3 +315,27 @@ test('0031 preserves the waiting order and old cooldown, allows only one active 
     }finally{db.close();}
   }
 });
+
+test('0032 keeps existing appointments local and preserves pending Google operations across restart',t=>{
+  const f=fixture(t,31),old=seed(f.path,f.migrationsDir);
+  old.prepare("INSERT INTO order_reviews(order_id,paid_at,due_at) VALUES('order-paid',11,22)").run();
+  old.prepare("INSERT INTO consultation_slots(id,reviewer_id,start_at,request_id,created_at) VALUES('s','reviewer',60,'r',1)").run();
+  old.prepare(`INSERT INTO consultation_bookings(order_id,slot_id,start_at,zone,method,status,request_id,event_id,created_at,updated_at)
+    VALUES('order-paid','s',60,'Asia/Bangkok','meet','scheduled','r','old',1,1)`).run();
+  old.close();
+  const insert=`INSERT INTO calendar_jobs(event_id,order_id,calendar_hash,action,state,start_at,request_id,version,actor,meet,next_at,updated_at)
+    VALUES(?,'order-paid','hash','create','pending',60,'key',1,'customer','pending',30,20)`;
+  for(let turn=0;turn<2;turn++){
+    const db=openDatabase(f.path);
+    try{
+      assert.equal(db.prepare('SELECT event_id FROM consultation_bookings').first().event_id,'old');
+      if(!turn){
+        assert.equal(db.prepare('SELECT count(*) n FROM calendar_jobs').first().n,0);
+        db.prepare(insert).bind('new').run();
+      }
+      assert.equal(db.prepare('SELECT event_id FROM calendar_jobs').first().event_id,'new');
+      assert.throws(()=>db.prepare(insert).bind('duplicate').run());
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all().results,[]);
+    }finally{db.close();}
+  }
+});

@@ -1,0 +1,204 @@
+import {z} from 'zod';
+import {duration,type Interval} from './schedule-rules.ts';
+
+const calendarApi='https://www.googleapis.com/calendar/v3';
+const refreshEndpoint='https://oauth2.googleapis.com/token';
+const opaque=/^[a-f0-9]{32}$/;
+const meetUrl=/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
+const unavailable=()=>new Error('GOOGLE_CALENDAR_UNAVAILABLE');
+
+function validCalendar(value:string){
+  return /^[a-z0-9_+#@.-]{1,512}$/i.test(value)&&!/^(\.{1,2}|primary)$/i.test(value)&&!(value in Object.prototype);
+}
+
+// Use an explicit destination. Changing OAuth accounts must never silently
+// switch the event writer to the new account's primary calendar.
+export function googleConfig(source:Record<string,string|undefined>=process.env){
+  const clientId=source.GOOGLE_CALENDAR_CLIENT_ID?.trim();
+  const clientSecret=source.GOOGLE_CALENDAR_CLIENT_SECRET?.trim();
+  const refreshToken=source.GOOGLE_CALENDAR_REFRESH_TOKEN?.trim();
+  const calendarId=source.GOOGLE_CALENDAR_ID?.trim();
+  if(!clientId||!clientSecret||!refreshToken||!calendarId||!validCalendar(calendarId))return null;
+  if([clientId,clientSecret,refreshToken].some(s=>s.length>8192||!/^[!-~]+$/.test(s)))return null;
+  const additional=source.GOOGLE_CALENDAR_BUSY_IDS?.trim();
+  const others=additional?additional.split(',').map(id=>id.trim()):[];
+  if(!others.every(validCalendar))return null;
+  const busyIds=[...new Set(others)].filter(id=>id!==calendarId);
+  if(busyIds.length>=50)return null;
+  return {clientId,clientSecret,refreshToken,calendarId,busyIds};
+}
+
+export type GoogleEvent={
+  id:string;start:number;end:number;etag:string;owned:boolean;
+  meet:'none'|'pending'|'ready'|'failed';url:string|null;meetRequest:string|null;
+};
+
+const instant=z.iso.datetime({offset:true}).transform(value=>Date.parse(value)).pipe(z.number().int());
+const time=z.object({dateTime:instant});
+const range=z.object({start:instant,end:instant}).refine(value=>value.end>value.start);
+const freeBusy=z.object({
+  timeMin:instant.optional(),timeMax:instant.optional(),
+  calendars:z.record(z.string(),z.object({busy:z.array(range),errors:z.array(z.unknown()).max(0).optional()})),
+});
+const tokenSchema=z.object({
+  access_token:z.string().regex(/^[!-~]{1,8192}$/),expires_in:z.number().int().positive(),
+  token_type:z.string().regex(/^Bearer$/i).optional(),
+});
+const etagSchema=z.string().regex(/^[!-~]{1,512}$/).refine(tag=>tag!=='*'&&!tag.includes(','));
+const eventSchema=z.object({
+  id:z.string(),etag:etagSchema,start:time,end:time,status:z.literal('confirmed').optional(),
+  extendedProperties:z.object({private:z.object({criterionEvent:z.string().optional()}).optional()}).optional(),
+  hangoutLink:z.string().optional(),
+  conferenceData:z.object({
+    createRequest:z.object({requestId:z.string(),status:z.object({statusCode:z.string()}).optional()}).optional(),
+    conferenceSolution:z.object({key:z.object({type:z.string()})}).optional(),
+    entryPoints:z.array(z.object({entryPointType:z.string(),uri:z.string()})).optional(),
+  }).optional(),
+});
+
+function readEvent(id:string,body:unknown):GoogleEvent|null{
+  const header=z.object({id:z.string(),status:z.string().optional()}).parse(body);
+  if(header.id!==id)throw unavailable();
+  if(header.status==='cancelled')return null;
+  const row=eventSchema.parse(body);
+  const start=row.start.dateTime,end=row.end.dateTime;
+  if(end<=start)throw unavailable();
+  const owned=row.extendedProperties?.private?.criterionEvent===id;
+  const event:GoogleEvent={id,start,end,etag:row.etag,owned,meet:'none',url:null,meetRequest:null};
+  const data=row.conferenceData;
+  if(!owned||(!data&&!row.hangoutLink))return event;
+  const request=data?.createRequest;
+  const status=request?.status?.statusCode;
+  const kind=data?.conferenceSolution?.key.type;
+  if(request&&opaque.test(request.requestId))event.meetRequest=request.requestId;
+  const link=data?.entryPoints?.find(entry=>entry.entryPointType==='video')?.uri??row.hangoutLink;
+  if(status==='pending')event.meet='pending';
+  else if((status==='success'||!status)&&(!kind||kind==='hangoutsMeet')&&link&&meetUrl.test(link)
+    &&(!row.hangoutLink||link===row.hangoutLink)&&event.meetRequest){
+    event.url=link;
+    event.meet='ready';
+  }else event.meet='failed';
+  return event;
+}
+
+function eventTime(start:number){
+  return {start:{dateTime:new Date(start).toISOString()},end:{dateTime:new Date(start+duration).toISOString()}};
+}
+
+function conference(requestId:string){
+  if(!opaque.test(requestId))throw unavailable();
+  return {conferenceData:{createRequest:{requestId,conferenceSolutionKey:{type:'hangoutsMeet'}}}};
+}
+
+// Never expose URL, credentials, response text or upstream exceptions to logs.
+async function safe<T>(work:()=>Promise<T>){
+  try{return await work();}catch{throw unavailable();}
+}
+async function readJson(response:Response,limit:number):Promise<unknown>{
+  if(!response.body)throw unavailable();
+  const reader=response.body.getReader(),parts:Uint8Array[]=[];
+  let size=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit){await reader.cancel();throw unavailable();}
+      parts.push(value);
+    }
+    return JSON.parse(Buffer.concat(parts,size).toString('utf8'));
+  }finally{reader.releaseLock();}
+}
+
+export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig>>,transport:typeof fetch=fetch){
+  const {clientId,clientSecret,refreshToken,calendarId,busyIds}=config;
+  if(!validCalendar(calendarId))throw unavailable();
+  const events='/calendars/'+encodeURIComponent(calendarId)+'/events';
+  const eventPath=(id:string)=>{
+    if(!opaque.test(id))throw unavailable();
+    return events+'/'+id;
+  };
+  const options={cache:'no-store',redirect:'error'} as const;
+  let token:{value:string;until:number}|undefined;
+  let refreshing:Promise<string>|undefined;
+  async function refresh(){
+    const response=await transport(refreshEndpoint,{
+      ...options,method:'POST',signal:AbortSignal.timeout(5000),
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,
+        refresh_token:refreshToken,grant_type:'refresh_token'}).toString(),
+    });
+    if(!response.ok){await response.body?.cancel();throw unavailable();}
+    const parsed=tokenSchema.parse(await readJson(response,32_768));
+    token={value:parsed.access_token,until:Date.now()+1000*(Math.min(3600,parsed.expires_in)-60)};
+    return token.value;
+  }
+  async function accessToken(){
+    if(token&&token.until>Date.now())return token.value;
+    refreshing??=refresh().finally(()=>{refreshing=undefined;});
+    return refreshing;
+  }
+
+  async function request(path:string,method:string,body?:object,etag?:string):Promise<unknown>{
+    const conditional=method==='PATCH'||method==='DELETE'?{'If-Match':etagSchema.parse(etag)}:undefined;
+    const value=await accessToken();
+    const response=await transport(calendarApi+path,{
+      ...options,method,signal:AbortSignal.timeout(6000),
+      headers:{Authorization:'Bearer '+value,...conditional,...(body?{'Content-Type':'application/json'}:{})},
+      body:body?JSON.stringify(body):undefined,
+    });
+    if(!response.ok){
+      if(response.status===401&&token?.value===value)token=undefined;
+      await response.body?.cancel();
+      if(method==='GET'&&(response.status===404||response.status===410))return null;
+      throw unavailable();
+    }
+    if(method==='GET'||path==='/freeBusy'){
+      const payload=await readJson(response,method==='GET'?65_536:2_097_152);
+      if(payload===null)throw unavailable();
+      return payload;
+    }
+    // Mutations are reconciled via events.get with the same stable ID.
+    await response.body?.cancel();
+  }
+
+  const write='?sendUpdates=none&conferenceDataVersion=1&fields=id';
+  const fields='id,status,etag,start,end,extendedProperties/private,hangoutLink,conferenceData';
+  return {
+    busy:(from:number,to:number)=>safe(async():Promise<Interval[]>=>{
+      if(!(from<to))throw unavailable();
+      const ids=[calendarId,...busyIds];
+      // Round outwards so a provider returning whole seconds cannot narrow the requested window.
+      const timeMin=new Date(Math.floor(from/1000)*1000).toISOString();
+      const timeMax=new Date(Math.ceil(to/1000)*1000).toISOString();
+      const result=freeBusy.parse(await request('/freeBusy','POST',{timeMin,timeMax,items:ids.map(id=>({id}))}));
+      if((result.timeMin!==undefined&&result.timeMin>from)||(result.timeMax!==undefined&&result.timeMax<to))
+        throw unavailable();
+      return ids.flatMap(id=>{
+        const calendar=result.calendars[id];
+        if(!calendar)throw unavailable();
+        return calendar.busy;
+      });
+    }),
+    get:(id:string)=>safe(async()=>{
+      const data=await request(eventPath(id)+'?fields='+encodeURIComponent(fields),'GET');
+      return data===null?null:readEvent(id,data);
+    }),
+    insert:(id:string,start:number,meetRequest:string|null)=>safe(async()=>{
+      eventPath(id);
+      await request(events+write,'POST',{
+        id,summary:'Консультация',visibility:'private',...eventTime(start),
+        extendedProperties:{private:{criterionEvent:id}},...(meetRequest===null?{}:conference(meetRequest)),
+      });
+    }),
+    move:(id:string,etag:string,start:number)=>safe(async()=>{
+      await request(eventPath(id)+write,'PATCH',eventTime(start),etag);
+    }),
+    remove:(id:string,etag:string)=>safe(async()=>{
+      await request(eventPath(id)+'?sendUpdates=none','DELETE',undefined,etag);
+    }),
+    retryMeet:(id:string,etag:string,meetRequest:string)=>safe(async()=>{
+      await request(eventPath(id)+write,'PATCH',conference(meetRequest),etag);
+    }),
+  };
+}

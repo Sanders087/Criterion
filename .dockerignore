@@ -47,3 +47,5 @@
 **/.env*
 **/.dev.vars*
 **/*.pem
+
+**/client_secret_*.json
