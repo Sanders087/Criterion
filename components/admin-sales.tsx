@@ -8,6 +8,7 @@ import {rubles} from '../lib/criterion/packages';
 import {AdminTestOrder} from './admin-test-order';
 import {AdminAccountControls} from './admin-account-controls';
 import {AdminConfirmation} from './admin-confirmation';
+import {AdminDelivery} from './admin-delivery';
 import {AdminRefundAccess} from './admin-refund-access';
 
 type View = 'orders'|'payments'|'users';
@@ -164,6 +165,9 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
           <button type="button" className="button secondary" disabled={busy} onClick={()=>simulate('cancel')}>Отменить тестовую оплату</button>
         </div>}
       </section>}
+      {!order.isTest&&<AdminDelivery orderId={order.id} admin={admin} busy={busy} refresh={notice=>{
+        setError(null);setMessage(notice??'');setRevision(n=>n+1);
+      }}/>}
       {!order.isTest&&<section aria-label="Управление платежом">
         {order.paymentManagement?.pending&&<p role="status">Банк уточняет результат предыдущей операции. Если статус не меняется, проверьте платёж в кабинете банка и повторите сверку.</p>}
         {order.paymentManagement?.lastOutcome==='declined'&&<p>Банк отклонил предыдущий запрос. Проверьте платёж перед повторной отправкой.</p>}
@@ -248,6 +252,7 @@ function SalesView({view,admin,accountId}:SalesProps) {
       </select></label>}
       <button className="button secondary" type="submit">Найти</button>
     </form>
+    {!users&&status==='attention'&&<p>Здесь собраны заказы, требующие проверки оплаты, доступа или доставки документов.</p>}
     {load?.error&&<CriterionError error={load.error}/>}
     {!load&&<p role="status">Загружаем…</p>}
     {data&&!data.items.length&&<p role="status">{users?'Пользователи не найдены.':'Заказы не найдены.'}</p>}

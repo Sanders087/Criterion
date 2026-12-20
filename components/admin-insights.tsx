@@ -33,6 +33,13 @@ export async function ServiceHealth() {
 }
 const eventLabels:Record<string,string>={'payment.reconcile_requested':'Запрошена сверка с банком','payment.reconcile_checked':'Сверка с банком завершена','payment.reconcile_failed':'Ошибка сверки с банком','fulfillment.signature_recorded':'Подтверждена прежняя выдача PDF','fulfillment.video_recorded':'Подтверждена прежняя выдача видео','retention.publish':'Сохранены сроки хранения для отчёта','settings.publish':'Опубликованы условия пакетов','role.grant':'Назначена роль','role.revoke':'Отозвана роль','template.publish':'Опубликован шаблон','quality.pii':'Проверка ПДн','quality.generate':'Проверка генерации','fulfillment.signature':'Выдан PDF','fulfillment.video':'Выдано видео','fulfillment.offer':'Предложено время','fulfillment.accept':'Подтверждена встреча','fulfillment.complete':'Консультация завершена'};
 Object.assign(eventLabels, {
+  'delivery.hold':'Доставка документов приостановлена',
+  'delivery.resume':'Доставка документов возобновлена',
+  'delivery.correct':'Исправлен адрес доставки',
+  'delivery.retry_contract':'Запрошен повтор отправки Word',
+  'delivery.retry_issue':'Запрошен повтор отправки комплекта',
+  'delivery.dismiss_contract':'Подтверждён приём Word почтовым сервисом',
+  'delivery.dismiss_issue':'Подтверждён приём комплекта почтовым сервисом',
   'account.block':'Вход в аккаунт заблокирован',
   'account.unblock':'Вход в аккаунт разрешён',
   'account.archive':'Аккаунт помещён в архив',

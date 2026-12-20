@@ -10,6 +10,7 @@ import {RevisionPreview} from '../components/revision-preview';
 import {CriterionError} from '../components/criterion-error';
 import {PackageCheckout,PackagesOverview,OrderResults} from '../components/criterion-packages';
 import {OrderChat} from '../components/order-chat';
+import {DeliveryCorrection} from '../components/delivery-correction';
 import {OrderReview} from '../components/order-review';
 import {ServiceAdmin} from '../components/criterion-service-admin';
 import {type PackageId,type PackageAvailability,type ServiceOrder} from '../lib/criterion/packages';
@@ -456,6 +457,10 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
     error={error?.operation==='revise'?error:null}
     onConfirm={acceptedIds=>action('resolveRevision',{previewId:pendingRevision.id,acceptedIds})}/>}
    {paymentNotice&&<div className="info-strip" role="status"><Info size={16}/>{paymentNotice}</div>}
+   {guestId===doc.id&&!state?.user&&!demo&&!testPayment&&!restricted&&
+     (doc.billing?.activePayment||(doc.billing?.state==='paid'&&doc.order?.paid&&!doc.order.access?.pending))&&
+     <DeliveryCorrection key={'delivery-'+(doc.billing.activePayment?.orderId??doc.order?.id??doc.id)} documentId={doc.id} orderId={doc.billing.activePayment?.orderId??doc.order?.id} held={doc.billing?.deliveryHeld} busy={!!busy}/>}
+
    {restricted&&<div className="info-strip" role="status"><Info size={16}/>{doc.billing?.state==='refund_pending'?
     'Уточняем состав услуг после частичного возврата. Платные результаты временно недоступны. История заказа сохранена.':
     doc.order?.paid?'После частичного возврата доступ к исходному договору закрыт. Остальные оплаченные услуги доступны ниже.':

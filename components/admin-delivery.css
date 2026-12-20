@@ -1,0 +1,48 @@
+.admin-delivery {
+  container-type: inline-size;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  margin: 18px 0;
+}
+.admin-delivery p, .delivery-dialog p {font-size: 14px}
+.admin-delivery .delivery-warning {color: #ffd7ce; margin-bottom: 8px}
+.delivery-mails {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(280px,100%),1fr));
+  gap: 12px;
+}
+.delivery-mail {
+  margin-top: 12px;
+  min-width: 0;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.delivery-mail[data-warning="true"] {border-color: #b48160}
+.delivery-mail[data-warning="true"] strong {color: #ffd7ce}
+.delivery-mail h3 {margin-top: 0}
+.admin-delivery small {display: block; color: var(--muted); font-size: 13px; margin: 4px 0}
+.delivery-controls:not(:empty) {display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px}
+.admin-delivery .button, .admin-delivery .delivery-refresh {
+  white-space: normal;
+  max-width: 100%;
+  min-height: 44px;
+  line-height: 1.4;
+}
+.admin-delivery .delivery-refresh {margin-top: 6px}
+.admin-delivery details {margin-top: 12px}
+.delivery-dialog label {display: block; margin-top: 14px}
+.delivery-dialog .staff-check {display: flex; align-items: flex-start; line-height: 1.5; color: var(--ink)}
+.delivery-dialog .staff-check input {flex-shrink: 0; margin-top: 3px}
+.delivery-dialog input[type="email"], .delivery-dialog textarea[required] {font-size: 16px}
+.delivery-dialog textarea {resize: vertical}
+.delivery-dialog #delivery-note {font-size: 13px}
+@container (max-width: 440px) {
+  .admin-delivery .button {width: 100%}
+}
+@media (max-width: 480px) {
+  .delivery-dialog + .admin-toolbar .button {width: 100%; min-height: 44px; white-space: normal}
+}

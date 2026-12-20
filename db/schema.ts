@@ -149,9 +149,30 @@ export const checkoutDocuments=sqliteTable('checkout_documents',{
 },t=>[index('checkout_documents_by_document').on(t.documentId),
   check('checkout_document_state',sql`verification IN ('pending','matched','changed','invalid','cancelled')`)]);
 
-// A single immutable Word file is kept only until handoff, cancellation, or
-// exhaustion of the retry window. The receipt of the operation then survives.
+// Pause attachment delivery and claiming a paid guest order together.
+// The requested mailbox is compared by digest. Never expose it in the staff log.
+export const deliveryControls=sqliteTable('delivery_controls',{
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  version:integer('version').notNull().default(0),
+  held:integer('held',{mode:'boolean'}).notNull().default(false),
+  requestedHash:text('requested_hash'),
+  originalEmail:text('original_email'),
+  originalAccountId:text('original_account_id'),
+});
+export const deliveryActions=sqliteTable('delivery_actions',{
+  requestId:text('request_id').primaryKey(),
+  orderId:text('order_id').notNull().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  actor:text('actor').notNull(),
+  action:text('action').notNull(),
+  digest:text('digest').notNull(),
+  reason:text('reason').notNull(),
+  createdAt:integer('created_at').notNull(),
+},t=>[index('delivery_actions_history').on(t.orderId,t.createdAt)]);
+
+// Retain the immutable attachment for failure recovery until acceptance or cancellation.
 export const contractMail = sqliteTable('contract_mail', {
+  generation:integer('generation').notNull().default(0),
+  windowStart:integer('window_start'),
   orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
   state:text('state',{enum:['pending','sending','accepted','failed','cancelled']}).notNull(),
   attachment:blob('attachment',{mode:'buffer'}),
@@ -256,6 +277,8 @@ export const reviewIssues=sqliteTable('review_issues',{
   foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewApprovals.orderId,reviewApprovals.number]}).onDelete('cascade')]);
 
 export const reviewIssueMail=sqliteTable('review_issue_mail',{
+  generation:integer('generation').notNull().default(0),
+  windowStart:integer('window_start'),
   orderId:text('order_id').notNull(),number:integer('number').notNull(),
   state:text('state').notNull(),attempts:integer('attempts').notNull().default(0),
   nextAt:integer('next_at').notNull(),createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),

@@ -5,7 +5,7 @@ import {resultAccess} from './order-access';
 import {OrderVideo} from './order-video';
 import {ConsultationTime,consultationMethods,missedConsultation} from './consultation-schedule';
 import {ReviewResults,hasReviewResults} from './review-results';
-import {useId,useState} from 'react';
+import {useId,useRef,useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
 import {PACKAGES,PACKAGE_INTRO,packageContents,packageById,rubles,type PackageAvailability,type PackageId,type ServiceOrder} from '../lib/criterion/packages';
 
@@ -23,7 +23,8 @@ export function PackagesOverview({availability,onStart}:{availability?:PackageAv
 }
 export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;guest?:boolean;mailEnabled?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
  const [receiptEmail,setReceiptEmail]=useState<string|null>(null);
- const deliveryHintId=useId();
+ const deliveryHintId=useId(), addressId=useId();
+ const addressField=useRef<HTMLInputElement>(null);
  const confirmed=Boolean(doc.selectedPackage)||comparing;
  const selected=packageById(doc.selectedPackage),refunded=doc.billing?.state==='refunded';
  const verifying=Boolean(checking||doc.billing?.checkRequired);
@@ -62,15 +63,20 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
    {!snapshot&&availability&&!availability[selected.id].available&&<p role="status">Продажа этого пакета приостановлена. Нажмите «Сменить пакет», чтобы выбрать доступный вариант.</p>}
    {testMode&&<p role="status">Тестовый режим Т-Банка. Только тестовая карта.</p>}
    {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();onPay(address.trim(),selected.id,snapshot?doc.order?.id:undefined)}}>
-    <label className="receipt-email">
-      {guest?'На какой адрес отправить готовый договор?':'Email для чека'}
-      <input type="email" name="receiptEmail" autoComplete="email" inputMode="email" placeholder="name@example.ru"
-        aria-describedby={deliveryHintId} maxLength={64} required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
-        onChange={e=>setReceiptEmail(e.target.value)}/>
-    </label>
+    <div className="receipt-email ym-hide-content">
+      <label htmlFor={addressId}>{guest?(active?.deliveryEmail?'Адрес при оформлении платежа':'На какой адрес отправить готовый договор?'):'Email для чека'}</label>
+      <div className="receipt-address">
+        <input ref={addressField} id={addressId} type="email" name="receiptEmail" autoComplete="email" inputMode="email"
+          className="ym-disable-keys" placeholder="name@example.ru" aria-describedby={deliveryHintId} maxLength={64}
+          required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
+          onChange={e=>setReceiptEmail(e.target.value)}/>
+        {guest&&!active&&address.trim()&&<button type="button" className="text-button" disabled={busy}
+          onClick={()=>{addressField.current?.focus();addressField.current?.select();}}>Изменить</button>}
+      </div>
+    </div>
     <p id={deliveryHintId} className="muted delivery-hint">
       {guest
-        ? (active?.deliveryEmail?'Адрес закреплён за открытым платежом.':'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.')
+        ? (active?.deliveryEmail?<>Адрес закреплён за платежом. <a href="#guest-delivery" className="text-button">Проверить доставку</a></>:'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.')
         : !mailEnabled ? 'Отправка договоров на почту временно недоступна. После оплаты скачайте Word в личном кабинете.'
         : <>После подтверждения оплаты отправим договор в Word на почту аккаунта{email&&<> <bdi dir="ltr" className="ym-hide-content">{email}</bdi></>}. {!active&&'Для чека можно указать другой адрес.'}</>}
     </p>

@@ -1,3 +1,4 @@
+import {deliveryAllowed} from './delivery-policy';
 import {pausedSql,serviceAccessSql} from './refund-access';
 import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {calendarEnabled} from './schedule-store';
@@ -23,7 +24,7 @@ function claim(db:DB,now:number):Job|'skip'|null{
         h.previous_start AS previous,h.next_start AS next,h.zone,b.start_at AS current,${serviceAccessSql('consultation')} AS allowed
       FROM consultation_notifications n JOIN consultation_changes h USING(order_id,request_id)
       JOIN payment_orders p ON p.id=n.order_id LEFT JOIN consultation_bookings b ON b.order_id=n.order_id
-      WHERE n.state IN ('pending','sending') AND n.next_at<=? AND NOT ${pausedSql()}
+      WHERE n.state IN ('pending','sending') AND n.next_at<=? AND NOT ${pausedSql()} AND ${deliveryAllowed('p.id')}
       ORDER BY n.next_at,n.order_id LIMIT 1`).bind(now).first<Omit<Notice,'email'>&{attempts:number;current:number|null;allowed:number}>();
     if(!row)return null;
     const {orderId,requestId,attempts,previous,next,zone}=row;

@@ -84,6 +84,45 @@ async function checkAccountManagement(page) {
   assert.equal((await read(page,'/api/admin/users/managed')).status,404);
 }
 
+// A paid fixture uses the real local delivery API. No mail is queued by these checks.
+async function checkDeliveryControls(page) {
+  await page.setViewportSize({width:360,height:800});
+  await tab(page,'Заказы');
+  await page.getByLabel('Поиск заказа').fill(videoOrder);
+  await page.getByRole('button',{name:'Найти',exact:true}).click();
+  await page.getByRole('button',{name:packageName,exact:true}).click();
+  const panel=page.getByRole('region',{name:'Доставка документов'});
+  const endpoint='/api/admin/orders/'+videoOrder+'/delivery';
+  const reviewer=async(title,expected)=>{
+    await panel.getByRole('button',{name:title,exact:true}).click();
+    const modal=page.getByRole('dialog',{name:title,exact:true});
+    const submit=modal.getByRole('button',{name:'Подтвердить действие'});
+    assert.equal(await submit.isEnabled(),false);
+    const reason=modal.getByLabel('Основание действия');
+    await reason.fill(email('customer'));
+    assert.equal(await submit.isEnabled(),false);
+    await reason.fill('Проверка почтовой очереди');
+    assert.equal(await submit.isEnabled(),true);
+    await fits(page);
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url().endsWith(endpoint)&&r.request().method()==='POST'),submit.click()]);
+    assert.equal(response.status(),200);
+    const command=response.request().postDataJSON();
+    assert.equal(command.confirmed,true);
+    assert.equal(command.action,expected?'hold':'resume');
+    assert.equal('email' in command,false);
+    assert.equal((await response.json()).held,expected);
+    await modal.waitFor({state:'hidden'});
+    await panel.getByRole('button',{name:expected?'Возобновить отправку':'Приостановить отправку',exact:true}).waitFor();
+    await fits(page);
+  };
+  await reviewer('Приостановить отправку',true);
+  await reviewer('Возобновить отправку',false);
+  await panel.getByText('История доставки',{exact:true}).click();
+  assert.equal(await panel.getByText('Проверка почтовой очереди',{exact:true}).count(),2);
+  assert.equal(await panel.getByText(email('customer')).count(),0);
+  await page.setViewportSize({width:1280,height:820});
+}
+
 // Verify the production confirmation UI against a simulated bank order; no provider call is possible.
 async function checkPaymentConfirmation(page) {
   const orderPath='/api/admin/orders/'+videoOrder;
@@ -133,6 +172,8 @@ async function testVideoPurchase(admin,customer,fixture) {
   assert.equal(created.status(),201);
   const {documentId}=await created.json();
   const card=admin.getByRole('region',{name:'Карточка заказа'});
+  await card.getByRole('button',{name:'Отменить тестовую оплату'}).waitFor();
+  assert.equal(await card.getByRole('region',{name:'Доставка документов'}).count(),0);
   await card.getByRole('button',{name:'Отменить тестовую оплату'}).click();
   await card.getByText('Тестовая оплата отменена.',{exact:true}).waitFor();
 
@@ -434,6 +475,7 @@ try {
   await fits(op);
   await operator.context.close();
 
+  db.prepare('INSERT INTO checkout_emails(order_id,account_id,email) VALUES(?,?,?)').bind(videoOrder,'customer',email('customer')).run();
   const support=await session('support',390);
   const sp=support.page;
   await sp.goto(app.origin+'/admin');
@@ -441,6 +483,9 @@ try {
   assert.deepEqual(await nav(sp).getByRole('link').allTextContents(),['Заказы','Платежи','Пользователи']);
   await sp.getByRole('button',{name:packageName}).click();
   await sp.getByRole('region',{name:'Карточка заказа'}).getByText(videoOrder,{exact:true}).waitFor();
+  const delivery=sp.getByRole('region',{name:'Доставка документов'});
+  await delivery.getByText('Для этого заказа пока нет писем с документами.',{exact:true}).waitFor();
+  assert.equal(await delivery.getByRole('button').count(),0);
   await fits(sp);
   await tab(sp,'Пользователи');
   await sp.getByLabel('Поиск пользователя').fill(email('customer'));
@@ -510,6 +555,7 @@ try {
   await page.getByRole('dialog',{name:'Отозвать права администратора'}).getByRole('button',{name:'Отозвать права'}).click();
   await person.getByRole('checkbox',{name:'Администратор',checked:false}).waitFor();
   await checkAccountManagement(page);
+  await checkDeliveryControls(page);
   await checkPaymentConfirmation(page);
   await testVideoPurchase(page,customer.page,fileURLToPath(new URL('./fixtures/circle.webm',import.meta.url)));
   await customer.context.close();
@@ -534,11 +580,22 @@ try {
   await page.setViewportSize({width:390,height:820});
   await fits(page);
   await tab(page,'Журнал действий');
-  await page.getByText('Опубликованы условия пакетов',{exact:true}).waitFor();
-  await page.getByText('Опубликован шаблон',{exact:true}).waitFor();
-  await page.getByText('Назначена роль',{exact:true}).first().waitFor();
-  await page.getByRole('row').filter({hasText:'Аккаунт удалён'}).getByText('Основание: Удаление тестовых данных',{exact:true}).waitFor();
-  await fits(page);
+  const events=new Set(['Опубликованы условия пакетов','Опубликован шаблон','Назначена роль',
+    'Доставка документов приостановлена','Доставка документов возобновлена']);
+  const pages=page.getByRole('navigation',{name:'Страницы журнала'});
+  let deleted=false;
+  for(let n=1;n<=5;n++){
+    await pages.getByText('Страница '+n,{exact:true}).waitFor();
+    for(const text of events)if(await page.getByText(text,{exact:true}).count())events.delete(text);
+    deleted ||= await page.getByRole('row').filter({hasText:'Аккаунт удалён'})
+      .getByText('Основание: Удаление тестовых данных',{exact:true}).count()>0;
+    await fits(page);
+    const next=pages.getByRole('link',{name:'Далее'});
+    if((deleted&&!events.size)||!await next.count())break;
+    await next.click();
+  }
+  assert.deepEqual([...events],[]);
+  assert.ok(deleted,'missing account deletion audit reason');
   await admin.context.close();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);

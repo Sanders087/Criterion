@@ -32,6 +32,12 @@ const statusGroups: Record<string,string> = {
   refunded: "p.status IN ('REFUNDED','PARTIAL_REFUNDED')",
   closed: "p.status IN ('INIT_FAILED','CANCELED','REJECTED','REVERSED','DEADLINE_EXPIRED')",
   attention: `p.is_test=0 AND (${pausedSql()} OR p.notification_failed_at>0 OR
+    (p.status='REFUNDED' AND EXISTS(SELECT 1 FROM delivery_controls dc WHERE dc.order_id=p.id AND dc.held=1)) OR
+    (p.status NOT IN ('REFUNDED','INIT_FAILED','CANCELED','REJECTED','REVERSED','DEADLINE_EXPIRED') AND (
+      EXISTS(SELECT 1 FROM delivery_controls dc WHERE dc.order_id=p.id AND dc.held=1) OR
+      EXISTS(SELECT 1 FROM contract_mail m WHERE m.order_id=p.id AND (m.state='failed' OR (m.state='pending' AND m.last_error='MAIL_OUTCOME_UNKNOWN'))) OR
+      EXISTS(SELECT 1 FROM review_issue_mail i WHERE i.order_id=p.id AND (i.state='failed' OR (i.state='pending' AND i.last_error='MAIL_OUTCOME_UNKNOWN'))
+        AND i.number=(SELECT max(number) FROM review_issues WHERE order_id=p.id)))) OR
     EXISTS (SELECT 1 FROM admin_bank_commands c WHERE c.order_id=p.id AND c.outcome='pending') OR
     (p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.billing_state NOT IN ('paid','legacy')) OR
     (p.active_document IS NOT NULL AND p.status_rank<20 AND p.status<>'INIT_FAILED' AND p.updated_at<=?))`,

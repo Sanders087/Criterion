@@ -67,6 +67,10 @@ try{
  await page.getByRole('button',{name:'Выбрать пакет',exact:true}).first().click();
  await page.locator('.order-confirmation').waitFor();
  const address=page.getByLabel('На какой адрес отправить готовый договор?');
+ await address.fill('wrong@example.test');
+ await page.getByRole('button',{name:'Изменить',exact:true}).click();
+ assert.ok(await address.evaluate(input=>input===document.activeElement));
+ assert.equal(await page.getByRole('button',{name:'Ошибка в адресе'}).count(),0);
  await address.fill(register?'new@example.test':'review@example.test');
  assert.equal(await page.locator('input[type=password]').count(),0);
  await page.getByRole('button',{name:'Сменить пакет'}).click();
@@ -81,6 +85,62 @@ try{
    assert.equal(goal.dl,origin+'/');
    assert.ok(!JSON.stringify(goal).includes(id));
  }
+ // Isolate the correction UI from payment and delivery providers. Test the
+ // mobile paid order and desktop active checkout, including a lost reply.
+ const orderId=crypto.randomUUID(),deliveryPath='/api/documents/'+id+'/delivery';
+ const attempts=[];
+ let held=false;
+ const purchase=()=>({
+  ...draft,id,guest:true,selectedPackage:'contract',billing:{deliveryHeld:held,state:register?'paid':'unpaid',
+    locked:!register,price:19900,aiRemaining:2,...(!register?{activePayment:{packageId:'contract',name:'Договор',
+      deliveryEmail:'original@example.test',url:null}}:{})},
+  order:{id:orderId,documentId:id,version:0,paid:register,paymentStatus:register?'CONFIRMED':'NEW',complete:register,
+    snapshot:{id:'contract',name:'Договор',amount:19900,contents:['Договор'],terms:[]}},
+ });
+ await page.route(origin+'/api/documents/'+id,route=>route.fulfill({json:purchase()}));
+ await page.route(origin+'/api/payments/status',route=>route.fulfill({json:{document:purchase(),status:'NEW'}}));
+ await page.route(origin+deliveryPath,async route=>{
+   const request=route.request();
+   attempts.push({method:request.method(),body:request.postDataJSON()});
+   if(attempts.length===1)return route.abort();
+   held=true;
+   return route.fulfill({json:{held,orderId}});
+ });
+ await page.reload();
+ const delivery=page.locator('.delivery-correction');
+ await delivery.getByRole('button',{name:'Ошибка в адресе'}).click();
+ const correction=delivery.getByLabel('Верный адрес электронной почты');
+ const pause=delivery.getByRole('button',{name:'Приостановить отправку'});
+ await correction.fill('correct@example.test');
+ assert.equal(await pause.isDisabled(),true);
+ await delivery.getByRole('checkbox').check();
+ await pause.click();
+ await delivery.getByRole('alert').waitFor();
+ await pause.click();
+ await delivery.getByText('Отправка приостановлена',{exact:true}).waitFor();
+ assert.equal(attempts.length,2);
+ assert.deepEqual(attempts[0],attempts[1]);
+ assert.equal(attempts[0].method,'POST');
+ assert.match(attempts[0].body.requestId,/^[a-f0-9-]{36}$/);
+ assert.deepEqual(attempts[0].body,{email:'correct@example.test',confirmed:true,requestId:attempts[0].body.requestId});
+ assert.ok(!page.url().includes('correct'));
+ await page.reload();
+ await delivery.getByText(orderId,{exact:true}).waitFor();
+ assert.equal(await delivery.getByRole('link').getAttribute('href'),'/auth');
+ await delivery.getByRole('button',{name:'Указать другой адрес'}).click();
+ assert.equal(await correction.inputValue(),'');
+ await correction.fill('changed@example.test');
+ await delivery.getByRole('checkbox').check();
+ await correction.fill('new-correct@example.test');
+ assert.equal(await delivery.getByRole('checkbox').isChecked(),false);
+ await delivery.getByRole('checkbox').check();
+ await delivery.getByRole('button',{name:'Обновить запрос'}).click();
+ await correction.waitFor({state:'detached'});
+ assert.equal(attempts.length,3);
+ assert.notEqual(attempts[0].body.requestId,attempts[2].body.requestId);
+ assert.equal(attempts[2].body.email,'new-correct@example.test');
+ assert.ok(await delivery.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+
  // Verify the self-service login in a fresh user flow with the provider intercepted.
  await page.goto(origin+'/auth');
  if(register)await page.getByRole('tab',{name:'Регистрация',exact:true}).click();

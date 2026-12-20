@@ -40,6 +40,9 @@ export async function presentPaymentDocument(row:DocumentRow, owner:string) {
   const state=effectiveBilling(row);
   const document = await attachOrder(presentContract({...row,billingState:state}),owner);
   if(state==='refunded'||state==='refund_pending')return document;
+  if(owner.startsWith('guest:')&&document.billing&&database().prepare(`SELECT 1 FROM delivery_controls dc
+    JOIN payment_orders p ON p.id=dc.order_id WHERE p.owner=? AND p.active_document=? AND dc.held=1`)
+    .bind(owner,row.id).first())document.billing.deliveryHeld=true;
   if (row.isTest) {
     if (document.billing && document.order?.isTest) {
       document.billing.testOrder = {id:document.order.id,status:document.order.paymentStatus,packageId:document.order.snapshot.id};
@@ -48,16 +51,16 @@ export async function presentPaymentDocument(row:DocumentRow, owner:string) {
     return document;
   }
   if (!document.billing?.locked) return document;
-  const active = database().prepare(`SELECT json_extract(package_snapshot,'$.id') AS packageId,
+  const active = database().prepare(`SELECT id AS orderId,json_extract(package_snapshot,'$.id') AS packageId,
     json_extract(package_snapshot,'$.name') AS name,payment_url AS url
     FROM payment_orders WHERE active_document=? AND owner=? AND status_rank<20`)
-    .bind(row.id,owner).first<{packageId:PackageId;name:string;url:string|null}>();
+    .bind(row.id,owner).first<{orderId:string;packageId:PackageId;name:string;url:string|null}>();
   if (active) {
     const url = paymentUrl(active.url);
     const deliveryEmail=owner.startsWith('guest:')?database().prepare(`SELECT c.email FROM payment_orders p
       JOIN checkout_emails c ON c.order_id=p.id WHERE p.active_document=? AND p.owner=?`)
       .bind(row.id,owner).first<{email:string}>()?.email:undefined;
-    document.billing.activePayment = {packageId:active.packageId,name:active.name,url,deliveryEmail};
+    document.billing.activePayment = {orderId:active.orderId,packageId:active.packageId,name:active.name,url,deliveryEmail};
     if (!url) document.billing.checkRequired = true;
   }
   return document;

@@ -1,3 +1,4 @@
+import {deliveryAllowed} from './delivery-policy';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {env} from '../runtime';
@@ -25,6 +26,8 @@ export function recipientForOrder(id:string){
 }
 function current(id:string,actor:string,revision:number):Prepared{
   const {draft,original,approval}=loadEditor(id,actor);
+  if(!env.DB.prepare(`SELECT 1 WHERE ${deliveryAllowed('?')}`).bind(id).first())
+    throw new HttpError(409,'Доставка приостановлена. Дождитесь сверки получателя перед выдачей.');
   if(draft.revision!==revision||approval)throw stale();
   const number=env.DB.prepare('SELECT coalesce(max(number),0)+1 AS n FROM review_approvals WHERE order_id=?')
     .bind(id).first<{n:number}>()!.n;

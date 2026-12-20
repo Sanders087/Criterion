@@ -14,10 +14,10 @@ export function withdrawServices(id:string,revoked:Service[],now:number){
   const db=env.DB;
   if(revoked.includes('contract'))
     db.prepare(`UPDATE contract_mail SET state='cancelled',attachment=NULL,updated_at=?
-      WHERE order_id=? AND state IN ('pending','sending')`).bind(now,id).run();
+      WHERE order_id=? AND state IN ('pending','sending','failed')`).bind(now,id).run();
   if(revoked.includes('review')){
     db.prepare(`UPDATE review_issue_mail SET state='cancelled',updated_at=?
-      WHERE order_id=? AND state IN ('pending','sending')`).bind(now,id).run();
+      WHERE order_id=? AND state IN ('pending','sending','failed')`).bind(now,id).run();
     db.prepare('UPDATE review_previews SET expires_at=0 WHERE order_id=?').bind(id).run();
   }
   if(revoked.includes('consultation')){
