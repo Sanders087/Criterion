@@ -62,8 +62,10 @@ export async function syncGoogleEvent(api:Calendar,task:CalendarTask,beforeWrite
       if(event&&exact(event,desired))return confirmed(task,event);
       if(action==='create'?!!event:!event||!exact(event,start))return conflict;
       const busy=await api.busy(desired-gap,desired+duration+gap);
-      if(!bookable(desired,Date.now())||conflicts(desired,busy))
-        return task.sent?conflict:{status:'busy'};
+      // A busy window with a missing event may still be our own lost
+      // write. Keep its hold. A vacant but expired candidate can be released.
+      if(conflicts(desired,busy))return task.sent?conflict:{status:'busy'};
+      if(!bookable(desired,Date.now()))return {status:'busy'};
       if(!beforeWrite())return unknown;
       if(event)await api.move(id,event.etag,desired);
       else await api.insert(id,desired,meetRequest);

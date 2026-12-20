@@ -1,6 +1,8 @@
 import {currentExpirySql,videoExpired} from './video-access';
 import {isVideoLink} from './video-limits';
 import {legacyVideoPath} from './legacy-video';
+import {calendarHash,googleMode} from './calendar-client';
+import type {CalendarStatus} from './packages';
 import {calendarEnabled,checkLegacyChange} from './schedule-store';
 import type {ServiceDeadline} from './deadlines';
 import {needsReviewSql,needsVideoSql,needsConsultationSql,hasSignatureSql,hasVideoFileSql} from './signature-status';
@@ -30,6 +32,7 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
 }
 
 type Fulfillment = ReviewFields & {
+  calendar_state:CalendarStatus['sync']|null;calendar_meet:CalendarStatus['meet']|null;calendar_hash:string|null;
   is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
   has_video_file:number; video_url:string|null;video_upload_id:string|null;video_expires_at:number|null; consultation_status:string; needs_review:number; needs_video:number; needs_consultation:number;
@@ -47,6 +50,9 @@ const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.packa
   ${serviceAccessSql('video')} AS access_video,${serviceAccessSql('consultation')} AS access_consultation,
   ${pausedSql()} AS access_pending,${needsReviewSql} AS needs_review,${needsVideoSql} AS needs_video,
   ${needsConsultationSql} AS needs_consultation,p.consultation_at,
+  (SELECT state FROM calendar_jobs WHERE order_id=p.id AND state<>'closed') AS calendar_state,
+  (SELECT meet FROM calendar_jobs WHERE order_id=p.id AND state<>'closed') AS calendar_meet,
+  (SELECT calendar_hash FROM calendar_jobs WHERE order_id=p.id AND state<>'closed') AS calendar_hash,
   (SELECT method FROM consultation_bookings WHERE order_id=p.id AND released_at IS NULL) AS booking_method`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
@@ -68,10 +74,15 @@ function fulfillment(row: Fulfillment) {
   return { paid, access, complete, ...(deadlines.length?{deadlines}:{}), snapshot: { ...snapshot, amount: row.amount } };
 }
 
+function calendarStatus(row:Fulfillment,enabled:boolean):CalendarStatus|undefined{
+  if(!row.calendar_state)return enabled&&googleMode()?{sync:row.booking_method?'conflict':'idle',meet:'none'}:undefined;
+  return {sync:row.calendar_hash===calendarHash()?row.calendar_state:'conflict',meet:row.calendar_meet??'none'};
+}
+
 function selfBooking(row:Fulfillment,pack:OrderSnapshot){
   return row.review_state&&row.review_state!=='waiting'&&pack.id==='consultation'&&pack.consultationMinutes===60
     && (row.booking_method || ['pending','cancelled'].includes(row.consultation_status))
-    && calendarEnabled() && activeReviewer(row.reviewer_id);
+    && calendarEnabled() && (!googleMode()||!row.is_test) && activeReviewer(row.reviewer_id);
 }
 
 // Entitlement, historical completion and the current recording's time window
@@ -90,14 +101,16 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const canVideo=video&&!video.videoExpired;
   const canMeet=canAccess&&result.access.consultation;
   const bookingEnabled=canMeet && selfBooking(row,result.snapshot);
-  return { ...result, ...video, review, id: row.id,
+  const google=canMeet?calendarStatus(row,!!bookingEnabled):undefined;
+  return { ...result, ...video, google, review, id: row.id,
     ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canReview && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canReview && row.has_signature), videoFileReady: Boolean(canVideo && row.has_video_file),
     videoUrl: canVideo && !row.video_upload_id ? legacyVideoPath(row.id,row.video_url) : null,
     consultationAt: canMeet ? row.consultation_at : null, timezone: canMeet ? row.consultation_timezone : null,
-    meetingUrl: canMeet && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
+    meetingUrl: canMeet && (!google||(google.sync==='synced'&&google.meet==='ready'&&row.booking_method==='meet'))
+      && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
     consultationStatus: !result.paid?'unpaid':result.snapshot.consultationMinutes&&!result.access.consultation?'revoked':row.consultation_status,
     version: row.fulfillment_revision };
 }
@@ -128,6 +141,7 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
     const bookingEnabled=access.consultation&&selfBooking(row,snapshot);
     const video=videoWindow(row,access.video);
     orders.set(row.document_id, {
+      google:access.consultation?calendarStatus(row,!!bookingEnabled):undefined,
       ...(row.is_test ? {isTest:true} : {}),
       ...(deadlines?{deadlines}:{}),
       ...(access.consultation&&row.review_state?{consultationAt:row.consultation_at}:{}),
@@ -212,6 +226,8 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
       throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
     if(change.action!=='accept')requireReviewOperator(id,actor);
     if(change.action==='offer'||change.action==='accept')checkLegacyChange(id,change.action==='offer'?change.at:undefined);
+    if(change.action==='complete'&&db.prepare("SELECT 1 FROM calendar_jobs WHERE order_id=? AND state<>'closed' AND (state<>'synced' OR calendar_hash IS NOT ?)")
+        .bind(id,calendarHash()).first())throw new HttpError(409,'Дождитесь сверки с календарём.');
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
       WHERE id=? AND fulfillment_revision=? AND ${serviceAccessSql(service,'payment_orders')}`).bind(...args, now, id, version).run();

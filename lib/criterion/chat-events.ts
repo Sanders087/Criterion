@@ -1,4 +1,6 @@
 import {env} from '../runtime';
+import {queueChatMail} from './chat-mail';
+import {calendarHash} from './calendar-client';
 import type {ChatEvent,Participant} from './chat-types';
 
 export function nextMessage(id:string) {
@@ -23,8 +25,8 @@ export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number
     manual_review:'Повторная неявка. Обсудите дальнейшие действия с Андреем в чате. Заказ остаётся открытым.',
     rescheduled:details??'Консультация перенесена.',
     cancelled:details??'Консультация отменена.',
-    booked:'Учебная запись подтверждена. Время указано в карточке консультации.',
-    booking_pending:'Время зарезервировано. Подтверждение календаря пока не получено.',
+    booked:details??'Учебная запись подтверждена. Время указано в карточке консультации.',
+    booking_pending:details??'Время зарезервировано. Подтверждение календаря пока не получено.',
     accept:'Время консультации согласовано',
     complete:'Консультация состоялась',
     refund_review:'Банк подтвердил частичный возврат. Платные результаты временно недоступны до сверки. Переписка сохранена.',
@@ -34,6 +36,7 @@ export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number
   const seq=nextMessage(id);
   env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at,issue_number,video_id) VALUES(?,?,'system',?,?,?,?,?)")
     .bind(id,seq,kind,labels[kind],at,issueNumber??null,videoId??null).run();
+  if(kind==='booking_pending'&&calendarHash())queueChatMail(id,seq,at);
   return seq;
 }
 

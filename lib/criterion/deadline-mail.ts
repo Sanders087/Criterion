@@ -4,6 +4,7 @@ import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
 import {activeReviewer,configuredReviewer} from './admin-access';
 import {AppError} from './app-error';
+import {googleHours,googleMode} from './calendar-client';
 import {availability} from './consultation-booking';
 import {calendarEnabled} from './schedule-store';
 import {deadlineWarningMs} from './deadlines';
@@ -34,7 +35,8 @@ const active=`p.is_test=0 AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND N
   AND NOT ${completedSql}`;
 const source='FROM order_reviews r JOIN payment_orders p ON p.id=r.order_id';
 
-function customerAction(order:Order,now:number):CustomerAction|undefined {
+type Hours=Awaited<ReturnType<typeof googleHours>>;
+function customerAction(order:Order,now:number,hours:Hours):CustomerAction|undefined {
   if(!order.hasDocument)return;
   if(order.waiting)return 'version';
   if(!order.consultation)return;
@@ -42,7 +44,7 @@ function customerAction(order:Order,now:number):CustomerAction|undefined {
   if(!calendarEnabled()||!['pending','cancelled','no_show'].includes(order.status))return;
   // Reuse the same permissions, availability, conflicts and 24h minimum as the chat.
   try{
-    const choice=availability(order.id,order.owner);
+    const choice=availability(order.id,order.owner,hours);
     if(!choice.slots.length)return;
     if(order.status==='no_show')return choice.freeRescheduleAvailable?'rebook':undefined;
     if(!choice.booking)return 'book';
@@ -51,11 +53,11 @@ function customerAction(order:Order,now:number):CustomerAction|undefined {
   }
 }
 
-function prepare(db:DB,config:MailConfig,order:Order,kind:ReminderKind,now:number){
+function prepare(db:DB,config:MailConfig,order:Order,kind:ReminderKind,now:number,hours:Hours){
   const reviewer=order.waiting?configuredReviewer():order.reviewer;
   if(!reviewer||order.customer===reviewer||order.owner===reviewer||!activeReviewer(reviewer))return;
   const customer=kind.startsWith('customer_');
-  const action=customer?customerAction(order,now):undefined;
+  const action=customer?customerAction(order,now,hours):undefined;
   const message=deadlineNotice(config.AUTH_PUBLIC_URL!,kind,order.id,order.due,action);
   if(!message)return;
   const staff=db.prepare('SELECT email FROM accounts WHERE id=?').bind(reviewer).first<{email:string}>();
@@ -72,7 +74,7 @@ function prepare(db:DB,config:MailConfig,order:Order,kind:ReminderKind,now:numbe
 }
 
 // Claims run in a short SQLite transaction. No network call or user text in the queue.
-function claim(db:DB,config:MailConfig,id:string,kind:ReminderKind):Job|undefined{
+function claim(db:DB,config:MailConfig,id:string,kind:ReminderKind,hours:Hours):Job|undefined{
   return db.writeTransaction(()=>{
     const now=Date.now();
     const previous=db.prepare('SELECT * FROM deadline_reminders WHERE order_id=? AND kind=?')
@@ -102,7 +104,8 @@ function claim(db:DB,config:MailConfig,id:string,kind:ReminderKind):Job|undefine
         WHERE order_id=? AND kind=?`).bind(now+leaseMs,now,id,kind).run();
       return;
     }
-    const mail=prepare(db,config,order,kind,now);
+    if(!hours&&googleMode()&&kind.startsWith('customer_')&&order.consultation&&!order.waiting&&order.status!=='offered')return;
+    const mail=prepare(db,config,order,kind,now,hours);
     if(!mail||(previous&&mail.fingerprint!==previous.fingerprint))return stop();
     const attempt=(previous?.attempts??0)+1;
     db.prepare(`INSERT INTO deadline_reminders(order_id,kind,state,attempts,next_at,created_at,updated_at,fingerprint)
@@ -159,11 +162,14 @@ async function sweep(config:MailConfig){
     if(job){await deliver(db,config,job);sent++;}
   }
   if(sent>=batch)return;
+  let window:Promise<Hours>|undefined;
+  const hours=(kind:ReminderKind)=>kind.startsWith('customer_')&&googleMode()?
+    (window??=googleHours()):null;
   const retries=db.prepare(`SELECT order_id AS id,kind FROM deadline_reminders
     WHERE state IN ('pending','sending') AND next_at<=? ORDER BY next_at,order_id,kind LIMIT ?`)
     .bind(now,batch-sent).all().results as {id:string;kind:ReminderKind}[];
   for(const {id,kind} of retries){
-    const job=claim(db,config,id,kind);
+    const job=claim(db,config,id,kind,await hours(kind));
     if(job){await deliver(db,config,job);sent++;}
   }
   if(sent>=batch||!activeReviewer(configuredReviewer()))return;
@@ -182,7 +188,7 @@ async function sweep(config:MailConfig){
     for(const kind of thresholds(row.paid,row.due,Date.now())){
       if(row.seen?.split(',').includes(kind))continue;
       if(sent>=batch)return;
-      const job=claim(db,config,row.id,kind);
+      const job=claim(db,config,row.id,kind,await hours(kind));
       if(job){await deliver(db,config,job);sent++;}
     }
     cursor={due:row.due,id:row.id};

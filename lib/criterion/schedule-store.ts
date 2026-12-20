@@ -1,10 +1,11 @@
+import {googleMode,googleHours} from './calendar-client';
 import {env} from '../runtime';
 import {activeReviewer} from './admin-access';
 import {HttpError} from './app-error';
 import {bookable,conflicts,duration,gap,horizon,localCalendar,type Interval} from './schedule-rules';
 
 export function calendarEnabled(){
-  return localCalendar(process.env.CRITERION_CALENDAR_MODE,process.env.AUTH_PUBLIC_URL);
+  return googleMode()||localCalendar(process.env.CRITERION_CALENDAR_MODE,process.env.AUTH_PUBLIC_URL);
 }
 export function requireCalendar(){
   if(!calendarEnabled())throw new HttpError(404,'Расписание недоступно.');
@@ -19,6 +20,8 @@ export function occupied(from:number,to:number,exceptOrder='',exceptEvent=''){
       WHERE cancelled_at IS NULL AND end_at>? AND start_at<? AND id<>?
     UNION ALL SELECT start_at,start_at+? FROM consultation_bookings
       WHERE released_at IS NULL AND start_at>? AND start_at<? AND order_id<>?
+    UNION ALL SELECT target_at,target_at+? FROM calendar_jobs
+      WHERE state<>'closed' AND target_at>? AND target_at<? AND order_id<>?
     UNION ALL SELECT start,start+length FROM (
       SELECT unixepoch(p.consultation_at,'subsec')*1000 AS start,
         coalesce(nullif(json_extract(p.package_snapshot,'$.consultationMinutes'),0),60)*60000 AS length
@@ -26,7 +29,7 @@ export function occupied(from:number,to:number,exceptOrder='',exceptEvent=''){
       AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND p.id<>?
       AND NOT EXISTS(SELECT 1 FROM consultation_bookings b WHERE b.order_id=p.id)
     ) WHERE start+length>? AND start<?`)
-    .bind(lower,upper,exceptEvent,duration,lower-duration,upper,exceptOrder,exceptOrder,lower,upper)
+    .bind(lower,upper,exceptEvent,duration,lower-duration,upper,exceptOrder,duration,lower-duration,upper,exceptOrder,exceptOrder,lower,upper)
     .all().results as Interval[];
 }
 
@@ -76,9 +79,24 @@ export function changeSchedule(reviewer:string,input:{start:number;requestId:str
       }
     }else{
       const changed=db.prepare(`UPDATE consultation_slots SET removed_at=? WHERE id=? AND reviewer_id=?
-        AND NOT EXISTS(SELECT 1 FROM consultation_bookings WHERE slot_id=? AND released_at IS NULL)`).bind(now,input.id,reviewer,input.id).run();
+        AND NOT EXISTS(SELECT 1 FROM consultation_bookings WHERE slot_id=? AND released_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM calendar_jobs WHERE target_slot=? AND state<>'closed')`).bind(now,input.id,reviewer,input.id,input.id).run();
       if(!changed.meta.changes)throw new HttpError(409,'Час уже забронирован или недоступен.');
     }
     return schedule(reviewer);
   });
+}
+
+export async function visibleSchedule(reviewer:string){
+  const initial=schedule(reviewer);
+  if(!googleMode())return initial;
+  const hours=await googleHours();
+  const current=schedule(reviewer);
+  const counters=env.DB.prepare(`SELECT count(*) FILTER(WHERE j.state='pending') AS pending,
+      count(*) FILTER(WHERE j.state='conflict') AS conflicts,
+      count(*) FILTER(WHERE j.meet='failed') AS meetFailed
+    FROM calendar_jobs j JOIN order_reviews r ON r.order_id=j.order_id
+    WHERE j.state<>'closed' AND r.reviewer_id=?`).bind(reviewer).first();
+  return {...current,google:{...counters,unavailable:hours===null},
+    slots:current.slots.map(s=>s.state==='free'&&(!hours||conflicts(s.start,hours))?{...s,state:'busy'}:s)};
 }

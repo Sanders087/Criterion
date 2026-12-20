@@ -65,7 +65,8 @@ export function OperatorConsultation(props:Props) {
     startsAt&&order.timezone ? new Intl.DateTimeFormat('ru-RU',{
     timeZone:order.timezone,dateStyle:'long',timeStyle:'short',
   }).format(startsAt) : '';
-  const label=status==='completed'?'Проведена':status==='scheduled'?'Подтверждена':status==='cancelled'?'Встреча отменена':
+  const checking=order.google?.sync==='pending'||order.google?.sync==='conflict';
+  const label=order.google?.sync==='conflict'?'Требуется сверка':checking?'Проверяем запись':status==='completed'?'Проведена':status==='scheduled'?'Подтверждена':status==='cancelled'?'Встреча отменена':
     status==='no_show'?'Первая неявка':status==='manual_review'?'Повторная неявка':
     status==='offered'||order.bookingPending?'Ожидает подтверждения':order.bookingEnabled?'Ожидает записи':'Выберите время';
   return <section className="opd-card" aria-label="Консультация">
@@ -73,15 +74,15 @@ export function OperatorConsultation(props:Props) {
       <div><h2>Консультация</h2><p>{order.snapshot.consultationMinutes} минут</p></div>
       <span className={'opd-state'+(status==='completed'?' opd-state-done':'')}>{label}</span>
     </header>
-    {order.bookingEnabled&&!missed&&!display&&<p>{order.bookingPending?'Время зарезервировано. Ждём подтверждения календаря.':
+    {order.bookingEnabled&&!missed&&!display&&!checking&&<p>{order.bookingPending?'Время зарезервировано. Ждём подтверждения календаря.':
       status==='cancelled'?'Клиент может записаться заново в чате.':'Клиент сам выберет час в чате. Опубликовать время можно в разделе «Мои задачи».'}</p>}
     {display&&<div className="opd-agenda"><CalendarCheck size={18}/><div>
-      {missed&&<small>Пропущенная встреча</small>}<strong>{display}</strong>
+      {checking?<small>Время в заказе</small>:missed&&<small>Пропущенная встреча</small>}<strong>{display}</strong>
       <small>{order.bookingEnabled?'Бангкок · '+reviewerZone:order.timezone}</small>
       {order.bookingEnabled&&order.bookingMethod&&<small>{consultationMethods[order.bookingMethod]}</small>}</div>
-      {!missed&&!order.bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Открыть встречу <ExternalLink size={14}/></a>}</div>}
+      {!missed&&!order.google&&!order.bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Открыть встречу <ExternalLink size={14}/></a>}</div>}
     {order.bookingEnabled&&<ReviewerBooking order={order} busy={busy} refreshOrder={props.refreshOrder}/>}
-    {!missed&&status!=='completed'&&(!order.bookingEnabled&&(!display||rescheduling) ? <MeetingForm {...props} cancel={display?()=>setRescheduling(false):undefined}/> :
+    {!checking&&!missed&&status!=='completed'&&(!order.bookingEnabled&&(!display||rescheduling) ? <MeetingForm {...props} cancel={display?()=>setRescheduling(false):undefined}/> :
       display&&<div className="opd-actions">{!order.bookingEnabled&&<button className="button secondary" disabled={busy} onClick={()=>setRescheduling(true)}>Предложить другое время</button>}
         {status==='scheduled'&&<button className="button primary" disabled={busy||now<endsAt}
           onClick={()=>void update({action:'complete'},'Консультация отмечена как проведённая.')}>Подтвердить проведение консультации</button>}</div>)}

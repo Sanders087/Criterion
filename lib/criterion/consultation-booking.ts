@@ -1,5 +1,7 @@
-import {kickConsultationMail,recordNotice} from './consultation-mail';
-import {changeText} from './consultation-notices';
+import {activeJob,queueChange,queueCreation,reconcileBooking,unavailable as calendarUnavailable} from './calendar-jobs';
+import {googleHours,googleMode,calendarHash} from './calendar-client';
+import {kickConsultationMail} from './consultation-mail';
+import {persistChange} from './consultation-change';
 import {serviceAccessSql} from './refund-access';
 import {env} from '../runtime';
 import {HttpError} from './app-error';
@@ -24,10 +26,10 @@ function access(id:string,actor:string,write=false){
   const paid=env.DB.prepare(`SELECT p.fulfillment_revision AS version,p.consultation_status AS status,
       (SELECT count(*) FROM consultation_changes h WHERE h.order_id=p.id AND h.action='no_show') AS missed
     FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
-    WHERE p.id=? AND ${serviceAccessSql('consultation')} AND d.billing_state='paid' AND json_extract(p.package_snapshot,'$.id')='consultation'
+    WHERE p.id=? AND ${serviceAccessSql('consultation')} AND d.billing_state='paid' AND (?=0 OR p.is_test=0) AND json_extract(p.package_snapshot,'$.id')='consultation'
     AND json_extract(p.package_snapshot,'$.consultationMinutes')=60
     AND (p.consultation_status IN ('pending','cancelled') OR EXISTS(SELECT 1 FROM consultation_bookings WHERE order_id=p.id))`)
-    .bind(id).first<{version:number;status:string;missed:number}>();
+    .bind(id,Number(googleMode())).first<{version:number;status:string;missed:number}>();
   if(!paid)throw unavailable();
   return {...paid,reviewer:scope.reviewer_id};
 }
@@ -37,7 +39,7 @@ function reservation(id:string){
     FROM consultation_bookings WHERE order_id=? AND released_at IS NULL`).bind(id).first<Reservation>();
 }
 
-export function availability(id:string,actor:string){
+export function availability(id:string,actor:string,hours:Awaited<ReturnType<typeof googleHours>>=null){
   const {reviewer,version,status,missed}=access(id,actor);
   const current=reservation(id);
   const now=Date.now();
@@ -46,14 +48,34 @@ export function availability(id:string,actor:string){
     JOIN consultation_changes h USING(order_id,request_id)
     WHERE n.order_id=? AND h.booking_request=? ORDER BY h.version DESC LIMIT 1`)
     .bind(id,current.requestId).first<{state:string}>()?.state:undefined;
-  const slots=!current||rights.canReschedule?schedule(reviewer,id,current?.eventId).slots
-    .filter(s=>s.state==='free').map(({id,start})=>({id,start})):[];
+  const job=activeJob(id);
+  const mismatch=current&&((googleMode()&&!job)||(job&&job.calendar_hash!==calendarHash()));
+  const checking=mismatch||(job&&job.state!=='synced');
+  if(checking)rights.canCancel=rights.canMarkNoShow=rights.canReschedule=false;
+  const slots=!checking&&(!current||rights.canReschedule)?schedule(reviewer,id,current?.eventId).slots
+    .filter(s=>s.state==='free'&&(!googleMode()||(hours&&!conflicts(s.start,hours)))).map(({id,start})=>({id,start})):[];
   // Attendance belongs to the order. The calendar entry stays scheduled
   // until a replacement is confirmed, retaining its original event id.
   const booking=current?{start:current.start,zone:current.zone,method:current.method,
     status:status==='no_show'||status==='manual_review'?status:current.status,
     ...(current.status==='pending'&&actor!==reviewer?{slotId:current.slotId,requestId:current.requestId}:{})}:null;
-  return {now,slots,booking,version,...rights,cancelled:status==='cancelled'&&!current,notification};
+  const sync=mismatch?'conflict':job?.state??'idle';
+  const meetingUrl=job?.meet==='ready'&&sync==='synced'&&status==='scheduled'&&current?.method==='meet'?
+    env.DB.prepare('SELECT meeting_url FROM payment_orders WHERE id=?').bind(id).first<{meeting_url:string}>()?.meeting_url:null;
+  const google=googleMode()||job?{sync,meet:job?.meet??'none',unavailable:!hours||!!mismatch,...(meetingUrl?{meetingUrl}:{})}:undefined;
+  return {now,slots,booking,version,...rights,cancelled:status==='cancelled'&&!current,notification,google};
+}
+
+export async function visibleAvailability(id:string,actor:string){
+  access(id,actor);
+  const hours=googleMode()?await googleHours():null;
+  // Recheck identity and paid rights after the provider round trip.
+  return availability(id,actor,hours);
+}
+
+async function bookingResult(id:string,actor:string){
+  const current=await visibleAvailability(id,actor);
+  return {...current,order:presentOrder(getServiceOrder(id,actor,true),actor)};
 }
 
 function reserve(id:string,actor:string,choice:Choice){
@@ -78,7 +100,9 @@ function reserve(id:string,actor:string,choice:Choice){
     db.prepare(`INSERT INTO consultation_bookings(order_id,slot_id,start_at,zone,method,request_id,event_id,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,'pending',?,?)`).bind(id,choice.slotId,slot.start,choice.zone,choice.method,choice.requestId,
       crypto.randomUUID().replaceAll('-',''),now,now).run();
-    return reservation(id)!;
+    const held=reservation(id)!;
+    if(googleMode())queueCreation(id,held.eventId,held.start,choice.requestId,version,actor,choice.method==='meet');
+    return held;
   });
 }
 
@@ -110,6 +134,12 @@ async function ensureMockEvent(eventId:string,start:number){
 export async function bookConsultation(id:string,actor:string,choice:Choice){
   const db=env.DB;
   const held=reserve(id,actor,choice);
+  if(googleMode()||activeJob(id)){
+    const job=activeJob(id);
+    if(!job||job.calendar_hash!==calendarHash())throw calendarUnavailable();
+    if(held.status==='pending'&&await reconcileBooking(id)==='busy')throw conflict();
+    return bookingResult(id,actor);
+  }
   if(held.status==='pending'){
     // A provider operation never holds the SQLite writer lock.
     const outcome=await ensureMockEvent(held.eventId,held.start);
@@ -143,7 +173,7 @@ export async function bookConsultation(id:string,actor:string,choice:Choice){
     });
     if(released)throw conflict();
   }
-  return {...availability(id,actor),order:presentOrder(getServiceOrder(id,actor),actor)};
+  return bookingResult(id,actor);
 }
 
 type Change={version:number;requestId:string}&({action:'reschedule';slotId:string}|{action:'cancel'|'no_show'});
@@ -167,11 +197,19 @@ function changeLocalEvent(current:Reservation,next:number|null){
   }
 }
 
-export function changeConsultation(id:string,actor:string,input:Change){
+export async function syncConsultation(id:string,actor:string,version:number){
+  const scope=access(id,actor);
+  if(scope.reviewer!==actor||!googleMode())throw unavailable();
+  if(scope.version!==version)throw stale();
+  await reconcileBooking(id,true);
+  return bookingResult(id,actor);
+}
+
+export async function changeConsultation(id:string,actor:string,input:Change){
   const db=env.DB;
   const {requestId,action,version}=input;
   const slotId=action==='reschedule'?input.slotId:null;
-  db.writeTransaction(()=>{
+  const queued=db.writeTransaction(()=>{
     const scope=access(id,actor);
     const reviewer=actor===scope.reviewer;
     const side=reviewer?'reviewer':'customer';
@@ -183,6 +221,13 @@ export function changeConsultation(id:string,actor:string,input:Change){
       return;
     }
     const current=reservation(id);
+    const job=activeJob(id);
+    if(job&&job.action!=='check'){
+      if(job.request_id===requestId&&job.actor===actor&&job.version===version&&job.target_slot===slotId&&
+         (job.action==='move'?action==='reschedule':job.action==='cancel'&&action==='cancel'))return true;
+      throw stale();
+    }
+    if(googleMode()&&!job||job&&(job.state!=='synced'||job.calendar_hash!==calendarHash()))throw calendarUnavailable();
     if(scope.version!==version||current?.status!=='scheduled')throw stale();
     const now=Date.now();
     const rights=appointmentRights(scope.status,current.start,now,reviewer,scope.missed);
@@ -206,28 +251,18 @@ export function changeConsultation(id:string,actor:string,input:Change){
       next=slot.start;
     }
     if(action!=='no_show'){
+      if(job){
+        queueChange(job,requestId,version,actor,slotId,next);
+        return true;
+      }
       changeLocalEvent(current,next);
       if(next===null)db.prepare('DELETE FROM consultation_bookings WHERE order_id=?').bind(id).run();
       else db.prepare('UPDATE consultation_bookings SET slot_id=?,start_at=?,updated_at=? WHERE order_id=?')
         .bind(slotId,next,now,id).run();
     }
-    const kind=action==='no_show'?(scope.missed===0?'no_show':'manual_review'):next===null?'cancelled':'rescheduled';
-    const newStart=action==='no_show'?current.start:next;
-    const updated=db.prepare(`UPDATE payment_orders SET consultation_at=?,consultation_timezone=?,meeting_url=NULL,
-      consultation_status=?,fulfillment_revision=fulfillment_revision+1,updated_at=?
-      WHERE id=? AND fulfillment_revision=? AND consultation_status=?`)
-      .bind(newStart===null?null:new Date(newStart).toISOString(),newStart===null?null:current.zone,
-        kind==='rescheduled'?'scheduled':kind,now,id,version,scope.status).run();
-    if(!updated.meta.changes)throw stale();
-    db.prepare(`INSERT INTO consultation_changes(order_id,request_id,version,actor,action,slot_id,booking_request,
-        previous_start,next_start,zone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(id,requestId,version,side,action,slotId,current.requestId,current.start,next,current.zone,now).run();
-    db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
-      .bind(crypto.randomUUID(),id,actor.startsWith('guest:')?'guest':actor,kind,now).run();
-    if(action==='no_show')chatEvent(id,kind,now);
-    else chatEvent(id,kind,now,undefined,undefined,changeText(current.start,next,current.zone));
-    recordNotice(id,requestId,next!==null,now);
+    persistChange(id,actor,requestId,version,side,action,slotId,current,next,now,scope);
   });
+  if(queued&&await reconcileBooking(id)==='busy')throw conflict();
   kickConsultationMail();
-  return {...availability(id,actor),order:presentOrder(getServiceOrder(id,actor,true),actor)};
+  return bookingResult(id,actor);
 }

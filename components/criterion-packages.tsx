@@ -99,7 +99,9 @@ function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boole
  const missed=missedConsultation(status);
  const zone=bookingEnabled||missed?(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'):order.timezone;
  const paid=order.paid&&order.paymentStatus!=='REFUNDED';
- const title=!paid?'Запись недоступна':status==='completed'?'Консультация состоялась':
+ const checking=order.google?.sync==='pending'||order.google?.sync==='conflict';
+ const title=!paid?'Запись недоступна':order.google?.sync==='conflict'?'Время уточняется. Откройте чат с Андреем.':
+   checking?'Проверяем запись':status==='completed'?'Консультация состоялась':
    status==='no_show'?'Вы пропустили встречу. Один бесплатный перенос доступен в чате.':
    status==='manual_review'?'Повторная неявка. Обсудите дальнейшие действия с Андреем в чате.':
    status==='scheduled'?'Вы записаны на консультацию':order.bookingPending?'Проверяем запись':
@@ -109,14 +111,19 @@ function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boole
    <h3>Консультация · {order.snapshot.consultationMinutes} минут</h3>
    <p>{title}</p>
    {paid&&at&&zone&&<p>
-     {missed&&'Пропущенная встреча · '}
+     {checking?'Время в заказе · ':missed&&'Пропущенная встреча · '}
      {bookingEnabled||missed?<ConsultationTime start={Date.parse(at)} zone={zone}/>:
        new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:zone}).format(new Date(at))}
      <br/>Часовой пояс · {zone}
    </p>}
-   {paid&&bookingEnabled&&<p>{bookingMethod&&consultationMethods[bookingMethod]+' · '}Учебный календарь</p>}
+   {paid&&bookingEnabled&&!order.google&&<p>{bookingMethod&&consultationMethods[bookingMethod]+' · '}Учебный календарь</p>}
+   {paid&&bookingEnabled&&order.google?.sync==='synced'&&status==='scheduled'&&bookingMethod&&<p>
+     {consultationMethods[bookingMethod]} · {bookingMethod!=='meet'?'Контакт для связи вы получите в чате.':
+       order.google.meet==='ready'?'Войти во встречу можно в чате заказа.':
+       order.google.meet==='failed'?'Уточните способ подключения в чате.':'Ссылка готовится.'}
+   </p>}
    {paid&&!bookingEnabled&&status==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}
-   {paid&&!missed&&!bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}
+   {paid&&!missed&&!order.google&&!bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}
  </div>;
 }
 

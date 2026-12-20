@@ -1,7 +1,7 @@
 'use client';
 
 import {useCallback, useEffect, useEffectEvent, useRef, useState} from 'react';
-import {CalendarDays, CheckCircle2, ChevronDown, RefreshCw} from 'lucide-react';
+import {CalendarDays, CheckCircle2, ChevronDown, RefreshCw, Video} from 'lucide-react';
 import {appointmentInstant, appointmentWallTime} from '../lib/criterion/appointment-time';
 import {asClientError, requestJson, type ApiError} from '../lib/criterion/client-session';
 import type {BookingMethod as Method, ServiceOrder} from '../lib/criterion/packages';
@@ -17,7 +17,11 @@ const methods:Record<Method,string> = {
 };
 const states = {free:'Свободно', busy:'Недоступно', booked:'Забронировано', pending:'Подтверждается'};
 type Slot = {id:string; start:number};
-type Schedule = {slots:(Slot & {state:keyof typeof states})[]; now:number};
+type Schedule = {
+  slots:(Slot & {state:keyof typeof states})[];
+  now:number;
+  google?:{unavailable:boolean;pending:number;conflicts:number;meetFailed:number};
+};
 type Choice = {slotId:string; method:Method; zone:string; requestId:string};
 type Booking = {start:number; method:Method; zone:string} & (
   {status:'scheduled'|'completed'|'no_show'|'manual_review'} | {status:'pending'; slotId:string; requestId:string}
@@ -34,6 +38,7 @@ type Availability = {
   canReschedule:boolean; canCancel:boolean; cancelled:boolean;
   canMarkNoShow:boolean; noShowCount:number; freeRescheduleAvailable:boolean;
   notification?:keyof typeof notifications;
+  google?:NonNullable<ServiceOrder['google']>&{unavailable:boolean;meetingUrl?:string|null};
 };
 type BookingResult = Availability & {order:ServiceOrder};
 type Change = {version:number; requestId:string} & (
@@ -57,7 +62,7 @@ function LocalTime({start,zone}:{start:number;zone:string}) {
 export {bangkok as reviewerZone, methods as consultationMethods, LocalTime as ConsultationTime};
 
 // Poll only on visible pages. A stale read must never overwrite a later mutation.
-function useCalendar<T>(url:string) {
+function useCalendar<T extends {google?:unknown}>(url:string) {
   const [data,setData] = useState<T|null>(null);
   const [problem,setProblem] = useState<ApiError|null>(null);
   const [saving,setSaving] = useState(false);
@@ -73,11 +78,12 @@ function useCalendar<T>(url:string) {
       },'open');
       if (controller.signal.aborted) return;
       setData(result);
-      setProblem(current=>clearError || current?.operation==='open' ? null : current);
+      setProblem(current=>clearError || current?.operation==='open' || (current?.operation==='save'&&!current.status) ? null : current);
     } catch (cause) {
       if (controller.signal.aborted) return;
       const error = asClientError(cause,'open');
-      if ([401,403,404].includes(error.status)) setData(null);
+      // A stale timetable must not present selectable hours or an old Meet link.
+      setData(current=>current?.google||[401,403,404].includes(error.status)?null:current);
       setProblem(error);
     } finally {
       if (read.current===controller) read.current=null;
@@ -89,10 +95,14 @@ function useCalendar<T>(url:string) {
     const initial = setTimeout(()=>void refresh(),0);
     const timer = setInterval(poll,30000);
     document.addEventListener('visibilitychange',poll);
+    window.addEventListener('pageshow',poll);
+    window.addEventListener('online',poll);
     return ()=>{
       clearTimeout(initial);
       clearInterval(timer);
       document.removeEventListener('visibilitychange',poll);
+      window.removeEventListener('pageshow',poll);
+      window.removeEventListener('online',poll);
       read.current?.abort();
       read.current=null;
       write.current?.abort();
@@ -110,7 +120,7 @@ function useCalendar<T>(url:string) {
     setProblem(null);
     try {
       const result = await requestJson<R>(url,{
-        method,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]),
+        method,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]),
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
       },'save');
       if (controller.signal.aborted) return;
@@ -119,7 +129,7 @@ function useCalendar<T>(url:string) {
     } catch (cause) {
       if (controller.signal.aborted) return;
       const error = asClientError(cause,'save');
-      if ([401,403,404].includes(error.status)) setData(null);
+      setData(current=>current?.google||[401,403,404].includes(error.status)?null:current);
       setProblem(error);
     } finally {
       if (!controller.signal.aborted) {
@@ -140,6 +150,18 @@ function Refresh({disabled,refresh}:{disabled:boolean;refresh:(clear:boolean)=>v
   </button>;
 }
 
+function GoogleScheduleStatus({google}:{google:NonNullable<Schedule['google']>}) {
+  const {unavailable,pending,conflicts,meetFailed}=google;
+  return <div className="calendar-google" role="status" data-unavailable={unavailable}>
+    {unavailable?<strong>Google Календарь недоступен. Новые записи временно приостановлены.</strong>:
+      <strong>Занятость сверена с Google Календарём</strong>}
+    {pending>0&&<p>Записей в обработке — {pending}.</p>}
+    {conflicts>0&&<p>Расхождений с Google — {conflicts}.</p>}
+    {meetFailed>0&&<p>Не удалось создать ссылку Meet для встреч — {meetFailed}.</p>}
+    {(conflicts>0||meetFailed>0)&&<p>Откройте нужную задачу и нажмите «Проверить в Google» в разделе консультации.</p>}
+  </div>;
+}
+
 function Publication() {
   const {data,problem,saving,save,refresh} = useCalendar<Schedule>('/api/admin/schedule');
   const [wall,setWall] = useState('');
@@ -156,7 +178,10 @@ function Publication() {
     const updated=await save({start:at,requestId});
     if (updated) {
       setWall('');
-      setNotice('Время опубликовано. '+dateTime(at,bangkok)+' по Бангкоку.');
+      const published=updated.slots.find(slot=>slot.start===at);
+      setNotice(updated.google&&published?.state!=='free'?
+        'Время сохранено. До подтверждения доступности клиенты его не увидят.':
+        'Время опубликовано. '+dateTime(at,bangkok)+' по Бангкоку.');
     }
   }
   async function remove(slot:Slot) {
@@ -165,12 +190,13 @@ function Publication() {
   }
   return <div className="calendar-content">
     <div className="calendar-row">
-      <p className="calendar-hint">Бангкок (UTC+7) · на 4 часа впереди Москвы. Учебный календарь.</p>
+      <p className="calendar-hint">Бангкок (UTC+7) · на 4 часа впереди Москвы.{data&&!data.google&&' Учебный календарь.'}</p>
       <Refresh disabled={saving} refresh={refresh}/>
     </div>
+    {data?.google&&<GoogleScheduleStatus google={data.google}/>}
     <p className="calendar-hint">Публикуйте по одному часу на ближайшие 14 дней. До начала должно оставаться хотя бы 24 часа, между встречами — 30 минут.</p>
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
-    {data&&<form className="calendar-form" onSubmit={event=>{
+    {data&&!data.google?.unavailable&&<form className="calendar-form" onSubmit={event=>{
       event.preventDefault();
       if (start!==null) void publish(start);
     }}>
@@ -184,9 +210,9 @@ function Publication() {
     </form>}
     {start!==null&&<p className="calendar-hint"><LocalTime start={start} zone="Europe/Moscow"/> по Москве</p>}
     <CriterionError error={problem}/>
-    {notice&&<p className="calendar-success" role="status">{notice}</p>}
-    {data&&data.slots.length===0&&<p className="calendar-empty">Опубликованных часов пока нет.</p>}
-    {!!data?.slots.length&&<ul className="calendar-published" aria-label="Опубликованное время">
+    {notice&&data&&!data.google?.unavailable&&<p className="calendar-success" role="status">{notice}</p>}
+    {data&&!data.google?.unavailable&&data.slots.length===0&&<p className="calendar-empty">Опубликованных часов пока нет.</p>}
+    {!data?.google?.unavailable&&!!data?.slots.length&&<ul className="calendar-published" aria-label="Опубликованное время">
       {data.slots.map(slot=><li key={slot.id} data-slot-at={new Date(slot.start).toISOString()} data-state={slot.state}>
         <LocalTime start={slot.start} zone={bangkok}/>
         <span>{states[slot.state]}</span>
@@ -317,7 +343,9 @@ function MeetingActions({data,zone,reviewer=false,disabled,confirm}:{
       {chosen&&<div className="calendar-comparison">
         <p>{missed?'Пропущенная встреча':'Сейчас'} · <LocalTime start={booking.start} zone={zone}/></p>
         <p>После переноса · <strong><LocalTime start={chosen.start} zone={zone}/></strong></p>
-        {reviewer&&<p className="calendar-hint">Клиент увидит перенос в чате. Отправка письма имитируется.</p>}
+        {reviewer&&<p className="calendar-hint">{data.google?
+          'После подтверждения в Google новое время появится в чате, а клиенту уйдёт письмо.':
+          'Клиент увидит перенос в чате. Отправка письма имитируется.'}</p>}
       </div>}
     </>:<>
       <strong>Отменить встречу <LocalTime start={booking.start} zone={zone}/>?</strong>
@@ -331,10 +359,46 @@ function MeetingActions({data,zone,reviewer=false,disabled,confirm}:{
   </div>;
 }
 
+function GoogleMeeting({data,reviewer=false}:{data:Availability;reviewer?:boolean}) {
+  const {google,booking}=data;
+  if (!google) return null;
+  if (google.sync==='conflict') return <p className="calendar-google" role="status" data-sync="conflict">
+    {reviewer?'Запись в Google расходится с заказом. Сверьте время встречи в календаре и в Criterion, затем повторите проверку.':
+      'Уточняем время у Андрея. Дождитесь подтверждения в чате.'}
+  </p>;
+  if (google.sync==='pending') return <p className="calendar-google" role="status" data-sync="pending">
+    {reviewer?'Проверяем запись в Google. До подтверждения изменить её нельзя.':
+      'Статус обновится автоматически. Повторять запрос не нужно.'}
+  </p>;
+  if(!booking||booking.status!=='scheduled'||google.sync!=='synced')return null;
+  if(booking.method!=='meet')return <p className="calendar-hint">{reviewer?
+    'Передайте клиенту ссылку или контакт для связи в чате.':'Андрей пришлёт ссылку или контакт в чат.'}</p>;
+  if (google.meet==='ready'&&google.meetingUrl&&/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(google.meetingUrl))
+    return <a className="button primary calendar-join" href={google.meetingUrl} target="_blank" rel="noopener noreferrer"
+      referrerPolicy="no-referrer"><Video size={18} aria-hidden="true"/>Войти в Google Meet</a>;
+  if (google.meet==='failed'||google.meet==='ready') return <p className="calendar-google" role="status" data-meet="failed">
+    {reviewer?'Ссылка Google Meet недоступна. Нажмите «Проверить в Google» для повторной попытки.':
+      'Ссылка для звонка пока недоступна. Уточните у Андрея в чате, как подключиться.'}
+  </p>;
+  return <p className="calendar-hint" role="status" data-meet="pending">Ссылка готовится. Она появится здесь автоматически.</p>;
+}
+
+function GoogleUnavailable({reviewer=false}:{reviewer?:boolean}){
+  return <p className="calendar-google" role="status" data-unavailable="true">
+    {reviewer?'Google Календарь недоступен. Проверьте подключение и повторите попытку.':
+      'Расписание временно недоступно. Обновите его позже или напишите Андрею в чат.'}
+  </p>;
+}
+
+function canChange(data:Availability){
+  return !data.google||(!data.google.unavailable&&data.google.sync==='synced');
+}
+
 export function ReviewerBooking({order,busy,refreshOrder}:{
   order:ServiceOrder; busy:boolean; refreshOrder:(message?:string)=>void;
 }) {
-  const {data,problem,saving,save,refresh}=useBooking(order);
+  const {data:loaded,problem,saving,save,refresh}=useBooking(order);
+  const data=loaded&&loaded.version>=order.version?loaded:null;
   const reported=useRef(order.version);
   const sync=useEffectEvent(()=>{
     if (data&&data.version>order.version&&data.version>reported.current&&!busy) {
@@ -348,17 +412,34 @@ export function ReviewerBooking({order,busy,refreshOrder}:{
     const result=await save<BookingResult>(change,'PATCH');
     if (result) {
       reported.current=result.version;
-      refreshOrder(change.action==='no_show'?'Неявка отмечена. В чат добавлено сообщение.':'Встреча перенесена. В чат добавлено новое время.');
+      refreshOrder(result.google?.sync==='pending'?'Проверяем запись в Google.':
+        result.google?.sync==='conflict'?'Время требует сверки с Google.':
+        change.action==='no_show'?'Неявка отмечена. В чат добавлено сообщение.':'Встреча перенесена. В чат добавлено новое время.');
+    }
+  }
+  async function checkGoogle(version:number){
+    const result=await save<BookingResult>({action:'sync',version,requestId:crypto.randomUUID()},'PATCH');
+    if(result){
+      reported.current=result.version;
+      refreshOrder();
     }
   }
   return <div className="calendar-reviewer" data-booking-status={data?.booking?.status}>
     <div className="calendar-row">
-      <p className="calendar-hint">Учебный календарь. Настоящие письма не отправляются.</p>
+      <p className="calendar-hint">{data?.google?'Google Календарь':data?
+        'Учебный календарь. Настоящие письма не отправляются.':'Расписание консультации'}</p>
       <Refresh disabled={busy||saving} refresh={refresh}/>
     </div>
     <CriterionError error={problem}/>
-    {data?.notification&&<p data-notification={data.notification} role="status">{notifications[data.notification]}</p>}
-    {data&&data.version===order.version&&<MeetingActions key={data.version} data={data} zone={bangkok}
+    {data?.google?.unavailable&&<GoogleUnavailable reviewer/>}
+    {data&&<GoogleMeeting data={data} reviewer/>}
+    {data?.google&&(data.booking||data.google.sync!=='idle')&&data.booking?.status!=='completed'&&
+      <button type="button" className="button secondary calendar-check" disabled={busy||saving||data.version!==order.version}
+        onClick={()=>void checkGoogle(data.version)}>Проверить в Google</button>}
+    {data?.notification&&<p data-notification={data.notification} role="status">
+      {data.google&&data.notification==='accepted'?'Почтовый сервис принял письмо о переносе.':notifications[data.notification]}
+    </p>}
+    {data&&data.version===order.version&&canChange(data)&&<MeetingActions key={data.version} data={data} zone={bangkok}
       reviewer disabled={busy||saving||problem?.operation==='open'} confirm={applyChange}/>}
   </div>;
 }
@@ -369,6 +450,7 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
   const [draft,setSelection]=useState<(Choice&{version:number})|null>(null);
   const selection=draft&&draft.version===data?.version?draft:null;
   const booked=data?.booking;
+  const uncertain=data?.google?.sync==='pending'||data?.google?.sync==='conflict';
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const selected=data?.slots.find(slot=>slot.id===selection?.slotId);
   async function book({slotId,method,requestId,zone}:Choice) {
@@ -386,29 +468,34 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
       <h3><CalendarDays size={18} aria-hidden="true"/>Консультация · 60 минут</h3>
       <Refresh disabled={saving} refresh={refresh}/>
     </div>
-    <p className="calendar-hint">Учебный календарь. Настоящая встреча и ссылка для звонка не создаются.</p>
+    {data&&!data.google&&<p className="calendar-hint">Учебный календарь. Настоящая встреча и ссылка для звонка не создаются.</p>}
+    {data?.google?.unavailable&&<GoogleUnavailable/>}
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
     <CriterionError error={problem}/>
-    {data?.cancelled&&!booked&&<p role="status">Встреча отменена. Вы можете выбрать новое время.</p>}
-    {booked?<><div className="calendar-confirmed" role="status" data-booking-status={booked.status}>
-      <strong>{booked.status==='pending'?'Проверяем запись':
+    {data?.cancelled&&!booked&&!uncertain&&!data.google?.unavailable&&<p role="status">Встреча отменена. Вы можете выбрать новое время.</p>}
+    {data&&!booked&&uncertain&&<GoogleMeeting data={data}/>}
+    {booked?<><div className="calendar-confirmed" role="status" data-booking-status={booked.status} data-sync={data.google?.sync}>
+      <strong>{data.google?.sync==='conflict'?'Время уточняется':
+        booked.status==='pending'||uncertain?'Проверяем запись':
         booked.status==='completed'?'Консультация проведена':
         booked.status==='no_show'?'Вы пропустили встречу':
         booked.status==='manual_review'?'Повторная неявка':
         <><CheckCircle2 size={18} aria-hidden="true"/>Вы записаны на консультацию</>}</strong>
+      {uncertain&&<p className="calendar-hint">{booked.status==='pending'?'Выбранное время':'Время в заказе'}</p>}
       <Summary start={booked.start} zone={zone}/>
       <p>{methods[booked.method]}</p>
-      {booked.status==='no_show'&&data.freeRescheduleAvailable&&<p>Вы можете один раз бесплатно выбрать новое время консультации.</p>}
-      {booked.status==='manual_review'&&<p>Напишите Андрею в чат. Он решит с вами, как поступить дальше.</p>}
-      {booked.status==='pending'&&<>
+      <GoogleMeeting data={data}/>
+      {!uncertain&&booked.status==='no_show'&&data.freeRescheduleAvailable&&<p>Вы можете один раз бесплатно выбрать новое время консультации.</p>}
+      {!uncertain&&booked.status==='manual_review'&&<p>Напишите Андрею в чат. Он решит с вами, как поступить дальше.</p>}
+      {booked.status==='pending'&&!data.google&&<>
         <p className="calendar-hint">Время зарезервировано. Проверьте подтверждение ещё раз.</p>
         <button type="button" className="button secondary" disabled={saving}
           onClick={()=>void book(booked)}>Проверить запись</button>
       </>}
     </div>
-    <MeetingActions key={data.version} data={data} zone={zone}
-      disabled={saving||problem?.operation==='open'} confirm={changeBooking}/>
-    </>:data&&<>
+    {canChange(data)&&<MeetingActions key={data.version} data={data} zone={zone}
+      disabled={saving||problem?.operation==='open'} confirm={changeBooking}/>}
+    </>:data&&!uncertain&&!data.google?.unavailable&&<>
       {data.slots.length===0?
         <p className="calendar-empty" role="status">Пока нет свободного времени. Напишите Андрею в чат или проверьте позже.</p>:
         <>

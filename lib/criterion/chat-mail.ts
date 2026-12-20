@@ -3,12 +3,13 @@ import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
 import {AppError} from './app-error';
 import {mailReady,sendMail,type MailConfig} from './mail';
-import {pausedSql} from './refund-access';
+import {pausedSql,serviceAccessSql} from './refund-access';
+import {calendarHash} from './calendar-client';
 import {completedSql} from './signature-status';
 import {activeReviewer} from './admin-access';
 
 type DB = ReturnType<typeof getDatabase>;
-type Job = {orderId:string;seq:number;attempt:number;createdAt:number;email:string;late:boolean};
+type Job = {orderId:string;seq:number;attempt:number;createdAt:number;email:string;late:boolean;calendar:boolean};
 const mailType='chat';
 const address=z.string().email().max(254);
 const retryDelays=[30_000,120_000,600_000,3_600_000,4*3_600_000];
@@ -18,29 +19,40 @@ const maxAge=23*3_600_000;
 
 // Neither the outbox nor the email needs a copy of the message or the customer's details.
 // A completed or refunded order can still have an active conversation.
-function recipient(db:DB,orderId:string,seq:number) {
-  const row=db.prepare(`SELECT r.reviewer_id,a.email,m.author
+function recipient(db:DB,orderId:string,seq:number,enqueue=false) {
+  const row=db.prepare(`SELECT r.reviewer_id,a.email,m.author,m.kind
     FROM order_messages m JOIN order_reviews r ON r.order_id=m.order_id
     JOIN payment_orders p ON p.id=m.order_id
     JOIN accounts a ON a.id=r.reviewer_id AND a.status='active' AND a.email_verified_at IS NOT NULL
     WHERE m.order_id=? AND m.seq=? AND p.is_test=0
       AND (m.author='customer' OR (m.author='system' AND m.kind='submitted' AND r.state='submitted'
         AND r.submitted_at>=r.due_at AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED')
-        AND NOT ${pausedSql()} AND NOT ${completedSql}))
+        AND NOT ${pausedSql()} AND NOT ${completedSql})
+        OR (m.author='system' AND m.kind='booking_pending' AND ${serviceAccessSql('consultation')}))
       AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND p.owner<>r.reviewer_id
       AND r.state IN ('submitted','working','issued')`)
-    .bind(orderId,seq).first<{reviewer_id:string;email:string;author:string}>();
+    .bind(orderId,seq).first<{reviewer_id:string;email:string;author:string;kind:string}>();
   if(!row || !activeReviewer(row.reviewer_id) || !address.safeParse(row.email).success)return;
-  const late=row.author==='system';
+  const late=row.author==='system'&&row.kind==='submitted';
   if(late&&process.env.CRITERION_DEADLINE_REMINDERS_ENABLED==='false')return;
-  return {email:row.email,late};
+  const calendar=row.author==='system'&&row.kind==='booking_pending';
+  if(calendar){
+    const hash=calendarHash();
+    // Drop an old alert if the calendar recovered or a newer warning replaced it.
+    if(!hash||(!enqueue&&!db.prepare(`SELECT 1 FROM calendar_jobs j WHERE j.order_id=? AND j.calendar_hash=?
+        AND (j.state IN ('pending','conflict') OR (j.state='synced' AND j.meet='failed'))
+        AND NOT EXISTS(SELECT 1 FROM order_messages m WHERE m.order_id=j.order_id AND m.seq>?
+          AND m.author='system' AND m.kind IN ('booking_pending','booked','rescheduled','cancelled','no_show','manual_review','complete'))`)
+        .bind(orderId,hash,seq).first()))return;
+  }
+  return {email:row.email,late,calendar};
 }
 
-// Called inside the transaction that appends the customer message. No HTTP here.
+// Enqueue atomically with the message or system event. No HTTP here.
 export function queueChatMail(orderId:string,seq:number,now:number) {
   if(isProbeDatabase())return;
   const db=getDatabase();
-  if(!recipient(db,orderId,seq))return;
+  if(!recipient(db,orderId,seq,true))return;
   db.prepare(`INSERT INTO order_chat_mail(order_id,seq,state,next_at,created_at,updated_at)
     VALUES (?,?,'pending',?,?,?) ON CONFLICT(order_id,seq) DO NOTHING`)
     .bind(orderId,seq,now,now,now).run();
@@ -77,7 +89,10 @@ async function deliver(db:DB,job:Job,config:MailConfig) {
   let providerId:string;
   try {
     const link=new URL('/admin?tab=tasks&task='+encodeURIComponent(job.orderId),config.AUTH_PUBLIC_URL);
-    providerId=await sendMail(config,job.email,job.late?{
+    providerId=await sendMail(config,job.email,job.calendar?{
+      subject:'Проверьте запись на консультацию в Criterion',
+      text:'Требуется сверка с Google Calendar. Откройте заказ и проверьте состояние встречи.\n\nОткрыть задачу в Criterion\n'+link.href,
+    }:job.late?{
       subject:'Клиент передал версию после срока в Criterion',
       text:'Клиент подтвердил выбор версии. Заказ вернулся в рабочую очередь с исходным сроком.\n\nОткрыть задачу в Criterion\n'+link.href,
     }:{

@@ -85,7 +85,8 @@ function ServiceDeadlines({order,asOf:now}:{order:ServiceOrder;asOf:number}){
         <strong>{serviceNames[service]}</strong>
         <ReviewDeadline dueAt={dueAt} asOf={now} done={done}/>
         {late&&<p className="opd-late-meeting">
-          {order.consultationStatus==='offered'?'Предложенное время':'Начало встречи'} — {dateFormat.format(meeting)} МСК.
+          {order.google?.sync==='conflict'||order.google?.sync==='pending'?'Время в заказе':
+            order.consultationStatus==='offered'?'Предложенное время':'Начало встречи'} — {dateFormat.format(meeting)} МСК.
           Встреча выходит за срок исполнения.
         </p>}
       </div>;

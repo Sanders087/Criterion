@@ -92,7 +92,8 @@ function Delivery({doc}:{doc:DocumentSummary}) {
     !active.length&&needsVersion(doc)?'Выбрать версию для Андрея':'',
     handedOff&&order.review?.number?(access?.review===false?'Андрею отправлена версия ':'На проверку отправлена версия ')+order.review.number:'',
     order.signatureReady&&access?.review!==false?'Подписанный PDF готов':'',
-    order.consultationStatus&&access?.consultation!==false&&!active.some(d=>d.service==='consultation')?consultLabels[order.consultationStatus]||'':'',
+    order.consultationStatus&&access?.consultation!==false&&!active.some(d=>d.service==='consultation')?
+      order.google?.sync==='pending'?'Проверяем запись':order.google?.sync==='conflict'?'Время уточняется':consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
   return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>
     <CustomerDeadline order={order}/>

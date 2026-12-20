@@ -8,6 +8,8 @@ export async function register() {
   startIssueMail();
   const {startConsultationMail} = await import('./lib/criterion/consultation-mail');
   startConsultationMail();
+  const {startCalendarSync} = await import('./lib/criterion/calendar-jobs');
+  startCalendarSync();
   const {startDeadlineMail} = await import('./lib/criterion/deadline-mail');
   startDeadlineMail();
   if (process.env.PAYMENT_RECONCILIATION_ENABLED !== 'true') return;

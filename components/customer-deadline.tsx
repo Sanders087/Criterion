@@ -73,7 +73,8 @@ function OfferAction({at}:{at?:string|null}){
 function nextAction(order:DeadlineOrder,consultation:boolean){
   if(order.review?.status==='waiting')return null;
   if(!consultation)return null;
-  if(order.bookingPending)return 'Проверяем запись. Дождитесь подтверждения в чате.';
+  if(order.google?.sync==='conflict')return 'Время уточняется. Дождитесь сообщения Андрея в чате.';
+  if(order.bookingPending||order.google?.sync==='pending')return 'Проверяем запись. Дождитесь подтверждения в чате.';
   switch(order.consultationStatus){
     case 'scheduled':return null;
     case 'offered':return <OfferAction key={order.consultationAt} at={order.consultationAt}/>;
@@ -87,7 +88,7 @@ export function CustomerDeadline({order,detail=false}:{order:DeadlineOrder;detai
   const active=activeDeadlines(order);
   if(!active.length)return null;
   const consultation=active.some(d=>d.service==='consultation');
-  const scheduled=consultation&&order.consultationStatus==='scheduled';
+  const scheduled=consultation&&order.consultationStatus==='scheduled'&&(!order.google||order.google.sync==='synced');
   const appointment=scheduled?Date.parse(order.consultationAt||''):NaN;
   const pending=scheduled?active.filter(d=>d.service!=='consultation'):active;
   const action=nextAction(order,consultation);

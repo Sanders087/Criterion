@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {sendMail} from './mail.ts';
+import {sendMail,type MailConfig} from './mail.ts';
 
 export function appointmentLabel(start:number,zone:string){
   return new Intl.DateTimeFormat('ru-RU',{timeZone:zone,day:'2-digit',month:'long',year:'numeric',
@@ -14,16 +14,19 @@ export function changeText(previous:number,next:number|null,zone:string){
 
 export type Notice={orderId:string;requestId:string;email:string;previous:number;next:number;zone:string};
 
-// The calendar is a simulator. Exercise the mail formatter and request path
-// without using application credentials, a live mail service or a public URL.
+const noticeKey=(job:Notice)=>'criterion-consultation-'+job.orderId+'-'+job.requestId;
+export function sendNotice(job:Notice,config:MailConfig,transport?:typeof fetch){
+  return sendMail(config,job.email,{subject:'Изменилось время консультации в Criterion',
+    text:changeText(job.previous,job.next,job.zone)+'\n\nАктуальное время указано в чате заказа. Продолжительность встречи — 60 минут.'},
+    noticeKey(job),transport);
+}
+
+// The local simulator exercises the same formatter, never the live transport.
 export function simulateNotice(job:Notice,transport?:typeof fetch){
-  const key='criterion-consultation-'+job.orderId+'-'+job.requestId;
-  const id=createHash('sha256').update(key).digest('hex').slice(0,32)
+  const id=createHash('sha256').update(noticeKey(job)).digest('hex').slice(0,32)
     .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
-  return sendMail({AUTH_PUBLIC_URL:'https://criterion.test',EMAIL_FROM:'calendar@criterion.test',RESEND_API_KEY:'simulation'},
-    job.email,{subject:'Изменилось время консультации в Criterion',
-      text:changeText(job.previous,job.next,job.zone)+'\n\nАктуальное время указано в чате заказа. Продолжительность встречи — 60 минут.'},
-    key,transport??(async()=>Response.json({id})));
+  return sendNotice(job,{AUTH_PUBLIC_URL:'https://criterion.test',EMAIL_FROM:'calendar@criterion.test',RESEND_API_KEY:'simulation'},
+    transport??(async()=>Response.json({id})));
 }
 
 export const retryDelays=[30_000,120_000,600_000,3_600_000,4*3_600_000];

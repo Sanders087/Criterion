@@ -23,6 +23,14 @@ export function withdrawServices(id:string,revoked:Service[],now:number){
   if(revoked.includes('consultation')){
     db.prepare(`UPDATE consultation_notifications SET state='cancelled',updated_at=?
       WHERE order_id=? AND state IN ('pending','sending')`).bind(now,id).run();
+    // Persist the cancellation before releasing the slot. If a Google write
+    // is in flight, its late result is fenced off and the next worker checks
+    // both the old and requested times after the lease expires.
+    db.prepare(`UPDATE calendar_jobs SET action='refund',state='pending',attempts=0,
+        next_at=max(?,coalesce(lease_until,0)),lease=NULL,lease_until=NULL,updated_at=?
+      WHERE order_id=? AND state<>'closed' AND (start_at>? OR target_at>?)
+      AND EXISTS(SELECT 1 FROM consultation_bookings b WHERE b.event_id=calendar_jobs.event_id AND b.status<>'completed')`)
+      .bind(now,now,id,now,now).run();
     db.prepare(`UPDATE calendar_mock_events SET cancelled_at=? WHERE cancelled_at IS NULL
       AND id IN (SELECT event_id FROM consultation_bookings WHERE order_id=? AND start_at>? AND status<>'completed')`)
       .bind(now,id,now).run();

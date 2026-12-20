@@ -189,7 +189,36 @@
 }
 .calendar-actions {display: flex; flex-wrap: wrap; gap: 8px}
 .calendar-actions .button {min-height: 44px}
+.calendar-google {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  margin: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.calendar-google p {margin: 0}
+.calendar-google strong {font-weight: 500}
+.calendar-google:is([data-sync="conflict"],[data-meet="failed"],[data-unavailable="true"]) {
+  border-inline-start: 3px solid var(--accent-light);
+}
+.calendar-confirmed:is([data-sync="pending"],[data-sync="conflict"]) > strong {
+  color: var(--ink);
+}
+.calendar-join,
+.calendar-check {
+  justify-self: start;
+  min-height: 44px;
+  white-space: normal;
+  text-align: center;
+}
 @container (max-width: 490px) {
+  .calendar-join,
+  .calendar-check {width: 100%}
   .calendar-form,
   .calendar-choice {grid-template-columns: minmax(0, 1fr)}
   .calendar-choice {padding: 12px}
