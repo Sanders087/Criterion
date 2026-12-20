@@ -1,3 +1,4 @@
+import {calendarEnabled} from './schedule-store';
 import {hasSignatureSql} from './signature-status';
 import {unreadSql} from './chat-events';
 import {activeReviewer} from './admin-access';
@@ -14,10 +15,11 @@ export type TaskSort = 'priority' | 'activity';
 const pageSize = 20;
 const dueSoonMs = 8 * 60 * 60 * 1000;
 export type TaskSummary = {
+  bookingEnabled?:boolean;
   id: string; title: string; email: string; packageName: string; step: TaskStep;
   unread:number; paidAt: number; appointment: string | null; isTest:boolean; dueAt:number|null; dueSoon:boolean;
 };
-export type TaskPage = { items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
+export type TaskPage = { canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
 export type TaskDetail = {
   context: {title:string;email:string;paidAt:number};
@@ -52,6 +54,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
     SELECT p.id, p.is_test AS isTest, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,c.email,'') AS email,
       json_extract(p.package_snapshot,'$.name') AS packageName, p.consultation_at AS appointment,
       ${paidAtSql} AS paidAt, r.due_at AS dueAt,
+      r.reviewer_id AS reviewerId,
       CASE WHEN r.reviewer_id=? THEN ${unreadSql('reviewer')} ELSE 0 END AS unread,
       max(p.updated_at,coalesce(r.submitted_at,0),coalesce((SELECT m.created_at FROM order_messages m WHERE m.order_id=p.id ORDER BY m.seq DESC LIMIT 1),0),coalesce((SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id),0)) AS activity,
       CASE
@@ -69,12 +72,16 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
           ELSE 'offer' END
         ELSE 'done' END AS step
     ${taskTables} WHERE ${eligible} ${packageSql} ${searchSql}
-  ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,
+  ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,reviewerId,
       dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded') AS dueSoon
     FROM queue WHERE ${match} ORDER BY ${sortSql}, paidAt, id
     LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();
-  const items = rows.results as (Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number})[];
-  return { items: items.slice(0,pageSize).map(row=>({...row,isTest:Boolean(row.isTest),dueSoon:Boolean(row.dueSoon)})), asOf, page, hasMore: items.length > pageSize };
+  const items = rows.results as (Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number;reviewerId:string|null})[];
+  const canPublish=calendarEnabled()&&actor&&activeReviewer(actor);
+  return { ...(canPublish?{canPublishSlots:true}:{}),
+    items:items.slice(0,pageSize).map(({reviewerId,...row})=>({...row,
+      ...(canPublish&&reviewerId===actor&&row.step==='offer'?{bookingEnabled:true}:{}),
+      isTest:Boolean(row.isTest),dueSoon:Boolean(row.dueSoon)})),asOf,page,hasMore:items.length>pageSize };
 }
 
 export function taskDetail(id: string, actor: string, page: number): TaskDetail {

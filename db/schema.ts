@@ -261,3 +261,37 @@ export const reviewCorrections=sqliteTable('review_corrections',{
 },t=>[primaryKey({columns:[t.orderId,t.number]}),
   uniqueIndex('review_correction_request').on(t.orderId,t.requestId),
   foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewIssues.orderId,reviewIssues.number]}).onDelete('cascade')]);
+
+// Instants use UTC milliseconds. A withdrawn publication retains its retry key.
+export const consultationSlots=sqliteTable('consultation_slots',{
+  id:text('id').primaryKey(),
+  reviewerId:text('reviewer_id').notNull(),
+  startAt:integer('start_at').notNull(),
+  requestId:text('request_id').notNull(),
+  createdAt:integer('created_at').notNull(),
+  removedAt:integer('removed_at'),
+},t=>[uniqueIndex('consultation_slots_retry').on(t.reviewerId,t.requestId),
+  uniqueIndex('consultation_slots_active').on(t.reviewerId,t.startAt).where(sql`removed_at IS NULL`)]);
+
+export const consultationBookings=sqliteTable('consultation_bookings',{
+  orderId:text('order_id').primaryKey().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  slotId:text('slot_id').notNull().unique().references(()=>consultationSlots.id),
+  startAt:integer('start_at').notNull(),
+  zone:text('zone').notNull(),
+  method:text('method').notNull(),
+  status:text('status').notNull(),
+  requestId:text('request_id').notNull(),
+  eventId:text('event_id').notNull().unique(),
+  createdAt:integer('created_at').notNull(),
+  updatedAt:integer('updated_at').notNull(),
+},t=>[uniqueIndex('consultation_bookings_start').on(t.startAt),
+  check('consultation_booking_status',sql`status IN ('pending','scheduled','completed')`),
+  check('consultation_booking_method',sql`method IN ('meet','teams','telemost','whatsapp','telegram')`)]);
+
+// Simulation contains no client or order identifiers.
+export const calendarMockEvents=sqliteTable('calendar_mock_events',{
+  id:text('id').primaryKey(),
+  startAt:integer('start_at').notNull(),
+  endAt:integer('end_at').notNull(),
+},t=>[index('calendar_mock_time').on(t.startAt),
+  check('calendar_mock_duration',sql`end_at > start_at`)]);

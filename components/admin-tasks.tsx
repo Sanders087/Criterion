@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDownWideNarrow, ArrowRight, ChevronRight, Clock3, FileSearch, FileText, Layers, ListFilter, RefreshCw, Search } from 'lucide-react';
 import { asClientError, requestJson, type ApiError } from '../lib/criterion/client-session';
 import type { TaskFilter, TaskPackage, TaskPage, TaskSort, TaskStep, TaskSummary } from '../lib/criterion/admin-tasks';
+import { ScheduleManager } from './consultation-schedule';
 import { CriterionError } from './criterion-error';
 import { OperatorTaskDetail, ReviewDeadline } from './operator-task-detail';
 import '../app/operator-queue.css';
@@ -47,7 +48,9 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
     </div>
     <div className="op-queue-package">{task.packageName}</div>
     <div className="op-queue-stage">
-      <span className="op-queue-status" data-step={task.step}>{stepLabels[task.step]}</span>
+      <span className="op-queue-status" data-step={task.step}>
+        {task.step==='offer' && task.bookingEnabled ? 'Ожидает записи' : stepLabels[task.step]}
+      </span>
       {!!task.unread&&<span className="chat-unread">Новых сообщений · {task.unread}</span>}
       {task.dueAt!=null && !['done','refunded'].includes(task.step) &&
         <ReviewDeadline dueAt={task.dueAt} asOf={asOf} dueSoon={task.dueSoon}/>}
@@ -115,6 +118,8 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       </div>
     </header>
 
+    {result?.data?.canPublishSlots && <ScheduleManager/>}
+
     <form className="op-queue-filters" role="search" aria-label="Поиск по очереди" onSubmit={event=>{
       event.preventDefault();setSearch(input.trim());setPage(1);
     }}>
@@ -137,7 +142,9 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
         <span>Этап исполнения</span><span className="op-queue-field"><ListFilter size={16} aria-hidden="true"/>
           <select value={filter} onChange={event=>{setFilter(event.target.value as TaskFilter);setPage(1);}}>
             <option value="active">Все активные</option>
-            {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>{text}</option>)}
+            {Object.entries(stepLabels).map(([v,text])=><option key={v} value={v}>
+              {v==='offer' && result?.data?.canPublishSlots ? 'Ожидает записи' : text}
+            </option>)}
             <option value="all">Все заказы с услугами</option>
           </select>
         </span>

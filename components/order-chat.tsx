@@ -6,6 +6,7 @@ import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
+import {ConsultationBooking} from './consultation-schedule';
 import {VideoCircle} from './video-circle';
 import {VideoComposer} from './video-composer';
 import {IssueDownloads} from './review-results';
@@ -48,7 +49,7 @@ function Message({item,reviewer,endpoint,filesAllowed}:{
         </div>
       </li>;
     }
-    const Icon=item.kind==='video'?Video:item.kind==='offer'||item.kind==='accept'?CalendarDays:
+    const Icon=item.kind==='video'?Video:['offer','accept','booking_pending','booked'].includes(item.kind)?CalendarDays:
       item.kind==='signature'||item.kind==='submitted'?FileText:CheckCircle2;
     return <li className="order-chat-event" data-seq={item.seq}>
       <Icon aria-hidden="true" size={18}/><div>{item.text}{at}</div>
@@ -186,7 +187,7 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
   const session=useRef<AbortController|null>(null);
   const refunded=!order.paid||order.paymentStatus==='REFUNDED'||page?.status==='refunded';
   const latest=page?.items.at(-1)?.seq??0;
-  const knownVersion=useEffectEvent(()=>onOrder&&order.snapshot.video&&!refunded?order.version:undefined);
+  const knownVersion=useEffectEvent(()=>onOrder&&(order.snapshot.video||order.bookingEnabled)&&!refunded?order.version:undefined);
   const notifyOrder=useEffectEvent((next:ServiceOrder)=>{
     if(next.id===order.id&&next.version>order.version&&!refunded)onOrder?.(next);
   });
@@ -355,6 +356,8 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
         if(node){node.scrollTop=node.scrollHeight;trackPosition()}
       }}><ArrowDown size={16} aria-hidden="true"/>{unread?'Новые сообщения · '+unread:'К последним'}</button>}
     </div>
+    {page&&!reviewer&&!refunded&&order.bookingEnabled&&order.snapshot.consultationMinutes>0&&
+      <ConsultationBooking order={order} onBooked={updated=>{onOrder?.(updated);setRetry(n=>n+1)}}/>}
     {page&&reviewer&&videoControls&&!refunded&&order.snapshot.video&&order.snapshot.id==='video'&&
       <VideoComposer order={order} {...videoControls} refresh={message=>{videoControls.refresh(message);setRetry(n=>n+1)}}/>}
     {page&&<Composer endpoint={endpoint} canAttach={reviewer&&!refunded} onDenied={onDenied}

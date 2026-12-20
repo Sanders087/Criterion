@@ -61,7 +61,7 @@ export function readChat(id:string,actor:string,cursor:{before?:number;after?:nu
   const page:ChatPage={items,hasMore:rows.length>pageSize,...receipt,status:currentStatus(id,scope)};
   if(scope.side==='customer'&&!scope.refunded&&cursor.version!==undefined&&cursor.version<version){
     const order=presentOrder(getServiceOrder(id,actor),actor);
-    if(order.snapshot.video&&order.paid)page.updatedOrder=order;
+    if((order.snapshot.video||order.bookingEnabled)&&order.paid)page.updatedOrder=order;
   }
   return page;
 }

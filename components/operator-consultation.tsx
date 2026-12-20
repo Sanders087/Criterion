@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CalendarClock, CalendarCheck, ExternalLink } from 'lucide-react';
 import type { ServiceOrder } from '../lib/criterion/packages';
 import { appointmentInstant, appointmentWallTime } from '../lib/criterion/appointment-time';
+import { ConsultationTime, consultationMethods, reviewerZone } from './consultation-schedule';
 
 type Props = {
   order:ServiceOrder;
@@ -58,19 +59,25 @@ export function OperatorConsultation(props:Props) {
     return ()=>clearInterval(timer);
   },[order.consultationStatus]);
   const status=order.consultationStatus;
-  const display=startsAt&&order.timezone ? new Intl.DateTimeFormat('ru-RU',{
+  const display=startsAt&&order.bookingEnabled ? <ConsultationTime start={startsAt} zone={reviewerZone}/> :
+    startsAt&&order.timezone ? new Intl.DateTimeFormat('ru-RU',{
     timeZone:order.timezone,dateStyle:'long',timeStyle:'short',
   }).format(startsAt) : '';
-  const label=status==='completed'?'Проведена':status==='scheduled'?'Подтверждена':status==='offered'?'Ожидает подтверждения':'Выберите время';
+  const label=status==='completed'?'Проведена':status==='scheduled'?'Подтверждена':
+    status==='offered'||order.bookingPending?'Ожидает подтверждения':order.bookingEnabled?'Ожидает записи':'Выберите время';
   return <section className="opd-card" aria-label="Консультация">
     <header className="opd-card-heading"><span className="opd-icon"><CalendarClock size={20}/></span>
       <div><h2>Консультация</h2><p>{order.snapshot.consultationMinutes} минут</p></div>
       <span className={'opd-state'+(status==='completed'?' opd-state-done':'')}>{label}</span>
     </header>
-    {display&&<div className="opd-agenda"><CalendarCheck size={18}/><div><strong>{display}</strong><small>{order.timezone}</small></div>
-      {order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Открыть встречу <ExternalLink size={14}/></a>}</div>}
-    {status!=='completed'&&(!display||rescheduling ? <MeetingForm {...props} cancel={display?()=>setRescheduling(false):undefined}/> :
-      <div className="opd-actions"><button className="button secondary" disabled={busy} onClick={()=>setRescheduling(true)}>Предложить другое время</button>
+    {order.bookingEnabled&&<p>Учебный календарь. {order.bookingPending?'Время зарезервировано. Ждём подтверждения календаря.':
+      display?'Ссылка на встречу не создаётся.':'Клиент сам выберет час в чате. Опубликовать время можно в разделе «Мои задачи».'}</p>}
+    {display&&<div className="opd-agenda"><CalendarCheck size={18}/><div><strong>{display}</strong>
+      <small>{order.bookingEnabled?'Бангкок · '+reviewerZone:order.timezone}</small>
+      {order.bookingEnabled&&order.bookingMethod&&<small>{consultationMethods[order.bookingMethod]}</small>}</div>
+      {!order.bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Открыть встречу <ExternalLink size={14}/></a>}</div>}
+    {status!=='completed'&&(!order.bookingEnabled&&(!display||rescheduling) ? <MeetingForm {...props} cancel={display?()=>setRescheduling(false):undefined}/> :
+      display&&<div className="opd-actions">{!order.bookingEnabled&&<button className="button secondary" disabled={busy} onClick={()=>setRescheduling(true)}>Предложить другое время</button>}
         {status==='scheduled'&&<button className="button primary" disabled={busy||now<endsAt}
           onClick={()=>void update({action:'complete'},'Консультация отмечена как проведённая.')}>Подтвердить проведение консультации</button>}</div>)}
   </section>;

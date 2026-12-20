@@ -1,3 +1,4 @@
+import {calendarEnabled,checkLegacyChange} from './schedule-store';
 import {hasSignatureSql} from './signature-status';
 import {chatEvent,unreadSql} from './chat-events';
 import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
@@ -5,7 +6,7 @@ import { env } from '../runtime';
 import type { Contract } from './domain';
 import { packageById, packageContents, type PackageAvailability, type PackageId, type OrderSnapshot, type ServiceOrder, type ServiceOrderSummary } from './packages';
 import { HttpError } from './server';
-import { adminRoles } from './admin-access';
+import { activeReviewer, adminRoles } from './admin-access';
 import { salesConfiguration } from './admin-settings';
 
 export function isOrderOperator(accountId: string) { return adminRoles(accountId).operator; }
@@ -30,6 +31,7 @@ type Fulfillment = ReviewFields & {
 };
 type OrderRow = Fulfillment & {
   issue_number:number|null;
+  booking_method:ServiceOrder['bookingMethod']|null;
   id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
@@ -37,6 +39,7 @@ const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.packa
   (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
+  (SELECT method FROM consultation_bookings WHERE order_id=p.id) AS booking_method,
   (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
 const paidSql = "('CONFIRMED','PARTIAL_REFUNDED')";
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
@@ -53,7 +56,12 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const result = fulfillment(row);
   const review = summary(row,actor);
   const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
-  return { ...result, review, id: row.id, documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
+  const bookingEnabled=canAccess && review && review.status!=='waiting' && result.snapshot.id==='consultation'
+    && result.snapshot.consultationMinutes===60 && (row.booking_method || row.consultation_status==='pending')
+    && calendarEnabled() && activeReviewer(row.reviewer_id);
+  return { ...result, review, id: row.id,
+    ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
+      bookingPending:row.consultation_status==='pending'}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canAccess && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canAccess) && Boolean(row.has_signature), videoFileReady: Boolean(canAccess) && Boolean(row.video_upload_id),
     videoUrl: canAccess ? row.video_url : null,
@@ -163,12 +171,17 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     if(change.action==='signature' && db.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(id).first())
       throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
     if(change.action!=='accept')requireReviewOperator(id,actor);
+    if(change.action==='offer'||change.action==='accept')checkLegacyChange(id,change.action==='offer'?change.at:undefined);
     const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
       WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql} ${requiredPackage}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
+    if(update.meta.changes&&change.action==='complete'){
+      db.prepare("UPDATE consultation_bookings SET status='completed',updated_at=? WHERE order_id=? AND status='scheduled'")
+        .bind(now,id).run();
+    }
     if(update.meta.changes)chatEvent(id,change.action,now);
     // A legacy replacement retires unpublished chunks, never earlier chat messages.
     if (update.meta.changes && change.action === 'video') {

@@ -2,6 +2,7 @@
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
 import {OrderVideo} from './order-video';
+import {ConsultationTime,consultationMethods} from './consultation-schedule';
 import {ReviewResults,hasReviewResults} from './review-results';
 import {useId,useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
@@ -84,6 +85,27 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
   {(!guest||active||verifying)&&<><button data-guide="check-payment" className="button secondary" disabled={busy} onClick={onCheck}>Проверить оплату</button><p className="muted">Правки и скачивание откроются после подтверждения оплаты банком. Возврат на сайт сам по себе не означает успешную оплату.</p></>}
  </section>;
 }
+function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void}){
+ const {consultationStatus:status,consultationAt:at,bookingEnabled,bookingMethod}=order;
+ const zone=bookingEnabled?(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'):order.timezone;
+ const paid=order.paid&&order.paymentStatus!=='REFUNDED';
+ const title=!paid?'Запись недоступна':status==='completed'?'Консультация состоялась':
+   status==='scheduled'?'Вы записаны на консультацию':order.bookingPending?'Проверяем запись':
+   bookingEnabled?'Выберите время в чате с Андреем':status==='offered'?'Предложено время — подтвердите запись':'Ожидается предложение времени';
+ return <div>
+   <h3>Консультация · {order.snapshot.consultationMinutes} минут</h3>
+   <p>{title}</p>
+   {paid&&at&&zone&&<p>
+     {bookingEnabled?<ConsultationTime start={Date.parse(at)} zone={zone}/>:
+       new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:zone}).format(new Date(at))}
+     <br/>Часовой пояс · {zone}
+   </p>}
+   {paid&&bookingEnabled&&<p>{bookingMethod&&consultationMethods[bookingMethod]+' · '}Учебный календарь</p>}
+   {paid&&!bookingEnabled&&status==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}
+   {paid&&!bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}
+ </div>;
+}
+
 export function OrderResults({order,busy,onAccept,onRefresh,children}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void;onRefresh:()=>void;children?:React.ReactNode}){
  const p=order.snapshot;
  const waiting=order.review?.status==='waiting';
@@ -97,7 +119,7 @@ export function OrderResults({order,busy,onAccept,onRefresh,children}:{order:Ser
    <div><h3>Договор</h3><p>{order.paid?'Доступен ниже. Можно редактировать и скачать.':'Ожидает оплаты'}</p></div>
    {p.signature&&!hasReviewResults(order)&&<div><h3>Подпись Андрея Витько</h3>{order.paid&&order.paymentStatus!=='REFUNDED'&&order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
    {p.video&&<div className={order.videoFileReady?'order-video-result':undefined}><h3>Видеоразбор</h3><OrderVideo order={order}/></div>}
-   {p.consultationMinutes>0&&<div><h3>Консультация · 60 минут</h3><p>{({pending:'Ожидается предложение времени',offered:'Предложено время — подтвердите запись',scheduled:'Вы записаны на консультацию',completed:'Консультация состоялась'} as Record<string,string>)[order.consultationStatus]||'Ожидает оплаты'}</p>{order.consultationAt&&order.timezone&&<p>{new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:order.timezone}).format(new Date(order.consultationAt))}<br/>Часовой пояс: {order.timezone}</p>}{order.consultationStatus==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}{order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}</div>}
+   {p.consultationMinutes>0&&<ConsultationResult order={order} busy={busy} onAccept={onAccept}/>}
   </div>}
   <details><summary>Условия получения при покупке</summary>{p.terms.map(t=><p key={t}>{t}</p>)}</details>
  </section>;

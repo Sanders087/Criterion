@@ -18,6 +18,7 @@ const events:Record<string,string> = {
   review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
   issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
+  booking_pending:'Время зарезервировано, ожидается подтверждение календаря', booked:'Клиент записался на консультацию',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };
 type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};
