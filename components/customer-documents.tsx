@@ -112,7 +112,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
             <strong id={titleId}>{doc.title}</strong>
             <small>{doc.isTest?'Тестовый заказ · ':''}{pack ? pack.name+(doc.isTest?' · без списания':' · '+rubles(pack.amount)) : kind?.name}</small>
           </div></div>
-          <div className="cdoc-status"><span className="cdoc-stage" data-stage={stage}>{label}</span><Delivery doc={doc}/></div>
+          <div className="cdoc-status"><span className="cdoc-stage" data-stage={stage}>{label}</span><Delivery doc={doc}/>{!!doc.order?.unread&&<span className="chat-unread">Новых сообщений · {doc.order.unread}</span>}</div>
           <time className="cdoc-date" dateTime={doc.updatedAt}>{dates.format(new Date(doc.updatedAt))}</time>
           <ChevronRight className="cdoc-arrow" size={17} aria-hidden="true"/>
         </a>;

@@ -6,6 +6,7 @@ import { paymentErrorCodes } from '../diagnostic-payment.mjs';
 /** Allow local document, library and staff destinations after sign-in. */
 export function workspaceReturnPath(value:string|null){
   if(value==='/admin'||value==='/documents')return value;
+  if(value && /^\/admin\?tab=tasks&task=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value))return value;
   if(!value?.startsWith('/')||value.startsWith('//')||/[\\\u0000-\u0020]/.test(value))return '/';
   try{
     const url=new URL(value,'https://criterion.invalid');

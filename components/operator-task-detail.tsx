@@ -7,6 +7,7 @@ import type { ReviewSnapshot } from '../lib/criterion/order-review';
 import { rubles } from '../lib/criterion/packages';
 import { CriterionError } from './criterion-error';
 import { OperatorConsultation } from './operator-consultation';
+import { OrderChat } from './order-chat';
 import { OrderVideoUpload } from './order-video-upload';
 import '../app/operator-detail.css';
 
@@ -132,7 +133,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
       <div className="opd-layout"><div className="opd-work">
         <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
         {order.paid ? <>
-          {review&&<section className="opd-card opd-review" aria-label="Проверка договора">
+          {review&&<section id="review-document" tabIndex={-1} className="opd-card opd-review" aria-label="Проверка договора">
             <header className="opd-card-heading">
               <span className="opd-icon"><FileText size={20}/></span>
               <div><h2>{review.number?'Версия №'+review.number:'Проверка договора'}</h2>
@@ -154,6 +155,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
                 <div className="opd-actions">
                   {review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
                     onClick={()=>void startReview()}>Взять в работу</button>}
+                  <a className="text-button" href="#order-chat">К чату с клиентом</a>
                   <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
                 </div>
               </>}
@@ -180,6 +182,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           {canFulfill&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
+        <OrderChat order={order} reviewer/>
       </div>
       <aside className="opd-aside" aria-label="Сведения о заказе">
         <section className="opd-summary"><h2><ReceiptText size={17}/>Заказ</h2>

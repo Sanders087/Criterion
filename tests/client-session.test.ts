@@ -15,6 +15,13 @@ test('sign-in preserves the document and bank return without carrying unrelated 
   assert.equal(auth.pathname,'/auth');
   assert.equal(workspaceReturnPath(auth.searchParams.get('return_to')),path);
 });
+test('sign-in preserves only the exact staff task destination',()=>{
+  const task='/admin?tab=tasks&task='+id;
+  assert.equal(workspaceReturnPath(task),task);
+  for(const unsafe of [task+'#secret',task+'&email=other','/admin?tab=tasks&task=//other.test','/admin?tab=users']) {
+    assert.equal(workspaceReturnPath(unsafe),'/');
+  }
+});
 test('sign-in cannot redirect to an external origin, an API, or the auth page itself',()=>{
   for(const value of [null,'','https://evil.test/','//evil.test/','/\\evil.test/','/%2f%2fevil.test/','javascript:alert(1)','/auth?logout=1','/api/payments/checkout',`/\n/?document=${id}`,'/?document=not-a-document','/?document=%2F%2Fevil.test']){
     assert.equal(workspaceReturnPath(value),'/',String(value));

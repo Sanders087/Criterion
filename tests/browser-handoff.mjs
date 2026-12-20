@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {isAbsolute,resolve} from 'node:path';
+import {buffer as collect} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
 import {packageById,packageContents} from '../lib/criterion/packages.ts';
@@ -8,14 +9,15 @@ import {createTestApp} from './node-app.mjs';
 
 const moduleName=process.env.PLAYWRIGHT_MODULE||'playwright';
 const {chromium}=await import(isAbsolute(moduleName)||moduleName.startsWith('.')?pathToFileURL(resolve(moduleName)).href:moduleName);
-const origin='https://criterion.test',owner='client',reviewer='andrey';
+const owner='client',reviewer='andrey';
 const first='Согласован срок поставки в пять рабочих дней.';
 const latest='Партия товара будет доставлена в течение двух недель.';
 const errors=[],unexpected=[];
-const app=await createTestApp({
+const app=await createTestApp({localOrigin:true,
   bindings:{CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:reviewer},
   fetchMock:{async dispatch({url}){unexpected.push(new URL(url).origin);throw new Error('No external providers in browser tests');}},
 });
+const origin=app.origin;
 const db=app.database(),cookies=new Map();
 let browser;
 
@@ -48,21 +50,28 @@ function purchase(packageId){
   return {id,doc,dueAt};
 }
 
-// Each actor has a separate cookie jar. Browser requests to the synthetic HTTPS
-// origin are forwarded exclusively to the ephemeral loopback server.
-async function session(actor,width){
+// Each actor uses an isolated cookie jar. Chromium downloads must use the real loopback server.
+async function session(actor,width,attempts){
   const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',reducedMotion:'reduce'});
   context.setDefaultTimeout(12000);
-  await context.addCookies([{name:'__Host-criterion_session',value:cookies.get(actor),url:origin,httpOnly:true,secure:true}]);
+  await context.addCookies([{name:'__Host-criterion_session',value:cookies.get(actor),url:origin.replace('http:', 'https:'),httpOnly:true,secure:true}]);
   await context.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin){
       unexpected.push(url.origin);
       return route.abort();
     }
+    if(!attempts || req.method()!=='POST' || !url.pathname.endsWith('/messages'))return route.continue();
     const response=await route.fetch({url:app.origin+url.pathname+url.search,maxRedirects:0,
       headers:{...(await req.allHeaders()),'sec-fetch-site':'same-origin'}});
-    try{await route.fulfill({response});}finally{await response.dispose();}
+    try{
+      if(attempts&&req.method()==='POST'&&url.pathname.endsWith('/messages')){
+        attempts.push({status:response.status(),body:req.postDataJSON()});
+        // Lose only the acknowledgement, after the real local handler has saved the message.
+        if(attempts.length===1&&response.ok())return await route.abort('connectionreset');
+      }
+      await route.fulfill({response});
+    }finally{await response.dispose();}
   });
   const page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
@@ -71,6 +80,7 @@ async function session(actor,width){
 
 const button=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const review=page=>page.getByRole('region',{name:'Проверка договора',exact:true});
+const chat=page=>page.getByRole('region',{name:'Чат заказа',exact:true});
 async function fits(page){
   const {width,content}=await page.evaluate(()=>({width:window.innerWidth,content:document.documentElement.scrollWidth}));
   assert.ok(content<=width+1,'Page width '+content+' exceeds viewport '+width);
@@ -84,9 +94,83 @@ async function transition(page,id,control,method){
   return response.request().postDataJSON();
 }
 
+async function conversation(client,operator,id,attempts){
+  const customer=chat(client),staff=chat(operator);
+  const input=customer.getByRole('textbox',{name:'Сообщение',exact:true});
+  const response=staff.getByRole('textbox',{name:'Сообщение',exact:true});
+  const question='Проверьте срок передачи товара в первой редакции.';
+  const answer='Проверяю согласованный срок в первой редакции.';
+  const caption='Посмотрите приложенные пояснения.';
+  const file={name:attempts?'notes.pdf':'Пояснения к договору.pdf',mimeType:'application/pdf',
+    buffer:Buffer.from('%PDF-1.7\n%Synthetic chat file\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n')};
+  await Promise.all([input.waitFor(),response.waitFor()]);
+  assert.equal(await customer.locator('input[type=file]').count(),0);
+  assert.equal(await staff.locator('input[type=file]').count(),1);
+  await client.bringToFront();
+  await input.fill(question);
+  if(attempts){
+    // Approximate a mobile keyboard by reducing the available visual height while typing.
+    await client.setViewportSize({width:390,height:420});
+    await client.waitForFunction(()=>{
+      const field=document.querySelector('#order-chat textarea');
+      if(!field||field!==document.activeElement)return false;
+      const box=field.form.getBoundingClientRect();
+      return box.top>=-1 && box.bottom<=window.innerHeight+1;
+    });
+    await fits(client);
+    await client.setViewportSize({width:390,height:844});
+    assert.equal(await input.inputValue(),question);
+  }
+  const post=button(customer,'Отправить сообщение');
+  await post.click();
+  if(attempts){
+    const retry=button(customer,'Повторить отправку');
+    await retry.waitFor();
+    assert.equal(await input.inputValue(),question);
+    await retry.click();
+  }
+  await customer.locator('[data-mine=true]').getByText(question,{exact:true}).waitFor();
+  await post.waitFor();
+  assert.equal(await input.inputValue(),'');
+  if(attempts){
+    assert.deepEqual(attempts.map(entry=>entry.status),[200,200]);
+    assert.deepEqual(attempts[1].body,attempts[0].body);
+    assert.equal(attempts[0].body.text,question);
+  }
+  await operator.bringToFront();
+  const incoming=staff.locator('[data-mine=false]').getByText(question,{exact:true});
+  await incoming.waitFor();
+  assert.equal(await incoming.count(),1);
+  await response.fill(answer);
+  await button(staff,'Отправить сообщение').click();
+  await staff.locator('[data-mine=true]').getByText(answer,{exact:true}).waitFor();
+  await staff.getByLabel('Прикрепить файл',{exact:true}).setInputFiles(file);
+  await button(staff,'Убрать файл').waitFor();
+  await response.fill(caption);
+  await fits(operator);
+  await button(staff,'Отправить сообщение').click();
+  await staff.locator('[data-mine=true]').getByText(caption,{exact:true}).waitFor();
+  await client.bringToFront();
+  const replies=customer.locator('[data-mine=false]');
+  await replies.getByText(answer,{exact:true}).waitFor();
+  await replies.getByText(caption,{exact:true}).waitFor();
+  const link=replies.getByRole('link',{name:/\.pdf/i});
+  const href=await link.getAttribute('href');
+  assert.ok(href.startsWith('/api/service-orders/'+id+'/attachments/'));
+  const [download]=await Promise.all([client.waitForEvent('download'),link.click()]);
+  assert.equal(download.suggestedFilename(),file.name);
+  assert.deepEqual(await collect(await download.createReadStream()),file.buffer);
+  await download.delete();
+  assert.equal(await customer.getByText(question,{exact:true}).count(),1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM order_messages WHERE order_id=? AND author='customer'").bind(id).first().n,1);
+  assert.equal(db.prepare('SELECT signature_file IS NULL AS unsigned FROM payment_orders WHERE id=?').bind(id).first().unsigned,1);
+  await fits(client);
+}
+
 async function scenario(width,packageId){
   const {id,doc,dueAt}=purchase(packageId);
-  const [client,operator]=await Promise.all([session(owner,width),session(reviewer,width)]);
+  const attempts=width===390?[]:undefined;
+  const [client,operator]=await Promise.all([session(owner,width,attempts),session(reviewer,width)]);
   const task=button(operator,'Открыть задачу — '+doc.title);
   const card=review(operator),start=button(card,'Взять в работу');
   const panel=review(client);
@@ -116,6 +200,8 @@ async function scenario(width,packageId){
     // Prior to submission the operator sees the deadline but has no document access.
     await task.click();
     await card.locator('[data-review="waiting"]').waitFor();
+    assert.equal(await chat(client).count(),0);
+    assert.equal(await chat(operator).count(),0);
     assert.equal(await start.count(),0);
     assert.equal(await card.getByRole('link',{name:'Скачать договор Word'}).count(),0);
     assert.ok(!(await card.innerText()).includes(first));
@@ -149,6 +235,10 @@ async function scenario(width,packageId){
     await panel.getByText('Андрей проверяет договор',{exact:true}).waitFor();
     assert.equal(await send.count(),0);
     await fits(client);
+    await conversation(client,operator,id,attempts);
+    await operator.goto(origin+'/admin?tab=tasks&task='+id);
+    await card.locator('[data-review="working"]').waitFor();
+    await chat(operator).getByText('Посмотрите приложенные пояснения.',{exact:true}).waitFor();
     const row=db.prepare('SELECT * FROM order_reviews WHERE order_id=?').bind(id).first();
     assert.equal(row.reviewer_id,reviewer);
     assert.equal(row.version_number,1);
@@ -172,7 +262,7 @@ try{
   await scenario(1280,'consultation');
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Review handoff passed: mobile and desktop, explicit version selection, operator access and transfer to working state.');
+  console.log('Review handoff passed: mobile and desktop, version choice, start, two-way chat, lost reply, PDF delivery and mobile layout.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

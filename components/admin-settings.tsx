@@ -131,7 +131,7 @@ export function AdminSettings() {
           <label className="staff-check"><input type="checkbox" checked={draft.consultationEnabled} onChange={e=>update({consultationEnabled:e.target.checked})}/>Договор с консультацией</label>
           {terms.map(([key,label])=><label key={key} className="staff-field">{label}<textarea maxLength={3000} rows={3} value={draft[key]} onChange={e=>update({[key]:e.target.value})}/></label>)}
         </fieldset>
-        {!state.config.hasOperator&&<p>Для открытия дополнительных пакетов назначьте исполнителя в разделе «Сотрудники».</p>}
+        {!state.config.hasOperator&&<p>Для дополнительных пакетов нужен подтверждённый аккаунт Андрея с правом исполнения. Укажите его ID в CRITERION_REVIEWER_ID на сервере.</p>}
         <button className="button secondary" disabled={busy} onClick={()=>setPreview(true)}>Предпросмотр</button>
         {preview&&<section aria-label="Предпросмотр условий"><h3>Что увидит покупатель</h3>{PACKAGES.map(p=>{
           const extra=p.signature?[draft.signatureTerms,p.video?draft.videoTerms:draft.consultationTerms]:[];

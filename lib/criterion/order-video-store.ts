@@ -1,3 +1,4 @@
+import {chatEvent} from './chat-events';
 import {requireReviewOperator} from './order-review';
 import { env } from '../runtime';
 import { HttpError } from './app-error';
@@ -96,6 +97,7 @@ export function publishVideo(orderId: string, actor: string, id: string) {
       WHERE id=?`).bind(id,now,orderId).run();
     db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(),orderId,actor,'video',now).run();
+    chatEvent(orderId,'video',now);
     // Completed replacement and deletion of the previous data commit together.
     if (upload.current) db.prepare('DELETE FROM order_video_uploads WHERE id=? AND order_id=?').bind(upload.current,orderId).run();
   });

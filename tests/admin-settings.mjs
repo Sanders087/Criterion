@@ -5,7 +5,7 @@ import {demoContract} from '../lib/criterion/domain.ts';
 
 const origin='https://criterion.test';
 const app=await createTestApp({bindings:{
-  CRITERION_ADMIN_IDS:'root',CRITERION_SUPPORT_IDS:'desk',CRITERION_SIGNATURE_TERMS:'Условие из окружения.',
+  CRITERION_REVIEWER_ID:'root',CRITERION_ADMIN_IDS:'root',CRITERION_SUPPORT_IDS:'desk',CRITERION_SIGNATURE_TERMS:'Условие из окружения.',
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:'fixtureDEMO',TBANK_PASSWORD:'fixture-only',TBANK_PUBLIC_URL:origin,
   TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',
 }});
@@ -62,6 +62,8 @@ try {
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_events WHERE action='role.grant'").first().n,1);
   await request(roles,'root',200,'PUT',{...give,enabled:false});
   await request('/api/service-orders','new-operator',403);
+  await request(settings,'root',400,'PUT',draft);
+  db.prepare("UPDATE accounts SET email_verified_at=? WHERE id='root'").bind(Date.now()).run();
   const race=await Promise.all([send(settings,'root','PUT',draft),send(settings,'root','PUT',draft)]);
   assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);checks+=2;
   const published=await request(settings,'root',200),offer=published.availability.video.offerKey;

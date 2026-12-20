@@ -20,12 +20,13 @@ const tabs=[
   ['templates','Шаблоны и качество','admin',Files],['health','Состояние сервисов','admin',Activity],
   ['history','Журнал действий','admin',History],
 ] as const;
-export default async function AdminPage({searchParams}:{searchParams:Promise<{tab?:string;days?:string;page?:string}>}) {
+export default async function AdminPage({searchParams}:{searchParams:Promise<{tab?:string;days?:string;page?:string;task?:string}>}) {
+  const params=await searchParams;
+  const task=params.tab==='tasks' && typeof params.task==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(params.task)?params.task:undefined;
   const user=await getAccount();
-  if (!user) redirect('/auth?return_to=%2Fadmin');
+  if (!user) redirect('/auth?return_to='+encodeURIComponent(task?'/admin?tab=tasks&task='+task:'/admin'));
   const roles=adminRoles(user.userId), allowed=tabs.filter(([, , role])=>roles[role]);
   if (!allowed.length) notFound();
-  const params=await searchParams;
   const tab=params.tab??(roles.admin?'overview':allowed[0][0]);
   if (!allowed.some(([id])=>id===tab)) notFound();
   const days=[7,30,90].includes(Number(params.days))?Number(params.days):30;
@@ -35,5 +36,5 @@ export default async function AdminPage({searchParams}:{searchParams:Promise<{ta
     <Link className="staff-back" href="/documents"><ArrowLeft size={16}/>К договорам</Link></aside>
     <main className="staff-main"><div className="staff-identity">{user.email}</div>
     {(tab==='orders'||tab==='payments'||tab==='users')&&<header className="admin-head"><h1>{allowed.find(([id])=>id===tab)?.[1]}</h1></header>}
-    {tab==='tasks'?<AdminTasks/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab} admin={roles.admin} accountId={user.userId}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
+    {tab==='tasks'?<AdminTasks key={task} initialTask={task}/>:tab==='orders'||tab==='payments'||tab==='users'?<AdminSales key={tab} view={tab} admin={roles.admin} accountId={user.userId}/>:tab==='settings'?<AdminSettings/>:tab==='templates'?<AdminTemplates initial={templateView('services')}/>:tab==='health'?<ServiceHealth/>:tab==='history'?<AdminActivity page={page}/>:<Analytics days={days}/>}</main></div>;
 }

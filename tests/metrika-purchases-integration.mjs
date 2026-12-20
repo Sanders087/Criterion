@@ -35,7 +35,7 @@ mock.get('https://mc.yandex.ru').intercept({path:'/collect',method:'POST'}).repl
 
 const app=await createTestApp({fetchMock:mock,bindings:{AUTH_PUBLIC_URL:origin,TBANK_PUBLIC_URL:origin,
   TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_MODE:'live',TBANK_ENABLED:'true',TBANK_RECEIPT_MODE:'external',
-  METRIKA_MEASUREMENT_TOKEN:'fixture-measurement-token',CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',
+  METRIKA_MEASUREMENT_TOKEN:'fixture-measurement-token',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',
   CRITERION_SIGNATURE_TERMS:'Условия подписи.',CRITERION_VIDEO_TERMS:'Условия видео.',
   CRITERION_CONSULTATION_TERMS:'Условия записи, Europe/Moscow.'}});
 const db=app.database();
@@ -70,6 +70,7 @@ async function notify(p,status,overrides={},expected=200,validSignature=true) {
 try {
   for (const id of ['client','operator']) db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
     .bind(id,id+'@example.test','fixture','fixture','fixture',Date.now()).run();
+  db.prepare("UPDATE accounts SET email_verified_at=? WHERE id='operator'").bind(Date.now()).run();
   db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)')
     .bind(createHash('sha256').update(sessionSecret).digest('hex'),'client',Date.now()+180000).run();
   const first=await start('video');

@@ -24,6 +24,7 @@ export type ReviewSummary = {
   number?:number; submittedAt?:number; dueAt:number; canReview?:boolean;
 };
 export type ServiceOrderSummary = {
+  unread?:number;
   review?:ReviewSummary;
   isTest?:boolean;
   paid:boolean; complete:boolean; videoReady:boolean; signatureReady:boolean; consultationStatus:string|null;

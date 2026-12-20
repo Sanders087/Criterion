@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey, check } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, index, uniqueIndex, blob, primaryKey, foreignKey, check } from 'drizzle-orm/sqlite-core';
 export const documents = sqliteTable('documents', {
   id: text('id').primaryKey(), owner: text('owner').notNull(), title: text('title').notNull(), kind: text('kind').notNull(), stage: text('stage').notNull(), body: text('body').notNull(), revision: integer('revision').notNull().default(0), lockToken: text('lock_token'), lockUntil: integer('lock_until'), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
   selectedPackage: text('selected_package'),
@@ -164,3 +164,35 @@ export const orderReviews = sqliteTable('order_reviews', {
   snapshot:text('snapshot'),
 },t=>[index('order_review_queue').on(t.state,t.dueAt),
   check('order_review_state',sql`state IN ('waiting','submitted','working','issued')`)]);
+
+// Message sequence numbers are local to one order. Retried requests use the
+// participant side rather than a guest cookie, so login does not change the key.
+export const orderMessages = sqliteTable('order_messages',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  seq:integer('seq').notNull(), author:text('author').notNull(),kind:text('kind').notNull(),
+  text:text('text').notNull(), createdAt:integer('created_at').notNull(), requestId:text('request_id'),
+},t=>[primaryKey({columns:[t.orderId,t.seq]}),
+  uniqueIndex('order_message_retry').on(t.orderId,t.author,t.requestId),
+  check('order_message_author',sql`author IN ('customer','reviewer','system')`)]);
+
+export const orderChatReads = sqliteTable('order_chat_reads',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  participant:text('participant').notNull(),readThrough:integer('read_through').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.participant]})]);
+
+export const orderChatFiles = sqliteTable('order_chat_files',{
+  id:text('id').primaryKey(),orderId:text('order_id').notNull(),seq:integer('seq').notNull(),
+  name:text('name').notNull(),mime:text('mime').notNull(),size:integer('size').notNull(),
+  digest:text('digest').notNull(),bytes:blob('bytes',{mode:'buffer'}).notNull(),
+},t=>[uniqueIndex('order_chat_file_message').on(t.orderId,t.seq),
+  foreignKey({columns:[t.orderId,t.seq],foreignColumns:[orderMessages.orderId,orderMessages.seq]}).onDelete('cascade')]);
+
+export const orderChatMail = sqliteTable('order_chat_mail',{
+  orderId:text('order_id').notNull(),seq:integer('seq').notNull(),
+  state:text('state').notNull(),attempts:integer('attempts').notNull().default(0),
+  nextAt:integer('next_at').notNull(),createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),lastError:text('last_error'),
+},t=>[primaryKey({columns:[t.orderId,t.seq]}),
+  foreignKey({columns:[t.orderId,t.seq],foreignColumns:[orderMessages.orderId,orderMessages.seq]}).onDelete('cascade'),
+  index('order_chat_mail_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  check('order_chat_mail_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);

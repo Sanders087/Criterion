@@ -48,6 +48,7 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
     <div className="op-queue-package">{task.packageName}</div>
     <div className="op-queue-stage">
       <span className="op-queue-status" data-step={task.step}>{stepLabels[task.step]}</span>
+      {!!task.unread&&<span className="chat-unread">Новых сообщений · {task.unread}</span>}
       {task.dueAt!=null && !['done','refunded'].includes(task.step) &&
         <ReviewDeadline dueAt={task.dueAt} asOf={asOf} dueSoon={task.dueSoon}/>}
       {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
@@ -62,7 +63,7 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
 
 type ReadResult = {key:string; data?:TaskPage; error?:ApiError};
 
-export function AdminTasks() {
+export function AdminTasks({initialTask}:{initialTask?:string}={}) {
   const [filter, setFilter] = useState<TaskFilter>('active');
   const [packageId,setPackageId] = useState<TaskPackage>('all');
   const [sort,setSort] = useState<TaskSort>('priority');
@@ -70,7 +71,7 @@ export function AdminTasks() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
-  const [selected, setSelected] = useState<string|null>(null);
+  const [selected, setSelected] = useState<string|null>(initialTask??null);
   const [result, setResult] = useState<ReadResult|null>(null);
   const returnToTask = useRef<string|null>(null);
   const list = useRef<HTMLElement>(null);

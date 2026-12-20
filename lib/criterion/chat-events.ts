@@ -1,0 +1,32 @@
+import {env} from '../runtime';
+import type {ChatEvent,Participant} from './chat-types';
+
+export function nextMessage(id:string) {
+  return env.DB.prepare('SELECT coalesce(max(seq),0)+1 AS n FROM order_messages WHERE order_id=?')
+    .bind(id).first<{n:number}>()!.n;
+}
+
+// Called inside the same write transaction as the business event.
+export function chatEvent(id:string,kind:ChatEvent,at:number) {
+  const review=env.DB.prepare("SELECT version_number FROM order_reviews WHERE order_id=? AND state<>'waiting'")
+    .bind(id).first<{version_number:number}>();
+  if(!review)return;
+  const labels:Record<ChatEvent,string>={
+    submitted:'Версия '+review.version_number+' передана Андрею',
+    working:'Андрей начал проверку договора',
+    signature:'Подписанный PDF доступен в результатах заказа',
+    video:'Видеоразбор доступен в результатах заказа',
+    offer:'Андрей предложил время консультации. Проверьте расписание в заказе.',
+    accept:'Время консультации согласовано',
+    complete:'Консультация состоялась',
+    refund:'Оплата возвращена. Доступ к файлам закрыт, переписка сохранена.',
+  };
+  env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at) VALUES(?,?,'system',?,?,?)")
+    .bind(id,nextMessage(id),kind,labels[kind],at).run();
+}
+
+export function unreadSql(side:Participant){
+  const peer=side==='reviewer'?'customer':'reviewer';
+  return `(SELECT count(*) FROM order_messages m WHERE m.order_id=p.id AND m.author='${peer}'
+    AND m.seq>coalesce((SELECT read_through FROM order_chat_reads WHERE order_id=p.id AND participant='${side}'),0))`;
+}

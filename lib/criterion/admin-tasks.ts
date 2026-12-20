@@ -1,3 +1,5 @@
+import {unreadSql} from './chat-events';
+import {activeReviewer} from './admin-access';
 import { env } from '../runtime';
 import { HttpError } from './server';
 import { getServiceOrder, presentOrder } from './service-orders';
@@ -12,7 +14,7 @@ const pageSize = 20;
 const dueSoonMs = 8 * 60 * 60 * 1000;
 export type TaskSummary = {
   id: string; title: string; email: string; packageName: string; step: TaskStep;
-  paidAt: number; appointment: string | null; isTest:boolean; dueAt:number|null; dueSoon:boolean;
+  unread:number; paidAt: number; appointment: string | null; isTest:boolean; dueAt:number|null; dueSoon:boolean;
 };
 export type TaskPage = { items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
@@ -31,10 +33,10 @@ const taskTables = `FROM payment_orders p LEFT JOIN documents d ON d.id=p.docume
   LEFT JOIN accounts a ON a.id=p.owner
   LEFT JOIN checkout_emails c ON c.order_id=p.id AND p.owner LIKE 'guest:%'`;
 
-export function taskQueue(filter: TaskFilter, search: string, page: number, packageId:TaskPackage='all', sort:TaskSort='priority'): TaskPage {
+export function taskQueue(filter: TaskFilter, search: string, page: number, packageId:TaskPackage='all', sort:TaskSort='priority', actor?:string): TaskPage {
   const match = filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded')" : 'step=?';
   const asOf = Date.now();
-  const params: (number|string)[] = [asOf/1000, asOf/1000];
+  const params: (number|string)[] = [actor&&activeReviewer(actor)?actor:'',asOf/1000, asOf/1000];
   const packageSql = packageId==='all' ? '' : "AND json_extract(p.package_snapshot,'$.id')=?";
   if (packageSql) params.push(packageId);
   const searchSql = search ? "AND (instr(lower(p.id),?)>0 OR instr(criterion_lower(coalesce(a.email,c.email,'')),?)>0 OR instr(criterion_lower(d.title),?)>0)" : '';
@@ -49,7 +51,8 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
     SELECT p.id, p.is_test AS isTest, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,c.email,'') AS email,
       json_extract(p.package_snapshot,'$.name') AS packageName, p.consultation_at AS appointment,
       ${paidAtSql} AS paidAt, r.due_at AS dueAt,
-      max(p.updated_at,coalesce(r.submitted_at,0),coalesce((SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id),0)) AS activity,
+      CASE WHEN r.reviewer_id=? THEN ${unreadSql('reviewer')} ELSE 0 END AS unread,
+      max(p.updated_at,coalesce(r.submitted_at,0),coalesce((SELECT m.created_at FROM order_messages m WHERE m.order_id=p.id ORDER BY m.seq DESC LIMIT 1),0),coalesce((SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id),0)) AS activity,
       CASE
         WHEN p.status='REFUNDED' THEN 'refunded'
         WHEN r.state='waiting' THEN 'version'
@@ -65,7 +68,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
           ELSE 'offer' END
         ELSE 'done' END AS step
     ${taskTables} WHERE ${eligible} ${packageSql} ${searchSql}
-  ) SELECT id,isTest,title,email,packageName,appointment,paidAt,dueAt,step,
+  ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,
       dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded') AS dueSoon
     FROM queue WHERE ${match} ORDER BY ${sortSql}, paidAt, id
     LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();

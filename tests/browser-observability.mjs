@@ -51,7 +51,7 @@ async function checkWelcome(width,localOnly) {
 }
 try {
   app = await createTestApp({localOrigin:true,bindings:{
-    CRITERION_ORDER_OPERATORS:'fixture-operator',CRITERION_SERVICES_ENABLED:'true',
+    CRITERION_REVIEWER_ID:'fixture-operator',CRITERION_ORDER_OPERATORS:'fixture-operator',CRITERION_SERVICES_ENABLED:'true',
     CRITERION_SIGNATURE_TERMS:'Условия подписи',CRITERION_VIDEO_TERMS:'Условия видеоразбора',
     TBANK_ENABLED:'true', TBANK_TERMINAL_KEY:'fixtureDEMO', TBANK_PASSWORD:'synthetic-password',
     TBANK_RECEIPT_MODE:'external', TBANK_PUBLIC_URL:'https://criterion.test', TBANK_API_URL:'https://rest-api-test.tinkoff.ru/v2/',
@@ -305,6 +305,7 @@ try {
   // Open the video offer for this fixture after testing the unavailable sales state.
   app.database().prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,created_at) VALUES(?,?,?,?,?,?)')
     .bind('fixture-operator','operator@example.test','fixture','fixture','fixture',Date.now()).run();
+  app.database().prepare("UPDATE accounts SET email_verified_at=? WHERE id='fixture-operator'").bind(Date.now()).run();
   issueBankLinks=true;
   const switching=await lockedDraft('Возврат с платёжной формы');
   await page.goto(app.origin+'/?document='+switching.id);

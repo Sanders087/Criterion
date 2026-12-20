@@ -33,9 +33,11 @@ export function attachPaidGuestOrders(accountId:string) {
   const items=db.prepare(`SELECT p.document_id,p.owner FROM checkout_emails c
     JOIN accounts a ON a.id=c.account_id AND a.email=c.email
     JOIN payment_orders p ON p.id=c.order_id AND p.is_test=0
-    JOIN documents d ON d.id=p.document_id AND d.owner=p.owner AND d.billing_state='paid'
+    JOIN documents d ON d.id=p.document_id AND d.owner=p.owner AND (d.billing_state='paid' OR
+      (d.billing_state='refunded' AND p.status='REFUNDED' AND EXISTS
+        (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state<>'waiting')))
     WHERE a.id=? AND a.email_verified_at IS NOT NULL AND a.status='active'
-      AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND p.owner LIKE 'guest:%'`)
+      AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND p.owner LIKE 'guest:%'`)
     .bind(accountId).all().results as {document_id:string,owner:string}[];
   for(const row of items){
     const changed=db.prepare(`UPDATE documents SET owner=? WHERE id=? AND owner=?
@@ -49,8 +51,10 @@ export function attachPaidGuestOrders(accountId:string) {
 export function syncVerifiedPurchases(accountId:string) {
   const db=env.DB;
   const waiting=db.prepare(`SELECT 1 FROM checkout_emails c JOIN payment_orders p ON p.id=c.order_id
-    JOIN documents d ON d.id=p.document_id AND d.owner=p.owner AND d.billing_state='paid'
-    WHERE c.account_id=? AND p.owner LIKE 'guest:%' AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') LIMIT 1`)
+    JOIN documents d ON d.id=p.document_id AND d.owner=p.owner AND (d.billing_state='paid' OR
+      (d.billing_state='refunded' AND p.status='REFUNDED' AND EXISTS
+        (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state<>'waiting')))
+    WHERE c.account_id=? AND p.owner LIKE 'guest:%' AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') LIMIT 1`)
     .bind(accountId).first();
   if(waiting)db.writeTransaction(()=>attachPaidGuestOrders(accountId));
 }

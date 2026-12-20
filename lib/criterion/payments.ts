@@ -1,3 +1,5 @@
+import {configuredReviewer} from './admin-access';
+import {chatEvent} from './chat-events';
 import {openOrderReview} from './order-review';
 import {queuePaidWord,cancelPaidWord,kickContractMail} from './contract-mail';
 import {registerCheckout} from './checkout-email';
@@ -159,7 +161,10 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         }
         if (granted) openOrderReview(current.id,Date.now());
         if (granted && status==='CONFIRMED') queuePaidWord(db,current.id);
-        if (status==='REFUNDED') cancelPaidWord(db,current.id);
+        if (status==='REFUNDED') {
+          cancelPaidWord(db,current.id);
+          if(changed)chatEvent(current.id,'refund',Date.now());
+        }
         // An earlier intermediate reply can arrive after a failed confirmation.
         // Keep recovery scheduled until a verified final state is fully applied.
         if (refund || status==='CONFIRMED' || FAILED_BANK_STATUSES.includes(status))
@@ -373,6 +378,9 @@ async function createPayment(id:string,operationId:string,documentId:string,owne
       .bind(id,operationId,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
     registered=registerCheckout(id,owner,email,now);
+    if(offer.signature && db.prepare('SELECT 1 FROM checkout_emails WHERE order_id=? AND account_id=?')
+      .bind(id,configuredReviewer()??null).first())
+      throw new HttpError(409,'Для проверки договора используйте отдельный аккаунт клиента.');
     if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
       .bind(id,clientId,crypto.randomUUID(),now).run();
     rememberMetrikaPayment(db,id,clientId);

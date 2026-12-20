@@ -255,6 +255,10 @@ try{
   await request(reviewPath,first.cookie,reviewBody,[401,403,404]);
   const handoff=await (await request(reviewPath,second.cookie,reviewBody)).json();
   assert.equal(handoff.review.status,'submitted');
+  const messagePath='/api/service-orders/'+secondOrder.id+'/messages';
+  const chatBody={requestId:randomUUID(),text:'Вопрос из гостевой сессии'};
+  const guestMessage=await (await request(messagePath,second.cookie,chatBody)).json();
+  assert.equal(guestMessage.item.author,'customer');
   assert.equal((await waitState(secondOrder.id,'pending')).cleared,0);
   assert.equal(db.prepare('SELECT last_error FROM contract_mail WHERE order_id=?').bind(secondOrder.id).first().last_error,'MAIL_OUTCOME_UNKNOWN');
   const sent=mail.find(m=>m.key===key);
@@ -275,6 +279,10 @@ try{
   assert.ok(synced.documents.some(d=>d.id===second.documentId));
   await request(second.path,second.cookie,undefined,[401,403,404]);
   await request(reviewPath,second.cookie,undefined,[401,403,404]);
+  await request(messagePath,second.cookie,undefined,[401,403,404]);
+  const afterLogin=await (await request(messagePath,customerCookie,chatBody)).json();
+  assert.equal(afterLogin.item.seq,guestMessage.item.seq);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM order_chat_mail WHERE order_id=?').bind(secondOrder.id).first().n,1);
   const frozen=await (await request(reviewPath,customerCookie)).json();
   assert.equal(frozen.snapshot.sections[1].content,'PRIVATE_SECOND_ORDER');
 

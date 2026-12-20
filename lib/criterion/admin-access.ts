@@ -1,3 +1,4 @@
+import {isProbeDatabase} from '../../db/sqlite.mjs';
 import { env } from '../runtime';
 import { identity, HttpError } from './server';
 
@@ -36,11 +37,17 @@ export function recordAdminAction(actorId: string, action: string, target: strin
     .bind(crypto.randomUUID(),actorId,action,target,Date.now()).run();
 }
 
+export function configuredReviewer() {
+  // The health check has an isolated in-memory DB with one synthetic operator.
+  if(isProbeDatabase())return env.DB.prepare("SELECT account_id FROM staff_roles WHERE role='admin' LIMIT 1").first<{account_id:string}>()?.account_id;
+  return env.CRITERION_REVIEWER_ID?.trim();
+}
+export function activeReviewer(id?:string|null) {
+  return Boolean(id && id===configuredReviewer() && adminRoles(id).operator &&
+    env.DB.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active' AND email_verified_at IS NOT NULL").bind(id).first());
+}
 export function hasFulfillmentOperator() {
-  const configured = [...configuredIds(env.CRITERION_ADMIN_IDS), ...configuredIds(env.CRITERION_ORDER_OPERATORS)];
-  return Boolean(env.DB.prepare(`SELECT 1 FROM accounts a WHERE a.status='active' AND
-    (a.id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM staff_roles r
-    WHERE r.account_id=a.id AND r.role IN ('operator','admin'))) LIMIT 1`).bind(JSON.stringify(configured)).first());
+  return activeReviewer(configuredReviewer());
 }
 
 export function listStaff(page: number, query: string, actor: string) {

@@ -28,7 +28,9 @@ export async function documentOwner(req:Request,id:string){
   const guest=await guestSession(req);
   if(guest){
     const row=env.DB.prepare(`SELECT d.created_at,d.billing_state,a.status,c.account_id FROM documents d
-      LEFT JOIN payment_orders p ON p.active_document=d.id AND p.owner=d.owner
+      LEFT JOIN payment_orders p ON p.owner=d.owner AND (p.active_document=d.id OR
+        (d.billing_state='refunded' AND p.document_id=d.id AND p.status='REFUNDED'
+          AND EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state<>'waiting')))
       LEFT JOIN checkout_emails c ON c.order_id=p.id
       LEFT JOIN accounts a ON a.id=c.account_id
       WHERE d.id=? AND d.owner=? AND d.is_test=0`).bind(id,guest.owner)

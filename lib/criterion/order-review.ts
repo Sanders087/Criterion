@@ -1,6 +1,6 @@
-import {isProbeDatabase} from '../../db/sqlite.mjs';
+import {chatEvent} from './chat-events';
 import {env} from '../runtime';
-import {adminRoles} from './admin-access';
+import {configuredReviewer,activeReviewer} from './admin-access';
 import {HttpError} from './app-error';
 import {getAccount} from './auth';
 import {documentOwner} from './guest';
@@ -22,15 +22,6 @@ export function openOrderReview(orderId:string,paidAt:number) {
     ON CONFLICT(order_id) DO NOTHING`).bind(paidAt,local.getTime()-offset,orderId).run();
 }
 
-function configuredReviewer() {
-  // The health check has an isolated in-memory DB with one synthetic operator.
-  if(isProbeDatabase())return env.DB.prepare("SELECT account_id FROM staff_roles WHERE role='admin' LIMIT 1").first<{account_id:string}>()?.account_id;
-  return env.CRITERION_REVIEWER_ID?.trim();
-}
-export function activeReviewer(id?:string|null) {
-  return Boolean(id && id===configuredReviewer() && adminRoles(id).operator &&
-    env.DB.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active' AND email_verified_at IS NOT NULL").bind(id).first());
-}
 export type ReviewFields={
   review_state:ReviewSummary['status']|null; reviewer_id:string|null; version_number:number|null;
   submitted_at:number|null; due_at:number|null;
@@ -121,6 +112,7 @@ export function submitReview(id:string,actor:string,choice:Choice) {
       .bind(reviewer,choice.requestId,choice.revision,choice.number,JSON.stringify(frozen),now,id).run();
     if(!updated.meta.changes)throw new HttpError(409,'Договор уже передан.');
     recordStep(id,actor,'review_submitted',now);
+    chatEvent(id,'submitted',now);
     return {review:summary(reviewAccess(id,actor))};
   });
 }
@@ -135,7 +127,9 @@ export function startReview(id:string,actor:string){
     if(row.review_state==='working')return {review:summary(row,actor)};
     if(row.review_state!=='submitted')throw new HttpError(409,'Проверка недоступна на этом этапе.');
     env.DB.prepare("UPDATE order_reviews SET state='working' WHERE order_id=? AND state='submitted'").bind(id).run();
-    recordStep(id,actor,'review_started',Date.now());
+    const now=Date.now();
+    recordStep(id,actor,'review_started',now);
+    chatEvent(id,'working',now);
     return {review:summary(reviewAccess(id,actor),actor)};
   });
 }

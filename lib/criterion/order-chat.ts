@@ -1,0 +1,106 @@
+import {env} from '../runtime';
+import {HttpError} from './app-error';
+import {reviewAccess} from './order-review';
+import {nextMessage,unreadSql} from './chat-events';
+import {kickChatMail,queueChatMail} from './chat-mail';
+import type {ChatItem,ChatPage,Participant} from './chat-types';
+
+export type Upload={name:string;mime:string;bytes:Buffer;digest:string};
+const pageSize=30;
+function denied(){return new HttpError(404,'Переписка недоступна.');}
+
+export function conversation(id:string,actor:string){
+  const review=reviewAccess(id,actor,true);
+  if(!review.reviewer_id||review.review_state==='waiting'||review.owner===review.reviewer_id)throw denied();
+  const side:Participant=actor===review.owner?'customer':'reviewer';
+  return {side,refunded:review.status==='REFUNDED',review};
+}
+
+function currentStatus(id:string,scope:ReturnType<typeof conversation>):ChatPage['status'] {
+  if(scope.refunded)return 'refunded';
+  const issued=env.DB.prepare(`SELECT 1 FROM payment_orders WHERE id=? AND signature_file IS NOT NULL AND
+    (CASE json_extract(package_snapshot,'$.id') WHEN 'video' THEN video_upload_id IS NOT NULL OR video_url IS NOT NULL
+       WHEN 'consultation' THEN consultation_status='completed' ELSE 0 END)`).bind(id).first();
+  if(issued)return 'complete';
+  return scope.review.review_state==='issued'?'issued':scope.review.review_state==='working'?'working':'submitted';
+}
+
+type Message = Pick<ChatItem,'seq'|'author'|'kind'|'text'|'at'> & {
+  fileId:string|null; name:string|null;size:number|null;digest:string|null;
+};
+const messages=`SELECT m.seq,m.author,m.kind,m.text,m.created_at AS at,
+  f.id AS fileId,f.name,f.size,f.digest FROM order_messages m
+  LEFT JOIN order_chat_files f ON f.order_id=m.order_id AND f.seq=m.seq WHERE m.order_id=?`;
+function present(row:Message,refunded:boolean):ChatItem{
+  const {seq,author,kind,at,text}=row;
+  const item:ChatItem={seq,author,kind,at,text};
+  if(!refunded&&row.fileId)item.file={id:row.fileId,name:row.name!,size:row.size!};
+  return item;
+}
+
+export function readChat(id:string,actor:string,cursor:{before?:number;after?:number}):ChatPage {
+  const scope=conversation(id,actor);
+  const forward=cursor.after!==undefined;
+  const sql=forward?'m.seq>? ORDER BY m.seq':'m.seq<? ORDER BY m.seq DESC';
+  const rows=env.DB.prepare(messages+' AND '+sql+' LIMIT ?')
+    .bind(id,cursor.after??cursor.before??Number.MAX_SAFE_INTEGER,pageSize+1).all().results as Message[];
+  const items=rows.slice(0,pageSize).map(row=>present(row,scope.refunded));
+  if(!forward)items.reverse();
+  const counts=env.DB.prepare(`SELECT coalesce(c.read_through,0) AS readThrough,${unreadSql(scope.side)} AS unread
+    FROM payment_orders p LEFT JOIN order_chat_reads c ON c.order_id=p.id AND c.participant=? WHERE p.id=?`)
+    .bind(scope.side,id).first<{readThrough:number;unread:number}>()!;
+  return {items,hasMore:rows.length>pageSize,...counts,status:currentStatus(id,scope)};
+}
+
+export function markRead(id:string,actor:string,seq:number){
+  const db=env.DB;
+  db.writeTransaction(()=>{
+    const {side}=conversation(id,actor);
+    if(!db.prepare('SELECT 1 FROM order_messages WHERE order_id=? AND seq=?').bind(id,seq).first())
+      throw new HttpError(400,'Неизвестная позиция переписки.');
+    db.prepare(`INSERT INTO order_chat_reads(order_id,participant,read_through) VALUES(?,?,?)
+      ON CONFLICT(order_id,participant) DO UPDATE SET read_through=max(read_through,excluded.read_through)`)
+      .bind(id,side,seq).run();
+  });
+}
+
+export function postChat(id:string,actor:string,requestId:string,text:string,upload?:Upload) {
+  const db=env.DB;
+  const result=db.writeTransaction(()=>{
+    const {side,refunded}=conversation(id,actor);
+    if(upload&&(side!=='reviewer'||refunded))throw new HttpError(403,'Вложение недоступно.');
+    const saved=db.prepare(messages+' AND m.author=? AND m.request_id=?').bind(id,side,requestId).first<Message>();
+    if(saved){
+      if(saved.text!==text || saved.digest!==(upload?.digest??null) || saved.name!==(upload?.name??null))
+        throw new HttpError(409,'Сообщение с этим номером уже отправлено.');
+      return {item:present(saved,refunded),notify:false};
+    }
+    const now=Date.now();
+    const recent=db.prepare(`SELECT count(*) AS total,sum(kind='file') AS files FROM
+      (SELECT created_at,kind FROM order_messages WHERE order_id=? AND author=? ORDER BY seq DESC LIMIT 60)
+      WHERE created_at>?`).bind(id,side,now-60000).first<{total:number;files:number}>();
+    if(recent && (recent.total>=60 || (upload&&recent.files>=10)))
+      throw new HttpError(429,'Слишком много сообщений. Попробуйте через минуту.');
+    const seq=nextMessage(id);
+    const item:ChatItem={seq,author:side,kind:upload?'file':'text',text,at:now};
+    db.prepare('INSERT INTO order_messages(order_id,seq,author,kind,text,created_at,request_id) VALUES(?,?,?,?,?,?,?)')
+      .bind(id,seq,side,item.kind,text,now,requestId).run();
+    if(upload){
+      const fileId=crypto.randomUUID();
+      db.prepare('INSERT INTO order_chat_files(id,order_id,seq,name,mime,size,digest,bytes) VALUES(?,?,?,?,?,?,?,?)')
+        .bind(fileId,id,seq,upload.name,upload.mime,upload.bytes.length,upload.digest,upload.bytes).run();
+      item.file={id:fileId,name:upload.name,size:upload.bytes.length};
+    }
+    if(side==='customer')queueChatMail(id,seq,now);
+    return {item,notify:side==='customer'};
+  });
+  if(result.notify)kickChatMail();
+  return {item:result.item};
+}
+export function chatFile(id:string,actor:string,fileId:string){
+  if(conversation(id,actor).refunded)throw denied();
+  const file=env.DB.prepare('SELECT name,mime,bytes FROM order_chat_files WHERE order_id=? AND id=?')
+    .bind(id,fileId).first<{name:string;mime:string;bytes:Uint8Array}>();
+  if(!file)throw denied();
+  return file;
+}

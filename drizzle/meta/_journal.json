@@ -134,6 +134,13 @@
       "when": 1797769852574,
       "tag": "0018_order_review",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797770418879,
+      "tag": "0019_order_chat",
+      "breakpoints": true
     }
   ]
 }

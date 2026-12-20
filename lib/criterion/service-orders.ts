@@ -1,3 +1,4 @@
+import {chatEvent,unreadSql} from './chat-events';
 import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
 import { env } from '../runtime';
 import type { Contract } from './domain';
@@ -75,14 +76,14 @@ export async function latestServiceOrder(documentId: string, owner: string) {
 export async function latestServiceOrderSummaries(documentIds: string[], owner: string) {
   const orders = new Map<string, ServiceOrderSummary>();
   if (!documentIds.length) return orders;
-  const rows = env.DB.prepare(`SELECT p.document_id,${fulfillmentColumns} FROM json_each(?) ids JOIN payment_orders p
+  const rows = env.DB.prepare(`SELECT p.document_id,${unreadSql('customer')} AS unread,${fulfillmentColumns} FROM json_each(?) ids JOIN payment_orders p
     ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
                 ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1) LEFT JOIN order_reviews r ON r.order_id=p.id`).bind(JSON.stringify(documentIds), owner).all();
-  for (const row of rows.results as (Fulfillment & { document_id: string })[]) {
+  for (const row of rows.results as (Fulfillment & { document_id: string; unread:number })[]) {
     const { paid, complete, snapshot } = fulfillment(row);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
-      paid, complete, review:summary(row), snapshot:{name:snapshot.name,amount:snapshot.amount},
+      paid, complete, review:summary(row), unread:row.unread, snapshot:{name:snapshot.name,amount:snapshot.amount},
       videoReady:paid && snapshot.video && Boolean(row.has_video),
       signatureReady:paid && snapshot.signature && Boolean(row.has_signature),
       consultationStatus:paid && snapshot.consultationMinutes>0 ? row.consultation_status : null,
@@ -162,6 +163,7 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
       WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql} ${requiredPackage}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
+    if(update.meta.changes)chatEvent(id,change.action,now);
     if(update.meta.changes && change.action==='signature')
       db.prepare("UPDATE order_reviews SET state='issued' WHERE order_id=? AND reviewer_id=?").bind(id,actor).run();
     // Publishing the link retires both the current file and pending uploads in the same transaction.
