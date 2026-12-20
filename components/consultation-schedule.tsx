@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useEffectEvent, useRef, useState} from 'react';
 import {CalendarDays, CheckCircle2, ChevronDown, RefreshCw} from 'lucide-react';
 import {appointmentInstant, appointmentWallTime} from '../lib/criterion/appointment-time';
 import {asClientError, requestJson, type ApiError} from '../lib/criterion/client-session';
@@ -22,7 +22,22 @@ type Choice = {slotId:string; method:Method; zone:string; requestId:string};
 type Booking = {start:number; method:Method; zone:string} & (
   {status:'scheduled'|'completed'} | {status:'pending'; slotId:string; requestId:string}
 );
-type Availability = {slots:Slot[]; now:number; booking:Booking|null};
+const notifications = {
+  pending:'Письмо о переносе в очереди.',
+  sending:'Проверяем отправку письма о переносе.',
+  accepted:'Тестовый почтовый сервис принял письмо о переносе.',
+  failed:'Проверка отправки письма о переносе не удалась.',
+  cancelled:'Отправка письма о переносе отменена.',
+};
+type Availability = {
+  slots:Slot[]; now:number; booking:Booking|null; version:number;
+  canReschedule:boolean; canCancel:boolean; cancelled:boolean;
+  notification?:keyof typeof notifications;
+};
+type BookingResult = Availability & {order:ServiceOrder};
+type Change = {version:number; requestId:string} & (
+  {action:'cancel'} | {action:'reschedule';slotId:string}
+);
 
 function dateTime(start:number, zone:string) {
   return new Intl.DateTimeFormat('ru-RU', {
@@ -80,7 +95,7 @@ function useCalendar<T>(url:string) {
     };
   },[refresh]);
 
-  async function save<R extends T = T>(body:object, method:'POST'|'DELETE'='POST') {
+  async function save<R extends T = T>(body:object, method:'POST'|'DELETE'|'PATCH'='POST') {
     if (write.current) return;
     read.current?.abort();
     read.current=null;
@@ -222,15 +237,115 @@ function Summary({start,zone}:{start:number;zone:string}) {
   </div>;
 }
 
+// The chat learns of order changes faster than the schedule poll. Fetch the
+// matching booking immediately, including when a meeting was moved elsewhere.
+function useBooking(order:ServiceOrder) {
+  const calendar=useCalendar<Availability>('/api/service-orders/'+encodeURIComponent(order.id)+'/booking');
+  const {refresh}=calendar;
+  const loadedVersion=calendar.data?.version;
+  useEffect(()=>{
+    if (loadedVersion===undefined || loadedVersion>=order.version) return;
+    const timer=setTimeout(()=>void refresh(),0);
+    return ()=>clearTimeout(timer);
+  },[order.version,loadedVersion,refresh]);
+  return calendar;
+}
+
+function MeetingActions({data,zone,reviewer=false,disabled,confirm}:{
+  data:Availability; zone:string; reviewer?:boolean; disabled:boolean; confirm:(change:Change)=>void;
+}) {
+  const [change,setChange]=useState<Change|null>(null);
+  const {booking,version,canReschedule}=data;
+  const canCancel=!reviewer&&data.canCancel;
+  if (booking?.status!=='scheduled') return null;
+  if (!canReschedule&&!canCancel) {
+    if (reviewer) return null;
+    return <p className="calendar-hint">{booking.start>data.now&&booking.start-data.now<day?
+      'До начала меньше 24 часов. Чтобы изменить запись, напишите Андрею в чат.':
+      'Если нужно изменить запись, напишите Андрею в чат.'}</p>;
+  }
+  const moving=canReschedule&&change?.action==='reschedule';
+  const cancelling=canCancel&&change?.action==='cancel';
+  const chosen=moving?data.slots.find(slot=>slot.id===change.slotId):undefined;
+  if (!moving&&!cancelling) return <div className="calendar-changes">
+    {!reviewer&&<p className="calendar-hint">Перенос и отмена доступны за 24 часа до встречи или раньше. Позже можно написать Андрею в чат.</p>}
+    <div className="calendar-actions">
+      {canReschedule&&<button type="button" className="button secondary" disabled={disabled}
+        onClick={()=>setChange({action:'reschedule',version,slotId:'',requestId:crypto.randomUUID()})}>Перенести встречу</button>}
+      {canCancel&&<button type="button" className="button secondary" disabled={disabled}
+        onClick={()=>setChange({action:'cancel',version,requestId:crypto.randomUUID()})}>Отменить встречу</button>}
+    </div>
+  </div>;
+
+  return <div className="calendar-changes">
+    {moving?<><strong>Выберите новое время · {zone}</strong>
+      <p className="calendar-hint">До подтверждения прежняя запись сохранится.</p>
+      {data.slots.length>0?<SlotPicker slots={data.slots} zone={zone} active={chosen?.id} disabled={disabled}
+        pick={slot=>setChange({action:'reschedule',version,slotId:slot.id,requestId:crypto.randomUUID()})}/>:
+        <p role="status">{reviewer?'Опубликуйте другой час в разделе «Мои задачи».':'Других часов пока нет. Напишите Андрею в чат или проверьте позже.'}</p>}
+      {change.slotId&&!chosen&&<p role="status">Этот час уже недоступен. Выберите другой.</p>}
+      {chosen&&<div className="calendar-comparison">
+        <p>Сейчас · <LocalTime start={booking.start} zone={zone}/></p>
+        <p>После переноса · <strong><LocalTime start={chosen.start} zone={zone}/></strong></p>
+        {reviewer&&<p className="calendar-hint">Клиент увидит перенос в чате. Отправка письма имитируется.</p>}
+      </div>}
+    </>:<>
+      <strong>Отменить встречу <LocalTime start={booking.start} zone={zone}/>?</strong>
+      <p>Этот час станет доступен другим клиентам. Вы сможете записаться заново. Деньги автоматически не возвращаются.</p>
+    </>}
+    <div className="calendar-actions">
+      <button type="button" className="button secondary" disabled={disabled} onClick={()=>setChange(null)}>Оставить как есть</button>
+      {change&&(cancelling||chosen)&&<button type="button" className="button primary" disabled={disabled}
+        onClick={()=>confirm(change)}>{cancelling?'Подтвердить отмену':'Подтвердить перенос'}</button>}
+    </div>
+  </div>;
+}
+
+export function ReviewerBooking({order,busy,refreshOrder}:{
+  order:ServiceOrder; busy:boolean; refreshOrder:(message?:string)=>void;
+}) {
+  const {data,problem,saving,save,refresh}=useBooking(order);
+  const reported=useRef(order.version);
+  const sync=useEffectEvent(()=>{
+    if (data&&data.version>order.version&&data.version>reported.current&&!busy) {
+      reported.current=data.version;
+      refreshOrder();
+    }
+  });
+  useEffect(()=>sync(),[data,busy]);
+  async function move(change:Change) {
+    if (change.action!=='reschedule') return;
+    const result=await save<BookingResult>(change,'PATCH');
+    if (result) {
+      reported.current=result.version;
+      refreshOrder('Встреча перенесена. В чат добавлено новое время.');
+    }
+  }
+  return <div className="calendar-reviewer">
+    <div className="calendar-row">
+      <p className="calendar-hint">Учебный календарь. Настоящие письма не отправляются.</p>
+      <Refresh disabled={busy||saving} refresh={refresh}/>
+    </div>
+    <CriterionError error={problem}/>
+    {data?.notification&&<p data-notification={data.notification} role="status">{notifications[data.notification]}</p>}
+    {data&&data.version===order.version&&<MeetingActions key={data.version} data={data} zone={bangkok}
+      reviewer disabled={busy||saving||problem?.operation==='open'} confirm={move}/>}
+  </div>;
+}
+
 export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooked:(order:ServiceOrder)=>void}) {
-  const url='/api/service-orders/'+encodeURIComponent(order.id)+'/booking';
-  const {data,problem,saving,save,refresh}=useCalendar<Availability>(url);
-  const [selection,setSelection]=useState<Choice|null>(null);
+  const {data,problem,saving,save,refresh}=useBooking(order);
+  const [draft,setSelection]=useState<(Choice&{version:number})|null>(null);
+  const selection=draft&&draft.version===data?.version?draft:null;
   const booked=data?.booking;
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const selected=data?.slots.find(slot=>slot.id===selection?.slotId);
   async function book({slotId,method,requestId,zone}:Choice) {
-    const result=await save<Availability & {order:ServiceOrder}>({slotId,method,zone,requestId});
+    const result=await save<BookingResult>({slotId,method,zone,requestId,...(data?.cancelled?{version:data.version}:{})});
+    if (result) {setSelection(null);onBooked(result.order);}
+  }
+  async function changeBooking(change:Change) {
+    const result=await save<BookingResult>(change,'PATCH');
     if (result) onBooked(result.order);
   }
 
@@ -242,7 +357,8 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
     <p className="calendar-hint">Учебный календарь. Настоящая встреча и ссылка для звонка не создаются.</p>
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
     <CriterionError error={problem}/>
-    {booked?<div className="calendar-confirmed" role="status">
+    {data?.cancelled&&!booked&&<p role="status">Встреча отменена. Вы можете выбрать новое время.</p>}
+    {booked?<><div className="calendar-confirmed" role="status">
       <strong>{booked.status==='pending'?'Проверяем запись':
         booked.status==='completed'?'Консультация проведена':
         <><CheckCircle2 size={18} aria-hidden="true"/>Вы записаны на консультацию</>}</strong>
@@ -253,13 +369,16 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
         <button type="button" className="button secondary" disabled={saving}
           onClick={()=>void book(booked)}>Проверить запись</button>
       </>}
-    </div>:data&&<>
+    </div>
+    <MeetingActions key={data.version} data={data} zone={zone}
+      disabled={saving||problem?.operation==='open'} confirm={changeBooking}/>
+    </>:data&&<>
       {data.slots.length===0?
         <p className="calendar-empty" role="status">Пока нет свободного времени. Напишите Андрею в чат или проверьте позже.</p>:
         <>
           <p>Выберите начало встречи в своём часовом поясе · {zone}</p>
           <SlotPicker slots={data.slots} zone={zone} active={selected?.id} disabled={saving}
-            pick={slot=>setSelection({slotId:slot.id,method:selection?.method??'meet',zone,requestId:crypto.randomUUID()})}/>
+            pick={slot=>setSelection({slotId:slot.id,method:selection?.method??'meet',zone,requestId:crypto.randomUUID(),version:data.version})}/>
         </>}
       {selection&&!selected&&!problem&&<p role="status">Выбранное время уже недоступно. Выберите другое.</p>}
       {selection&&selected&&<div className="calendar-choice">

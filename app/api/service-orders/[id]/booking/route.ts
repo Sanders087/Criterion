@@ -3,13 +3,13 @@ import {apiDefaults,apiRoute,HttpError,json,readBody} from '../../../../../lib/c
 import {sameOrigin} from '../../../../../lib/criterion/request-security';
 import {orderActor} from '../../../../../lib/criterion/order-review';
 import {validZone} from '../../../../../lib/criterion/schedule-rules';
-import {availability,bookConsultation} from '../../../../../lib/criterion/consultation-booking';
+import {availability,bookConsultation,changeConsultation} from '../../../../../lib/criterion/consultation-booking';
 
 const path='/api/service-orders/[id]/booking';
 type Context={params:Promise<{id:string}>};
 const choice=z.object({
   slotId:z.string().uuid(),zone:z.string().max(100).refine(validZone),
-  method:z.enum(['meet','teams','telemost','whatsapp','telegram']),requestId:z.string().uuid(),
+  version:z.number().int().nonnegative().optional(),method:z.enum(['meet','teams','telemost','whatsapp','telegram']),requestId:z.string().uuid(),
 }).strict();
 
 export const GET=apiRoute(path,async(req:Request,c:Context)=>{
@@ -23,4 +23,15 @@ export const POST=apiRoute(path,async(req:Request,c:Context)=>{
   const result=await bookConsultation(id,actor,choice.parse(await readBody(req)));
   return json(result,result.booking?.status==='pending'?202:200);
 });
-export const {PUT,DELETE,PATCH,HEAD,OPTIONS}=apiDefaults(path,['GET','POST']);
+const mutation={version:z.number().int().nonnegative(),requestId:z.string().uuid()};
+const change=z.discriminatedUnion('action',[
+  z.object({...mutation,action:z.literal('reschedule'),slotId:z.string().uuid()}).strict(),
+  z.object({...mutation,action:z.literal('cancel')}).strict(),
+]);
+export const PATCH=apiRoute(path,async(req:Request,c:Context)=>{
+  if(!sameOrigin(req)||req.headers.get('sec-fetch-site')==='cross-site')throw new HttpError(403,'Недопустимый источник запроса.');
+  const {id}=await c.params;
+  const actor=await orderActor(req,id);
+  return json(changeConsultation(id,actor,change.parse(await readBody(req))));
+});
+export const {PUT,DELETE,HEAD,OPTIONS}=apiDefaults(path,['GET','POST','PATCH']);

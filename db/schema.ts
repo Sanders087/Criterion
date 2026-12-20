@@ -295,3 +295,34 @@ export const calendarMockEvents=sqliteTable('calendar_mock_events',{
   endAt:integer('end_at').notNull(),
 },t=>[index('calendar_mock_time').on(t.startAt),
   check('calendar_mock_duration',sql`end_at > start_at`)]);
+
+// Keep operation keys after cancellation. A stale retry must not change a new booking.
+export const consultationChanges=sqliteTable('consultation_changes',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  requestId:text('request_id').notNull(),
+  version:integer('version').notNull(),
+  actor:text('actor').notNull(),
+  action:text('action').notNull(),
+  slotId:text('slot_id'),
+  bookingRequest:text('booking_request').notNull(),
+  previousStart:integer('previous_start').notNull(),
+  nextStart:integer('next_start'),
+  zone:text('zone').notNull(),
+  createdAt:integer('created_at').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.requestId]}),
+  uniqueIndex('consultation_changes_revision').on(t.orderId,t.version),
+  check('consultation_change_actor',sql`actor IN ('customer','reviewer')`),
+  check('consultation_change_action',sql`action IN ('reschedule','cancel','no_show')`)]);
+
+export const consultationNotifications=sqliteTable('consultation_notifications',{
+  orderId:text('order_id').notNull(),
+  requestId:text('request_id').notNull(),
+  state:text('state').notNull(),
+  attempts:integer('attempts').notNull().default(0),
+  nextAt:integer('next_at').notNull(),
+  updatedAt:integer('updated_at').notNull(),
+  providerId:text('provider_id'),
+},t=>[primaryKey({columns:[t.orderId,t.requestId]}),
+  foreignKey({columns:[t.orderId,t.requestId],foreignColumns:[consultationChanges.orderId,consultationChanges.requestId]}).onDelete('cascade'),
+  index('consultation_notifications_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
+  check('consultation_notification_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);

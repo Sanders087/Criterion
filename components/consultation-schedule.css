@@ -125,7 +125,7 @@
   max-height: 300px;
   overflow: auto;
   padding: 4px;
-  margin: -4px;
+  margin: 0;
 }
 .calendar-days p {
   margin: 0 0 6px;
@@ -161,6 +161,27 @@
 .calendar-summary {grid-column: 1/-1}
 .calendar-summary strong {font-weight: 600}
 .calendar-confirmed {gap: 6px}
+.calendar-reviewer,
+.calendar-changes,
+.calendar-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.calendar-reviewer {container-type: inline-size; margin: 8px 0 16px}
+.calendar-reviewer [data-notification] {font-size: 13px; color: var(--muted)}
+.calendar-reviewer [data-notification="accepted"] {color: var(--green)}
+.calendar-reviewer [data-notification="failed"] {color: var(--ink); font-weight: 600}
+.calendar-comparison {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel-raised);
+  gap: 4px;
+}
+.calendar-actions {display: flex; flex-wrap: wrap; gap: 8px}
+.calendar-actions .button {min-height: 44px}
 @container (max-width: 490px) {
   .calendar-form,
   .calendar-choice {grid-template-columns: minmax(0, 1fr)}
@@ -168,5 +189,6 @@
   .calendar-published li {display: grid; justify-items: start; gap: 2px}
   .calendar-published button {margin-left: 0}
   .calendar-form .button,
+  .calendar-actions .button,
   .calendar-choice .button {white-space: normal; width: 100%}
 }

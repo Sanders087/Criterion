@@ -91,6 +91,7 @@ function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boole
  const paid=order.paid&&order.paymentStatus!=='REFUNDED';
  const title=!paid?'Запись недоступна':status==='completed'?'Консультация состоялась':
    status==='scheduled'?'Вы записаны на консультацию':order.bookingPending?'Проверяем запись':
+   bookingEnabled&&status==='cancelled'?'Встреча отменена. Выберите новое время в чате с Андреем.':
    bookingEnabled?'Выберите время в чате с Андреем':status==='offered'?'Предложено время — подтвердите запись':'Ожидается предложение времени';
  return <div>
    <h3>Консультация · {order.snapshot.consultationMinutes} минут</h3>

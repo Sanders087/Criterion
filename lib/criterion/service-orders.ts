@@ -57,11 +57,11 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const review = summary(row,actor);
   const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
   const bookingEnabled=canAccess && review && review.status!=='waiting' && result.snapshot.id==='consultation'
-    && result.snapshot.consultationMinutes===60 && (row.booking_method || row.consultation_status==='pending')
+    && result.snapshot.consultationMinutes===60 && (row.booking_method || ['pending','cancelled'].includes(row.consultation_status))
     && calendarEnabled() && activeReviewer(row.reviewer_id);
   return { ...result, review, id: row.id,
     ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
-      bookingPending:row.consultation_status==='pending'}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
+      bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canAccess && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canAccess) && Boolean(row.has_signature), videoFileReady: Boolean(canAccess) && Boolean(row.video_upload_id),
     videoUrl: canAccess ? row.video_url : null,

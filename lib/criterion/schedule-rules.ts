@@ -23,3 +23,9 @@ export function localCalendar(mode?:string,publicUrl?:string) {
       ['localhost','127.0.0.1','[::1]','criterion.test'].includes(url.hostname);
   }catch{return false;}
 }
+
+export function changeRights(status:string,start:number,now:number,reviewer:boolean){
+  const scheduled=status==='scheduled';
+  const selfService=scheduled && start-now>=notice;
+  return {canReschedule:reviewer?scheduled:selfService,canCancel:!reviewer&&selfService};
+}

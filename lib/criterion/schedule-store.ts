@@ -35,7 +35,7 @@ export function checkLegacyChange(id:string,proposed?:string){
     FROM payment_orders p LEFT JOIN order_reviews r ON r.order_id=p.id
     LEFT JOIN consultation_bookings b ON b.order_id=p.id WHERE p.id=?`).bind(id)
     .first<{consultation_at:string|null;consultation_status:string;state:string|null;slot_id:string|null}>();
-  if(!row||row.slot_id||(calendarEnabled()&&row.state&&row.consultation_status==='pending'))
+  if(!row||row.slot_id||(calendarEnabled()&&row.state&&['pending','cancelled'].includes(row.consultation_status)))
     throw new HttpError(409,'Используйте расписание консультаций в чате.');
   if(!calendarEnabled())return;
   const start=Date.parse(proposed??row.consultation_at??'');
@@ -44,7 +44,7 @@ export function checkLegacyChange(id:string,proposed?:string){
 }
 
 type Slot={id:string;start:number;status:string|null};
-export function schedule(reviewer:string) {
+export function schedule(reviewer:string,exceptOrder='',exceptEvent='') {
   requireCalendar();
   if(!activeReviewer(reviewer))throw new HttpError(403,'Управлять расписанием может только назначенный эксперт.');
   const now=Date.now();
@@ -52,7 +52,7 @@ export function schedule(reviewer:string) {
     LEFT JOIN consultation_bookings b ON b.slot_id=s.id
     WHERE s.reviewer_id=? AND s.removed_at IS NULL AND s.start_at>? AND s.start_at<=?
     ORDER BY s.start_at`).bind(reviewer,now-duration,now+horizon).all().results as Slot[];
-  const busy=published.length?occupied(now-duration,now+horizon):[];
+  const busy=published.length?occupied(now-duration,now+horizon,exceptOrder,exceptEvent):[];
   return {now,slots:published.map(({id,start,status})=>({id,start,state:
     status==='pending'?'pending':status?'booked':bookable(start,now)&&!conflicts(start,busy)?'free':'busy'}))};
 }

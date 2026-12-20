@@ -1,3 +1,5 @@
+import {kickConsultationMail,recordNotice} from './consultation-mail';
+import {changeText} from './consultation-notices';
 import {env} from '../runtime';
 import {HttpError} from './app-error';
 import {activeReviewer} from './admin-access';
@@ -5,11 +7,11 @@ import {chatEvent} from './chat-events';
 import {reviewAccess} from './order-review';
 import type {BookingMethod} from './packages';
 import {getServiceOrder,presentOrder} from './service-orders';
-import {bookable,conflicts,duration,gap} from './schedule-rules';
+import {bookable,changeRights,conflicts,duration,gap} from './schedule-rules';
 import {occupied,requireCalendar,schedule} from './schedule-store';
 
-type Choice={slotId:string;zone:string;method:BookingMethod;requestId:string};
-type Reservation=Choice & {start:number;eventId:string;status:'pending'|'scheduled'|'completed'};
+type Choice={version?:number;slotId:string;zone:string;method:BookingMethod;requestId:string};
+type Reservation=Omit<Choice,'version'> & {start:number;eventId:string;status:'pending'|'scheduled'|'completed'};
 const unavailable=()=>new HttpError(404,'Запись на консультацию недоступна.');
 const conflict=()=>new HttpError(409,'Время уже недоступно. Обновите расписание и выберите другой час.');
 
@@ -18,13 +20,13 @@ function access(id:string,actor:string,write=false){
   const scope=reviewAccess(id,actor);
   if((write&&actor!==scope.owner)||!scope.reviewer_id||!activeReviewer(scope.reviewer_id)
     ||scope.review_state==='waiting')throw unavailable();
-  const paid=env.DB.prepare(`SELECT 1 FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
+  const paid=env.DB.prepare(`SELECT p.fulfillment_revision AS version,p.consultation_status AS status FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
     WHERE p.id=? AND d.billing_state='paid' AND json_extract(p.package_snapshot,'$.id')='consultation'
     AND json_extract(p.package_snapshot,'$.consultationMinutes')=60
-    AND (p.consultation_status='pending' OR EXISTS(SELECT 1 FROM consultation_bookings WHERE order_id=p.id))`)
-    .bind(id).first();
+    AND (p.consultation_status IN ('pending','cancelled') OR EXISTS(SELECT 1 FROM consultation_bookings WHERE order_id=p.id))`)
+    .bind(id).first<{version:number;status:string}>();
   if(!paid)throw unavailable();
-  return scope.reviewer_id;
+  return {...paid,reviewer:scope.reviewer_id};
 }
 
 function reservation(id:string){
@@ -33,21 +35,25 @@ function reservation(id:string){
 }
 
 export function availability(id:string,actor:string){
-  const reviewer=access(id,actor);
+  const {reviewer,version,status}=access(id,actor);
   const current=reservation(id);
-  if(current){
-    const {start,zone,method,status,slotId,requestId}=current;
-    return {now:Date.now(),slots:[],booking:{start,zone,method,status,
-      ...(status==='pending'&&actor!==reviewer?{slotId,requestId}:{})}};
-  }
-  const {slots,now}=schedule(reviewer);
-  return {now,slots:slots.filter(s=>s.state==='free').map(({id,start})=>({id,start})),booking:null};
+  const now=Date.now();
+  const rights=changeRights(status,current?.start??0,now,reviewer===actor);
+  const notification=reviewer===actor&&current?env.DB.prepare(`SELECT n.state FROM consultation_notifications n
+    JOIN consultation_changes h USING(order_id,request_id)
+    WHERE n.order_id=? AND h.booking_request=? ORDER BY h.version DESC LIMIT 1`)
+    .bind(id,current.requestId).first<{state:string}>()?.state:undefined;
+  const slots=!current||rights.canReschedule?schedule(reviewer,id,current?.eventId).slots
+    .filter(s=>s.state==='free').map(({id,start})=>({id,start})):[];
+  const booking=current?{start:current.start,zone:current.zone,method:current.method,status:current.status,
+    ...(current.status==='pending'&&actor!==reviewer?{slotId:current.slotId,requestId:current.requestId}:{})}:null;
+  return {now,slots,booking,version,...rights,cancelled:status==='cancelled'&&!current,notification};
 }
 
 function reserve(id:string,actor:string,choice:Choice){
   const db=env.DB;
   return db.writeTransaction(()=>{
-    const reviewer=access(id,actor,true);
+    const {reviewer,version,status}=access(id,actor,true);
     const previous=reservation(id);
     if(previous){
       if(previous.requestId!==choice.requestId||previous.slotId!==choice.slotId||
@@ -55,6 +61,10 @@ function reserve(id:string,actor:string,choice:Choice){
         throw new HttpError(409,'Для заказа уже выбрано время. Обновите запись.');
       return previous;
     }
+    if((status==='cancelled'||choice.version!==undefined)&&choice.version!==version)
+      throw new HttpError(409,'Встреча уже изменилась. Обновите расписание.');
+    if(db.prepare('SELECT 1 FROM consultation_changes WHERE order_id=? AND booking_request=?')
+      .bind(id,choice.requestId).first())throw conflict();
     const now=Date.now();
     const slot=db.prepare(`SELECT start_at AS start FROM consultation_slots
       WHERE id=? AND reviewer_id=? AND removed_at IS NULL`).bind(choice.slotId,reviewer).first<{start:number}>();
@@ -116,7 +126,7 @@ export async function bookConsultation(id:string,actor:string,choice:Choice){
       db.prepare("UPDATE consultation_bookings SET status='scheduled',updated_at=? WHERE order_id=?").bind(now,id).run();
       const changed=db.prepare(`UPDATE payment_orders SET consultation_at=?,consultation_timezone=?,meeting_url=NULL,
         consultation_status='scheduled',fulfillment_revision=fulfillment_revision+1,updated_at=?
-        WHERE id=? AND consultation_status='pending'`).bind(new Date(held.start).toISOString(),held.zone,now,id).run();
+        WHERE id=? AND consultation_status IN ('pending','cancelled')`).bind(new Date(held.start).toISOString(),held.zone,now,id).run();
       if(!changed.meta.changes)throw conflict();
       db.prepare(`INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,'booked',?)`)
         .bind(crypto.randomUUID(),id,actor.startsWith('guest:')?'guest':actor,now).run();
@@ -126,4 +136,78 @@ export async function bookConsultation(id:string,actor:string,choice:Choice){
     if(released)throw conflict();
   }
   return {...availability(id,actor),order:presentOrder(getServiceOrder(id,actor),actor)};
+}
+
+type Change={version:number;requestId:string}&({action:'reschedule';slotId:string}|{action:'cancel'});
+const stale=()=>new HttpError(409,'Запись изменилась. Обновите расписание и проверьте время встречи.');
+
+// This operation only mutates the local calendar table. Never call a remote
+// provider here. Failure rolls back the slot, the event, chat and mail together.
+function changeLocalEvent(current:Reservation,next:number|null){
+  const db=env.DB;
+  try{
+    const result=next===null?
+      db.prepare('DELETE FROM calendar_mock_events WHERE id=? AND start_at=? AND end_at=?')
+        .bind(current.eventId,current.start,current.start+duration).run():
+      db.prepare('UPDATE calendar_mock_events SET start_at=?,end_at=? WHERE id=? AND start_at=? AND end_at=?')
+        .bind(next,next+duration,current.eventId,current.start,current.start+duration).run();
+    const event=db.prepare('SELECT start_at,end_at FROM calendar_mock_events WHERE id=?').bind(current.eventId)
+      .first<{start_at:number;end_at:number}>();
+    if(!result.meta.changes||(next===null?!!event:event?.start_at!==next||event.end_at!==next+duration))throw stale();
+  }catch{
+    throw new HttpError(503,'Календарь не подтвердил изменение. Прежняя запись сохранена.');
+  }
+}
+
+export function changeConsultation(id:string,actor:string,input:Change){
+  const db=env.DB;
+  const {requestId,action,version}=input;
+  const slotId=action==='reschedule'?input.slotId:null;
+  db.writeTransaction(()=>{
+    const scope=access(id,actor);
+    const reviewer=actor===scope.reviewer;
+    const side=reviewer?'reviewer':'customer';
+    const past=db.prepare(`SELECT version,actor,action,slot_id FROM consultation_changes
+      WHERE order_id=? AND request_id=?`).bind(id,requestId)
+      .first<{version:number;actor:string;action:string;slot_id:string|null}>();
+    if(past){
+      if(past.version!==version||past.actor!==side||past.action!==action||past.slot_id!==slotId)throw stale();
+      return;
+    }
+    const current=reservation(id);
+    if(scope.version!==version||current?.status!=='scheduled')throw stale();
+    const now=Date.now();
+    const rights=changeRights(scope.status,current.start,now,reviewer);
+    if(action==='cancel'&&reviewer)throw new HttpError(403,'Отменить запись может только клиент.');
+    if(action==='cancel'?!rights.canCancel:!rights.canReschedule)
+      throw new HttpError(409,'Изменить встречу самостоятельно можно за 24 часа до начала. Напишите Андрею в чат.');
+    let next:number|null=null;
+    if(slotId){
+      const slot=db.prepare(`SELECT start_at AS start FROM consultation_slots
+        WHERE id=? AND reviewer_id=? AND removed_at IS NULL`).bind(slotId,scope.reviewer).first<{start:number}>();
+      if(!slot||slot.start===current.start||!bookable(slot.start,now)
+          ||conflicts(slot.start,occupied(slot.start,slot.start,id,current.eventId)))throw conflict();
+      next=slot.start;
+    }
+    changeLocalEvent(current,next);
+    if(next===null)db.prepare('DELETE FROM consultation_bookings WHERE order_id=?').bind(id).run();
+    else db.prepare('UPDATE consultation_bookings SET slot_id=?,start_at=?,updated_at=? WHERE order_id=?')
+      .bind(slotId,next,now,id).run();
+    const updated=db.prepare(`UPDATE payment_orders SET consultation_at=?,consultation_timezone=?,meeting_url=NULL,
+      consultation_status=?,fulfillment_revision=fulfillment_revision+1,updated_at=?
+      WHERE id=? AND fulfillment_revision=? AND consultation_status='scheduled'`)
+      .bind(next===null?null:new Date(next).toISOString(),next===null?null:current.zone,
+        next===null?'cancelled':'scheduled',now,id,version).run();
+    if(!updated.meta.changes)throw stale();
+    db.prepare(`INSERT INTO consultation_changes(order_id,request_id,version,actor,action,slot_id,booking_request,
+        previous_start,next_start,zone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(id,requestId,version,side,action,slotId,current.requestId,current.start,next,current.zone,now).run();
+    const kind=next===null?'cancelled':'rescheduled';
+    db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
+      .bind(crypto.randomUUID(),id,actor.startsWith('guest:')?'guest':actor,kind,now).run();
+    chatEvent(id,kind,now,undefined,undefined,changeText(current.start,next,current.zone));
+    recordNotice(id,requestId,next!==null,now);
+  });
+  kickConsultationMail();
+  return {...availability(id,actor),order:presentOrder(getServiceOrder(id,actor,true),actor)};
 }

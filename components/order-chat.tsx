@@ -49,7 +49,7 @@ function Message({item,reviewer,endpoint,filesAllowed}:{
         </div>
       </li>;
     }
-    const Icon=item.kind==='video'?Video:['offer','accept','booking_pending','booked'].includes(item.kind)?CalendarDays:
+    const Icon=item.kind==='video'?Video:['offer','accept','booking_pending','booked','rescheduled','cancelled'].includes(item.kind)?CalendarDays:
       item.kind==='signature'||item.kind==='submitted'?FileText:CheckCircle2;
     return <li className="order-chat-event" data-seq={item.seq}>
       <Icon aria-hidden="true" size={18}/><div>{item.text}{at}</div>

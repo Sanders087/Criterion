@@ -19,6 +19,7 @@ const events:Record<string,string> = {
   issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   booking_pending:'Время зарезервировано, ожидается подтверждение календаря', booked:'Клиент записался на консультацию',
+  rescheduled:'Время консультации изменено', cancelled:'Встреча отменена',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };
 type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};
@@ -188,7 +189,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           {canFulfill&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
             refresh={refreshOrder} update={update}/>}
           {canFulfill&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
-            key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update}/>}
+            key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update} refreshOrder={refreshOrder}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
         <OrderChat order={order} reviewer videoControls={canFulfill?{busy:disabled,setBusy,refresh:refreshOrder}:undefined}/>
       </div>

@@ -7,7 +7,7 @@ export function nextMessage(id:string) {
 }
 
 // Called inside the same write transaction as the business event.
-export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number,videoId?:string) {
+export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number,videoId?:string,details?:string) {
   const review=env.DB.prepare("SELECT version_number FROM order_reviews WHERE order_id=? AND state<>'waiting'")
     .bind(id).first<{version_number:number}>();
   if(!review)return;
@@ -19,6 +19,8 @@ export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number
     signature:'Подписанный PDF доступен в результатах заказа',
     video:videoId?'Андрей отправил видеоразбор':'Видеоразбор доступен в результатах заказа',
     offer:'Андрей предложил время консультации. Проверьте расписание в заказе.',
+    rescheduled:details??'Консультация перенесена.',
+    cancelled:details??'Консультация отменена.',
     booked:'Учебная запись подтверждена. Время указано в карточке консультации.',
     booking_pending:'Время зарезервировано. Подтверждение календаря пока не получено.',
     accept:'Время консультации согласовано',

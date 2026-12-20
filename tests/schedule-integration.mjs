@@ -47,7 +47,7 @@ const base=Math.floor(now/day)*day+3*day+11*hour;
 const admin='/api/admin/schedule',path=order=>'/api/service-orders/'+order.id;
 const count=sql=>db.prepare(sql).first().n;
 const eventCount=()=>count('SELECT count(*) n FROM calendar_mock_events');
-const cardCount=order=>db.prepare("SELECT count(*) n FROM order_messages WHERE order_id=? AND kind='booked'").bind(order.id).first().n;
+const cardCount=(order,kind='booked')=>db.prepare('SELECT count(*) n FROM order_messages WHERE order_id=? AND kind=?').bind(order.id,kind).first().n;
 const booking=order=>db.prepare('SELECT * FROM consultation_bookings WHERE order_id=?').bind(order.id).first();
 const version=order=>db.prepare('SELECT fulfillment_revision AS rev FROM payment_orders WHERE id=?').bind(order.id).first().rev;
 function refund(order){
@@ -75,6 +75,9 @@ const submit=order=>request(path(order)+'/review',order.user,{method:'POST',body
 const view=(order,{who=order.user,...options}={})=>request(path(order)+'/booking',who,options);
 const choice=(slot,method='meet')=>({slotId:slot.id,zone,method,requestId:randomUUID()});
 const book=(order,body,options={})=>view(order,{method:'POST',body,...options});
+const patch=(order,body,options={})=>view(order,{method:'PATCH',body,...options});
+const reschedule=(order,slot)=>({action:'reschedule',slotId:slot.id,version:version(order),requestId:randomUUID()});
+const cancel=order=>({action:'cancel',version:version(order),requestId:randomUUID()});
 const has=(response,slot)=>response.slots.some(s=>s.id===slot.id);
 async function slotAt(start){
   const slot=(await publish(start)).slots.find(s=>s.start===start);
@@ -98,6 +101,162 @@ function assertScheduled(order,slot,body,result){
   assert.equal(event.start_at,slot.start);
   assert.equal(event.end_at,slot.start+hour);
   assert.equal(cardCount(order),1);
+}
+
+// In this fixture an order already has a confirmed, paid appointment. Move every
+// representation together to test the previous appointment's notice window.
+function shiftStart(order,start){
+  const row=booking(order);
+  db.writeTransaction(()=>{
+    db.prepare('UPDATE consultation_slots SET start_at=? WHERE id=?').bind(start,row.slot_id).run();
+    db.prepare('UPDATE consultation_bookings SET start_at=? WHERE order_id=?').bind(start,order.id).run();
+    db.prepare('UPDATE payment_orders SET consultation_at=? WHERE id=?').bind(new Date(start).toISOString(),order.id).run();
+    db.prepare('UPDATE calendar_mock_events SET start_at=?,end_at=? WHERE id=?').bind(start,start+hour,row.event_id).run();
+  });
+}
+
+async function appointmentChanges(legacy,refunded,foreign){
+  const order=purchase(),otherOrder=purchase({user:'other'});
+  await Promise.all([submit(order),submit(otherOrder)]);
+  const initial=await slotAt(base+4*day),target=await slotAt(base+5*day),another=await slotAt(base+6*day);
+  const channel=choice(initial,'teams'),start=await book(order,channel);
+  const original=booking(order),events=eventCount();
+  const current=await view(order);
+  assert.equal(current.version,start.order.version);
+  assert.equal(current.cancelled,false);
+  assert.equal(current.canReschedule,true);
+  assert.equal(current.canCancel,true);
+  assert.ok(has(current,target)&&has(current,another)&&!has(current,initial));
+  const move=reschedule(order,target);
+  await patch(order,move,foreign);
+  for(const who of strangers)await patch(order,move,{who,status:denied});
+  await patch(order,cancel(order),{who:actor,status:denied});
+  await patch(legacy,reschedule(legacy,target),{status:denied});
+  await patch(refunded,cancel(refunded),{status:denied});
+  await patch(refunded,reschedule(refunded,target),{who:actor,status:denied});
+  assert.equal((await view(order,{who:actor})).canCancel,false);
+
+  // The slot disappears after opening the picker. A provider failure must also
+  // leave the original meeting usable, with no change to the revision or chat.
+  const external=randomUUID();
+  db.prepare('INSERT INTO calendar_mock_events(id,start_at,end_at) VALUES(?,?,?)').bind(external,target.start,target.start+hour).run();
+  await patch(order,reschedule(order,target),{status:409});
+  db.prepare('DELETE FROM calendar_mock_events WHERE id=?').bind(external).run();
+  db.prepare("CREATE TRIGGER reject_move BEFORE UPDATE ON calendar_mock_events BEGIN SELECT RAISE(ABORT,'PRIVATE_MOVE_FAILURE'); END").run();
+  await patch(order,move,{status:503});
+  db.prepare('DROP TRIGGER reject_move').run();
+  assert.deepEqual(booking(order),original);
+  assert.equal(version(order),current.version);
+  assert.equal(cardCount(order,'rescheduled'),0);
+  const [preserved,card]=await Promise.all([view(order),request(path(order),owner)]);
+  assertScheduled(order,initial,channel,{...preserved,order:card});
+
+  // Two copies of the same operation can arrive on separate app instances.
+  const [moved]=await Promise.all([patch(order,move),patch(order,move,{server:peer})]);
+  assert.equal(moved.version,current.version+1);
+  assert.equal(moved.order.version,moved.version);
+  assert.equal(moved.booking.start,target.start);
+  assert.equal(moved.booking.method,channel.method);
+  assert.equal(moved.booking.zone,channel.zone);
+  assert.equal(booking(order).event_id,original.event_id);
+  assert.equal(db.prepare('SELECT start_at FROM calendar_mock_events WHERE id=?').bind(original.event_id).first().start_at,target.start);
+  assert.equal(eventCount(),events);
+  assert.ok(has(await view(otherOrder),initial));
+  assert.equal(cardCount(order,'rescheduled'),1);
+  await patch(order,{...move,slotId:another.id},{status:409});
+  await patch(order,{...move,slotId:another.id,requestId:randomUUID()},{status:409});
+  assert.equal(booking(order).slot_id,target.id);
+
+  const stop=cancel(order);
+  db.prepare("CREATE TRIGGER reject_cancel BEFORE DELETE ON calendar_mock_events BEGIN SELECT RAISE(ABORT,'PRIVATE_CANCEL_FAILURE'); END").run();
+  await patch(order,stop,{status:503});
+  db.prepare('DROP TRIGGER reject_cancel').run();
+  assert.equal(version(order),moved.version);
+  assert.equal(booking(order).event_id,original.event_id);
+  assert.equal(eventCount(),events);
+  assert.equal(cardCount(order,'cancelled'),0);
+  const stopped=await patch(order,stop);
+  assert.equal(stopped.booking,null);
+  assert.equal(stopped.cancelled,true);
+  assert.equal(stopped.version,moved.version+1);
+  assert.equal(stopped.order.consultationStatus,'cancelled');
+  assert.equal(stopped.order.consultationAt,null);
+  assert.equal(stopped.order.paid,true);
+  assert.equal(stopped.order.paymentStatus,'CONFIRMED');
+  assert.ok(has(await view(otherOrder),target));
+  assert.equal(eventCount(),events-1);
+  assert.equal(cardCount(order,'cancelled'),1);
+  await patch(order,move,{server:peer});
+  assert.equal((await view(order)).cancelled,true);
+  const again=choice(initial,'telegram');
+  await book(order,again,{status:409});
+  await book(order,{...again,version:moved.version},{status:409});
+  const rebooked=await book(order,{...again,version:stopped.version});
+  assert.equal(rebooked.cancelled,false);
+  assert.equal(rebooked.booking.start,initial.start);
+  assert.notEqual(booking(order).event_id,original.event_id);
+  await patch(order,stop,{server:peer});
+  assert.equal(version(order),rebooked.version);
+  assert.equal(booking(order).slot_id,initial.id);
+  assert.equal(cardCount(order,'cancelled'),1);
+  assert.equal(cardCount(order,'rescheduled'),1);
+  assert.equal(eventCount(),events);
+
+  // Less than 24 hours left, only the reviewer can move the meeting.
+  const late=Math.floor(Date.now()/minute)*minute+day-minute;
+  shiftStart(order,late);
+  const [client,reviewer]=await Promise.all([view(order),view(order,{who:actor})]);
+  assert.ok(!client.canReschedule&&!client.canCancel);
+  assert.ok(reviewer.canReschedule&&has(reviewer,target));
+  await patch(order,cancel(order),{status:409});
+  await patch(order,reschedule(order,target),{status:409});
+  assert.equal(booking(order).start_at,late);
+  // Fail the first receipt write after provider acceptance. The confirmed
+  // change and customer message survive, and a second process can resume it.
+  const ownerMove=reschedule(order,target);
+  const job=()=>db.prepare('SELECT * FROM consultation_notifications WHERE order_id=? AND request_id=?')
+    .bind(order.id,ownerMove.requestId).first();
+  const waitFor=async state=>{
+    const limit=Date.now()+5000;
+    while(job()?.state!==state && Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,30));
+    assert.equal(job()?.state,state);
+  };
+  db.prepare(`CREATE TRIGGER reject_notice BEFORE UPDATE OF state ON consultation_notifications
+    WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT,'PRIVATE_NOTICE_FAILURE'); END`).run();
+  const adjusted=await patch(order,ownerMove,{who:actor});
+  assert.equal(adjusted.booking.start,target.start);
+  assert.equal(cardCount(order,'rescheduled'),2);
+  await waitFor('pending');
+  assert.equal(job().attempts,1);
+  assert.ok(job().next_at>job().updated_at);
+  assert.equal((await view(order,{who:actor})).notification,'pending');
+  assert.equal((await view(order)).notification,undefined);
+  const note=db.prepare("SELECT text FROM order_messages WHERE order_id=? AND kind='rescheduled' ORDER BY seq DESC LIMIT 1").bind(order.id).first();
+  assert.match(note.text,/Europe\/Moscow/);
+  assert.match(note.text,/14:00/);
+  db.prepare('DROP TRIGGER reject_notice').run();
+  db.prepare('UPDATE consultation_notifications SET next_at=0 WHERE order_id=? AND request_id=?').bind(order.id,ownerMove.requestId).run();
+  await patch(order,ownerMove,{who:actor,server:peer});
+  await waitFor('accepted');
+  assert.equal(job().attempts,2);
+  assert.ok(job().provider_id);
+  assert.equal((await view(order,{who:actor})).notification,'accepted');
+  assert.equal(cardCount(order,'rescheduled'),2);
+
+  // Competing moves to the same free hour must preserve the loser's old event.
+  const common=await slotAt(base+7*day);
+  await book(otherOrder,choice(another));
+  const contenders=[order,otherOrder],prior=contenders.map(booking);
+  const race=await Promise.all(contenders.map((item,k)=>patch(item,reschedule(item,common),
+    {server:k?peer:app,status:[200,409]})));
+  assert.deepEqual(race.map(r=>r.http).sort(),[200,409]);
+  for(const [k,item] of contenders.entries()){
+    const expected=race[k].http===200?common.start:prior[k].start_at;
+    assert.equal(booking(item).start_at,expected);
+    assert.equal(booking(item).event_id,prior[k].event_id);
+    assert.equal(db.prepare('SELECT start_at FROM calendar_mock_events WHERE id=?').bind(prior[k].event_id).first().start_at,expected);
+  }
+  assert.equal(eventCount(),events+1);
 }
 
 try{
@@ -237,6 +396,8 @@ try{
   assert.equal(version(third),beforeRetry+1);
   assert.equal(count("SELECT count(*) n FROM order_messages WHERE kind='booking_pending'"),1);
   assert.equal(waiting.booking.status,'pending');
+  await patch(third,cancel(third),{status:409});
+  await patch(third,reschedule(third,before),{status:409});
   assert.equal(booking(third).status,'pending');
   assert.equal(cardCount(third),0);
   assert.equal(eventCount(),2);
@@ -262,6 +423,11 @@ try{
   await view(third,{who:guest,status:denied});
   const guestChoice={...choice(before,'whatsapp'),zone:'Pacific/Auckland'};
   assertScheduled(guestOrder,before,guestChoice,await book(guestOrder,guestChoice));
+  const guestSlot=await slotAt(base+8*day);
+  const guestMove=await patch(guestOrder,reschedule(guestOrder,guestSlot));
+  assert.equal(guestMove.booking.start,guestSlot.start);
+  assert.equal(guestMove.booking.zone,guestChoice.zone);
+  assert.equal(cardCount(guestOrder,'rescheduled'),1);
   assert.equal(eventCount(),4);
 
   // A single order cannot consume two different times, even when both were still free.
@@ -284,6 +450,7 @@ try{
   assert.equal(cardCount(guestOrder),1);
   assert.equal(eventCount(),5);
   assert.equal(count('SELECT count(*) n FROM consultation_bookings'),5);
+  await appointmentChanges(legacy,guestOrder,foreign);
   // Changing the active reviewer role hides both calendars, including on an open page.
   db.prepare("DELETE FROM staff_roles WHERE account_id=?").bind(actor).run();
   await schedule({status:denied});
@@ -305,7 +472,7 @@ try{
   }finally{await disabled.dispose();}
   assert.deepEqual(outbound,[]);
   for(const server of [app,peer])assert.doesNotMatch(server.logs(),/PRIVATE_|@example\.test|meet\.google|guest:[a-f0-9]+/i);
-  console.log('Schedule passed:',checks,'HTTP checks for access, time windows, concurrency, retries, mock calendar, chat and refunds.');
+  console.log('Schedule passed:',checks,'HTTP checks for access, time windows, concurrency, retries, rescheduling, cancellation, mock calendar, chat and refunds.');
 }finally{
   await peer?.dispose();
   await app.dispose();

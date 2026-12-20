@@ -176,6 +176,13 @@
       "when": 1797781233808,
       "tag": "0024_consultation_schedule",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797781988616,
+      "tag": "0025_consultation_changes",
+      "breakpoints": true
     }
   ]
 }
