@@ -1,3 +1,4 @@
+import {attachPaidGuestOrders} from '../../../../lib/criterion/checkout-email';
 import {checkLimit} from '../../../../lib/criterion/rate-limit';
 import {sameOrigin,clientAddress} from '../../../../lib/criterion/request-security';
 import {reportSuppressed} from '../../../../lib/criterion/api-observability';
@@ -55,6 +56,7 @@ async function handle(request:Request,data:z.infer<typeof inputSchema>){
    db.prepare("UPDATE accounts SET email_verified_at=? WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM email_tokens t WHERE t.token_hash=? AND t.purpose='verify' AND t.account_id=accounts.id AND t.email=accounts.email AND t.expires_at>? AND t.claim IS NULL)").bind(now,user!.userId,tokenHash,now),
    db.prepare("DELETE FROM email_tokens WHERE token_hash=? AND purpose='verify' AND account_id=?").bind(tokenHash,user!.userId)
   ]);if(results[0].meta.changes!==1)throw new HttpError(400,'Ссылка истекла, уже использована или относится к другому аккаунту.');
+  db.writeTransaction(()=>attachPaidGuestOrders(user!.userId));
   return json({ok:true,message:'Email подтверждён. Теперь можно восстанавливать пароль по почте.'});
  }
  if(!data.password)throw new HttpError(400,'Введите новый пароль.');

@@ -5,7 +5,7 @@ export const CONTRACT_PRICE = 19900;
 export const INCLUDED_AI_OPERATIONS = 2;
 export type Billing = {
   state:string; locked:boolean; price:number; aiRemaining:number|null; checkRequired?:boolean;
-  activePayment?: {packageId:PackageId; name:string; url:string|null};
+  activePayment?: {deliveryEmail?:string;packageId:PackageId; name:string; url:string|null};
   testOrder?: {id:string; status:string; packageId:PackageId};
 };
 export type BillingRow = {body:string; revision:number; billingState:string; aiOperationsUsed:number;selectedPackage?:string|null};

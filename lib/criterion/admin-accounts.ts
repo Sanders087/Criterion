@@ -21,7 +21,8 @@ function findManagedAccount(actor: string, id: string): ManagedAccount | null {
     a.status,a.management_version AS version,
     (SELECT count(*) FROM sessions WHERE account_id=a.id AND expires_at>?) AS activeSessions,
     (SELECT count(*) FROM documents WHERE owner=a.id) AS documentCount,
-    (SELECT count(*) FROM payment_orders WHERE owner=a.id) AS orderCount,
+    (SELECT count(*) FROM payment_orders p LEFT JOIN checkout_emails c ON c.order_id=p.id
+      WHERE p.owner=a.id OR c.account_id=a.id) AS orderCount,
     EXISTS(SELECT 1 FROM materials WHERE owner=a.id) AS hasMaterials
     FROM accounts a WHERE a.id=?`).bind(Date.now(),id).first<Account>();
   if (!account) return null;
@@ -56,6 +57,7 @@ export function changeManagedAccount(actor: string, id: string, action: Action, 
     if (['revokeSessions','block','archive','delete'].includes(action)) {
       db.prepare('DELETE FROM sessions WHERE account_id=?').bind(id).run();
       db.prepare('DELETE FROM email_tokens WHERE account_id=?').bind(id).run();
+      db.prepare('DELETE FROM login_links WHERE account_id=?').bind(id).run();
     }
     if (action === 'archive') db.prepare('DELETE FROM staff_roles WHERE account_id=?').bind(id).run();
     if (action === 'delete') {

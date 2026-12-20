@@ -70,10 +70,11 @@ export function changeStaffRole(actor: string, accountId: string, role: StaffPer
     const activeActor=db.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active'").bind(actor).first();
     if (!activeActor || !adminRoles(actor).admin || (role==='admin' && !isConfiguredAdmin(actor)))
       return new HttpError(403,'Назначение этой роли недоступно.');
-    const current=db.prepare('SELECT email_verified_at,status FROM accounts WHERE id=?').bind(accountId).first<{email_verified_at:number|null;status:string}>();
+    const current=db.prepare('SELECT email_verified_at,status,password_hash FROM accounts WHERE id=?').bind(accountId).first<{email_verified_at:number|null;status:string;password_hash:string}>();
     if (!current) return false;
     if (enabled && current.status!=='active') return new HttpError(409,'Сначала восстановите доступ к аккаунту.');
     if (enabled&&!current.email_verified_at) return new HttpError(409,'Перед назначением роли сотруднику нужно подтвердить email.');
+    if(enabled&&current.password_hash==='')return new HttpError(409,'Сначала сотруднику нужно задать пароль через «Забыли пароль?».');
     if (expectedEnabled!==undefined) {
       const assigned=Boolean(db.prepare('SELECT 1 FROM staff_roles WHERE account_id=? AND role=?').bind(accountId,role).first());
       if (assigned!==expectedEnabled && assigned!==enabled)
@@ -82,6 +83,10 @@ export function changeStaffRole(actor: string, accountId: string, role: StaffPer
     const change = enabled
       ? db.prepare('INSERT INTO staff_roles(account_id,role) VALUES(?,?) ON CONFLICT DO NOTHING').bind(accountId,role).run()
       : db.prepare('DELETE FROM staff_roles WHERE account_id=? AND role=?').bind(accountId,role).run();
+    if (change.meta.changes && enabled) {
+      db.prepare("DELETE FROM sessions WHERE account_id=? AND login_method='email'").bind(accountId).run();
+      db.prepare('DELETE FROM login_links WHERE account_id=?').bind(accountId).run();
+    }
     if (change.meta.changes) recordAdminAction(actor, enabled?'role.grant':'role.revoke', accountId+':'+role);
     return true;
   });

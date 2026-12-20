@@ -18,7 +18,8 @@ const consultation=():ServiceOrder=>({id:'fixture',documentId:'paid-fixture',pay
 test('Home offers creation without assuming authentication; unrelated views stay quiet',()=>{
   const c=context({view:'home',doc:null,userSignedIn:false});
   assert.equal(nextGuidance(c)?.target,'[data-guide="new-contract"]');
-  assert.match(nextGuidance(c)!.body,/вход/);
+  assert.match(nextGuidance(c)!.body,/без регистрации/);
+  assert.match(nextGuidance(c)!.body,/почту/);
   assert.equal(nextGuidance({...c,view:'documents',userSignedIn:true})?.target,'[data-guide="new-contract"]');
   for(const view of ['settings','orders','materials'])assert.equal(nextGuidance({...c,view}),null);
 });

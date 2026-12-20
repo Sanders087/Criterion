@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import {createFetchMock,createTestApp} from './node-app.mjs';
+
+const origin='https://criterion.test',terminal='fixtureDEMO',secret='fixture-guest-only';
+const email='guest-checkout@example.test',existingEmail='established@example.test';
+const bank=new Map(), mail=[], mock=createFetchMock();
+const digest=value=>createHash('sha256').update(value).digest('hex');
+function sign(data){
+  const values=Object.entries({...data,Password:secret}).filter(([key,value])=>
+    key!=='Token' && ['string','boolean','number'].includes(typeof value));
+  return digest(values.sort(([a],[b])=>a.localeCompare(b)).map(([,value])=>String(value)).join(''));
+}
+mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Init',method:'POST'}).reply(200,req=>{
+  const data=JSON.parse(req.body);
+  assert.equal(data.Token,sign(data));
+  assert.equal(data.Amount,19900);
+  assert.equal(data.TerminalKey,terminal);
+  const payment={OrderId:data.OrderId,PaymentId:String(1000+bank.size),TerminalKey:terminal,Success:true,
+    ErrorCode:'0',Status:'NEW',Amount:data.Amount,PaymentURL:'https://securepay.tinkoff.ru/'+data.OrderId};
+  bank.set(payment.PaymentId,payment);
+  return JSON.stringify(payment);
+}).persist();
+mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/GetState',method:'POST'}).reply(200,req=>{
+  const data=JSON.parse(req.body);
+  assert.equal(data.Token,sign(data));
+  return JSON.stringify(bank.get(data.PaymentId));
+}).persist();
+mock.get('https://api.resend.com').intercept({path:'/emails',method:'POST'}).reply(200,req=>{
+  mail.push(JSON.parse(req.body));
+  return JSON.stringify({id:randomUUID()});
+}).persist();
+
+const app=await createTestApp({fetchMock:mock,bindings:{
+  AUTH_PUBLIC_URL:origin,EMAIL_FROM:'Criterion <fixture@example.test>',RESEND_API_KEY:'synthetic-mail-key',
+  TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_PUBLIC_URL:origin,
+  TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',
+  TBANK_PAYMENT_OBJECT:'intellectual_activity',
+}});
+const db=app.database();
+const account=address=>db.prepare('SELECT * FROM accounts WHERE email=?').bind(address).first();
+const docOwner=id=>db.prepare('SELECT owner FROM documents WHERE id=?').bind(id).first().owner;
+const orderFor=id=>db.prepare('SELECT id,owner,payment_id,status FROM payment_orders WHERE document_id=?').bind(id).first();
+const registration=id=>db.prepare('SELECT * FROM checkout_emails WHERE order_id=?').bind(id).first();
+const cookieFrom=response=>response.headers.get('set-cookie')?.split(';')[0];
+let checks=0;
+async function request(path,cookie='',body,status=200,headers={}){
+  const response=await app.dispatchFetch(origin+path,{
+    method:body?'POST':'GET',headers:{Origin:origin,cookie,'content-type':'application/json',...headers},
+    body:body?JSON.stringify(body):undefined,
+  });
+  assert.ok([status].flat().includes(response.status),path+' returned '+response.status+', expected '+status);
+  checks++;
+  return response;
+}
+async function draft(marker){
+  const response=await request('/api/documents','',{mode:'form',kind:'services'},201,{'X-Criterion-Guest':'1'});
+  const cookie=cookieFrom(response), doc=await response.json();
+  assert.ok(cookie?.startsWith('__Host-criterion_guest='));
+  const documentId=doc.id, owner=docOwner(documentId);
+  assert.match(owner,/^guest:/);
+  const data=JSON.parse(db.prepare('SELECT body FROM documents WHERE id=?').bind(documentId).first().body);
+  data.sections=[{id:'subject',title:'Предмет договора',content:marker}];
+  data.stage='review';
+  db.prepare("UPDATE documents SET body=?,stage='review' WHERE id=?").bind(JSON.stringify(data),documentId).run();
+  const workspace=await (await request('/api/workspace',cookie)).json();
+  assert.equal(workspace.user,null);
+  const choice={documentId,packageId:'contract',offerKey:workspace.packages.contract.offerKey};
+  await request('/api/payments/package',cookie,{...choice,acknowledge:true});
+  return {cookie,owner,documentId,choice,path:'/api/documents/'+documentId};
+}
+async function exportWord(path,cookie,marker){
+  const response=await request(path+'/export?format=docx',cookie);
+  assert.match(response.headers.get('content-type'),/wordprocessingml\.document/);
+  const bytes=Buffer.from(await response.arrayBuffer());
+  assert.equal(bytes.readUInt32LE(0),0x04034b50);
+  assert.ok(bytes.includes(Buffer.from(marker)));
+  return bytes;
+}
+
+try{
+  const first=await draft('PRIVATE_FIRST_ORDER');
+  const second=await draft('PRIVATE_SECOND_ORDER');
+  const checkout={...first.choice,receiptEmail:email};
+  await request(first.path+'/export?format=docx',first.cookie,undefined,402);
+  await request('/api/payments/checkout',first.cookie,first.choice,400);
+  await request('/api/payments/checkout',second.cookie,checkout,[401,403,404]);
+  assert.equal(bank.size,0);
+
+  const started=await request('/api/payments/checkout',first.cookie,checkout);
+  assert.ok(!cookieFrom(started)?.startsWith('__Host-criterion_session='));
+  const customer=account(email);
+  assert.ok(customer);
+  assert.equal(customer.email_verified_at,null);
+  for(const field of ['password_hash','salt','recovery_hash'])assert.equal(customer[field],'');
+  const order=orderFor(first.documentId), saved=registration(order.id);
+  assert.equal(order.status,'NEW');
+  assert.equal((await started.json()).document.billing.activePayment.deliveryEmail,email);
+  await request('/api/payments/checkout',first.cookie,{...checkout,receiptEmail:'changed@example.test'},409);
+  assert.equal(account('changed@example.test'),null);
+  assert.equal(registration(order.id).email,email);
+  assert.equal(order.owner,first.owner);
+  assert.equal(saved.account_id,customer.id);
+  assert.equal(saved.email,email);
+  const retry=await request('/api/payments/checkout',first.cookie,checkout);
+  assert.equal((await retry.json()).paymentUrl,bank.get(order.payment_id).PaymentURL);
+  assert.equal(bank.size,1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_orders').first().n,1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM sessions').first().n,0);
+  assert.equal((await (await request('/api/auth',first.cookie)).json()).user,null);
+  assert.equal(mail.length,0);
+
+  // The old claim path cannot switch a reserved guest order to an unrelated account.
+  const existingId='other-client', secretToken='c'.repeat(64), customerCookie='__Host-criterion_session='+secretToken;
+  db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,email_verified_at,created_at) VALUES(?,?,?,?,?,?,?)')
+    .bind(existingId,existingEmail,'credential','salt','recovery',Date.now(),Date.now()).run();
+  db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)')
+    .bind(digest(secretToken),existingId,Date.now()+600000).run();
+  const previous=account(existingEmail);
+  db.prepare("UPDATE accounts SET status='blocked' WHERE id=?").bind(existingId).run();
+  await request('/api/payments/checkout',second.cookie,{...second.choice,receiptEmail:existingEmail},409);
+  assert.equal(bank.size,1);
+  assert.equal(orderFor(second.documentId),null);
+  db.prepare("UPDATE accounts SET status='active' WHERE id=?").bind(existingId).run();
+  await request('/api/documents',customerCookie+'; '+first.cookie,{id:first.documentId},404,{'X-Criterion-Claim':'1'});
+  assert.equal(docOwner(first.documentId),first.owner);
+  await request(first.path,customerCookie,undefined,404);
+  await request(first.path+'?preview=1',second.cookie,undefined,[401,403,404]);
+  await request('/api/payments/status',second.cookie,{documentId:first.documentId},[401,403,404]);
+
+  // A known email may receive a new purchase, but typing it must not grant an account session.
+  const known=await request('/api/payments/checkout',second.cookie,{...second.choice,receiptEmail:existingEmail});
+  assert.ok(!cookieFrom(known)?.startsWith('__Host-criterion_session='));
+  assert.deepEqual(account(existingEmail),previous);
+  assert.equal(registration(orderFor(second.documentId).id).account_id,existingId);
+  assert.equal((await (await request('/api/workspace',second.cookie)).json()).user,null);
+  assert.equal(mail.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM accounts').first().n,2);
+
+  const payment=bank.get(order.payment_id);
+  payment.Status='CONFIRMED';
+  const notice={...payment};
+  delete notice.PaymentURL;
+  notice.Token=sign(notice);
+  const confirmation=await app.dispatchFetch(origin+'/api/payments/tbank/notification',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(notice),
+  });
+  assert.equal(confirmation.status,200);
+  assert.equal(await confirmation.text(),'OK');
+  const status=await (await request('/api/payments/status',first.cookie,{documentId:first.documentId})).json();
+  assert.equal(status.status,'CONFIRMED');
+  assert.equal(status.document.billing.locked,false);
+  const bytes=await exportWord(first.path,first.cookie,'PRIVATE_FIRST_ORDER');
+  await request(first.path+'/export?format=docx',second.cookie,undefined,[401,403,404]);
+  await request(first.path+'/export?format=docx',customerCookie,undefined,404);
+  assert.equal(account(email).email_verified_at,null);
+  assert.equal((await (await request('/api/workspace',first.cookie)).json()).user,null);
+  assert.equal(docOwner(first.documentId),first.owner);
+
+  // The receipt can arrive before or after this link. Only the login message carries the fragment.
+  await request('/api/auth/link','',{action:'request',email});
+  const message=mail.find(m=>m.to.includes(email)&&m.text?.includes('/auth#action=login&token='));
+  const token=message?.text.match(/\/auth#action=login&token=([a-f0-9]{64})/)?.[1];
+  assert.ok(token);
+  const loggedIn=await request('/api/auth/link','',{action:'consume',token});
+  const session=cookieFrom(loggedIn);
+  assert.ok(session?.startsWith('__Host-criterion_session='));
+  assert.ok(account(email).email_verified_at);
+  assert.equal(docOwner(first.documentId),customer.id);
+  assert.equal(orderFor(first.documentId).owner,customer.id);
+  assert.equal(docOwner(second.documentId),second.owner);
+  const workspace=await (await request('/api/workspace',session)).json();
+  assert.deepEqual(workspace.documents.map(d=>d.id),[first.documentId]);
+  assert.ok((await exportWord(first.path,session,'PRIVATE_FIRST_ORDER')).equals(bytes));
+  await request(first.path,first.cookie,undefined,[401,403,404]);
+  await request(first.path+'/export?format=docx',first.cookie,undefined,[401,403,404]);
+  assert.ok(!app.logs().includes(email)&&!app.logs().includes(token));
+  console.log('Guest checkout passed: '+checks+' local HTTP checks with mocked bank and mail. Paid Word access, identity isolation and transfer verified.');
+}finally{
+  await app.dispose();
+}

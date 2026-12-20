@@ -1,3 +1,6 @@
+import {syncVerifiedPurchases} from '../../../lib/criterion/checkout-email';
+import {mailConfig} from '../../../lib/criterion/email-tokens';
+import {mailReady} from '../../../lib/criterion/mail';
 import {adminRoles} from '../../../lib/criterion/admin-access';
 import {aiContentEnabled} from '../../../lib/criterion/ai-policy';
 import {packageAvailability,latestServiceOrderSummaries} from '../../../lib/criterion/service-orders';
@@ -11,7 +14,8 @@ export const GET = apiRoute('/api/workspace', async () => {
  const user=await getAccount();const ai=aiContentEnabled(runtime());
  const aiPaused=Boolean(runtime().OPENAI_API_KEY?.trim())&&!ai;
  const paymentTestMode=Boolean(runtime().TBANK_TERMINAL_KEY?.trim().endsWith('DEMO'))||runtime().TBANK_API_URL==='https://rest-api-test.tinkoff.ru/v2/';
- if(!user)return json({user:null,ai,aiPaused,packages:packageAvailability(),documents:[],materials:{prompt:'',template:'',sources:''}});
+ if(!user)return json({user:null,ai,aiPaused,paymentsReady:checkoutReady(runtime())&&mailReady(mailConfig()),paymentTestMode,packages:packageAvailability(),documents:[],materials:{prompt:'',template:'',sources:''}});
+ if(user.emailVerified)syncVerifiedPurchases(user.userId);
  const docs=await getDb().select({id:documents.id,title:documents.title,kind:documents.kind,stage:documents.stage,isTest:documents.isTest,billingState:documents.billingState,selectedPackage:documents.selectedPackage,updatedAt:documents.updatedAt,revision:documents.revision}).from(documents).where(eq(documents.owner,user.userId)).orderBy(desc(documents.updatedAt)).limit(200);
  const orders=await latestServiceOrderSummaries(docs.map(doc=>doc.id), user.userId);
  const roles=adminRoles(user.userId);

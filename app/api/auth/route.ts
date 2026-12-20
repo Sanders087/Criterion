@@ -1,3 +1,5 @@
+import {clearGuestCookie} from '../../../lib/criterion/guest';
+import {attachPaidGuestOrders} from '../../../lib/criterion/checkout-email';
 import { recordServerGoal } from '../../../lib/server/metrika-goals';
 import { metrikaClientId } from '../../../lib/metrika-purchases.mjs';
 import {checkLimit} from '../../../lib/criterion/rate-limit';
@@ -20,7 +22,7 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
  const intent=z.object({action:z.enum(['register','login','logout','recover'])}).parse(body);
  const data=z.object({action:z.enum(['register','login','logout','recover']),email:z.string().trim().email().max(254).optional(),password:z.string().max(256).optional(),recoveryCode:z.string().max(100).optional(),linkLegacy:z.boolean().optional()}).parse(intent.action==='logout'?{action:'logout'}:body);
  const now=Date.now();
- if(data.action==='logout'){const token=sessionToken(request.headers);if(token)await env.DB!.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(token)).run();return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0),'Cache-Control':'no-store'}})}
+ if(data.action==='logout'){const token=sessionToken(request.headers);if(token)await env.DB!.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(token)).run();const response=json({ok:true});response.headers.append('Set-Cookie',sessionCookie('',0));response.headers.append('Set-Cookie',clearGuestCookie());return response}
  const email=data.email?.toLowerCase();if(!email||!data.password)throw new HttpError(400,'Введите email и пароль.');
  // Atomic fixed-window limits, per IP and email. No secrets are stored in limit keys.
  const ip=clientAddress(request);
@@ -56,6 +58,7 @@ export const POST = apiRoute('/api/auth', async (request:Request) => {
  const token=randomToken();
  if(!insertCredentialSession(env.DB,account,await digest(token),now+14*86400000))throw new HttpError(401,'Не удалось начать сеанс. Войдите ещё раз.');
  await env.DB!.batch([env.DB!.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(now),env.DB!.prepare('DELETE FROM auth_limits WHERE expires_at<=?').bind(now)]);
+ if(data.action==='login')env.DB.writeTransaction(()=>attachPaidGuestOrders(account!.id));
  let verificationSent=false;
  if(data.action==='register') await mailRequest('verify',async () => {
   if(!mailReady(mailConfig())){skipMail('verify',true);return;}

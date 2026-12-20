@@ -24,9 +24,13 @@ function deliveryError(code: DeliveryCode, stage: 'configuration' | 'provider_re
 }
 export async function sendAuthMail(config:MailConfig,to:string,purpose:'verify'|'reset',token:string,idempotencyKey:string,transport:typeof fetch=fetch){
  if(!mailReady(config))throw deliveryError('MAIL_CONFIG_INVALID','configuration');
- const message=authMessage(purpose,config.AUTH_PUBLIC_URL!,token,to),replyTo=config.EMAIL_REPLY_TO?.trim();
+ return sendTextMail(config,to,authMessage(purpose,config.AUTH_PUBLIC_URL!,token,to),idempotencyKey,transport);
+}
+export async function sendTextMail(config:MailConfig,to:string,message:{subject:string;text:string},idempotencyKey:string,transport:typeof fetch=fetch){
+ if(!mailReady(config))throw deliveryError('MAIL_CONFIG_INVALID','configuration');
+ const replyTo=config.EMAIL_REPLY_TO?.trim();
  let response: Response;
- try { response=await transport('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${config.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':idempotencyKey},body:JSON.stringify({from:config.EMAIL_FROM,to:[to],...(replyTo?{reply_to:replyTo}:{}),...message}),signal:AbortSignal.timeout(12000)});
+ try { response=await transport('https://api.resend.com/emails',{method:'POST',redirect:'error',headers:{Authorization:`Bearer ${config.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':idempotencyKey},body:JSON.stringify({from:config.EMAIL_FROM,to:[to],...(replyTo?{reply_to:replyTo}:{}),subject:message.subject,text:message.text}),signal:AbortSignal.timeout(12000)});
  } catch(cause) { throw deliveryError('MAIL_OUTCOME_UNKNOWN','provider_request',cause); }
  if(!response.ok){
   await response.body?.cancel().catch(() => {});

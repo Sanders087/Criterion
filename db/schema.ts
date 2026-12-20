@@ -11,7 +11,7 @@ export const accounts = sqliteTable('accounts', {id:text('id').primaryKey(), ema
   status:text('status', {enum:['active','blocked','archived']}).notNull().default('active'),
   managementVersion:integer('management_version').notNull().default(0)},
   t => [check('accounts_status_values',sql`${t.status} IN ('active','blocked','archived')`)]);
-export const sessions = sqliteTable('sessions', {tokenHash:text('token_hash').primaryKey(), accountId:text('account_id').notNull(), expiresAt:integer('expires_at').notNull()}, t=>[index('sessions_account').on(t.accountId)]);
+export const sessions = sqliteTable('sessions', {loginMethod:text('login_method',{enum:['password','email']}).notNull().default('password'),tokenHash:text('token_hash').primaryKey(), accountId:text('account_id').notNull(), expiresAt:integer('expires_at').notNull()}, t=>[index('sessions_account').on(t.accountId)]);
 export const authLimits = sqliteTable('auth_limits', {key:text('key').primaryKey(), count:integer('count').notNull(), expiresAt:integer('expires_at').notNull()});
 
 export const emailTokens = sqliteTable('email_tokens', {tokenHash:text('token_hash').primaryKey(), accountId:text('account_id').notNull(), email:text('email').notNull(), purpose:text('purpose').notNull(), credentialHash:text('credential_hash').notNull(), expiresAt:integer('expires_at').notNull(), claim:text('claim')},t=>[index('email_tokens_account').on(t.accountId)]);
@@ -117,3 +117,19 @@ export const adminTemplateVersions = sqliteTable('admin_template_versions', {
 }, t => [uniqueIndex('admin_template_kind_version').on(t.kind,t.version)]);
 
 export const metrikaPayments=sqliteTable('metrika_payments',{orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),clientId:text('client_id'),state:text('state').notNull().default('pending'),updatedAt:integer('updated_at').notNull()},t=>[index('metrika_payments_active').on(t.orderId).where(sql`client_id IS NOT NULL`),check('metrika_payment_state',sql`${t.state} IN ('pending','sending','sent','uncertain','rejected','expired')`)]);
+
+// A checkout email never grants a session. Only a redeemed link proves mailbox control.
+export const loginLinks = sqliteTable('login_links', {
+  tokenHash:text('token_hash').primaryKey(),
+  email:text('email').notNull(),
+  accountId:text('account_id').references(()=>accounts.id,{onDelete:'cascade'}),
+  credentialHash:text('credential_hash'),
+  managementVersion:integer('management_version'),
+  expiresAt:integer('expires_at').notNull(),
+},t=>[index('login_links_email').on(t.email),index('login_links_expiry').on(t.expiresAt)]);
+
+export const checkoutEmails = sqliteTable('checkout_emails', {
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  accountId:text('account_id').notNull(),
+  email:text('email').notNull(),
+},t=>[index('checkout_emails_account').on(t.accountId)]);

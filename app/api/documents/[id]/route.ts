@@ -39,7 +39,8 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  const raw=await readBody(req);const data=schema.parse(raw);const db=getDb();
  const [row]=await db.select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));if(!row)throw new HttpError(404,'Документ не найден.');
  if(owner.startsWith('guest:')){
-   if(!['message','generate','save','delete'].includes(data.action))throw new HttpError(402,'Для правок нужна оплата.');
+   if(row.billingState==='paid'&&data.action==='delete')throw new HttpError(403,'Для удаления войдите в личный кабинет.');
+   if(!hasAccess(row.billingState)&&!['message','generate','save','delete'].includes(data.action))throw new HttpError(402,'Для правок нужна оплата.');
    if(['message','generate'].includes(data.action))await guestLimit(req,data.action);
  }
  if(row.revision!==data.revision)throw new HttpError(409,'Документ изменён в другой вкладке. Откройте его заново, чтобы не потерять изменения.');

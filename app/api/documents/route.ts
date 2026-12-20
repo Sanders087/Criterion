@@ -23,7 +23,10 @@ export const POST = apiRoute('/api/documents', async (req:Request) => {
      if(existing)return json(presentContract(existing));
      throw new HttpError(404,'Черновик не найден.');
    }
-   const [claimed]=await getDb().update(documents).set({owner:account.userId}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.billingState,'unpaid'),or(isNull(documents.lockToken),lt(documents.lockUntil,Date.now())),sql`EXISTS (SELECT 1 FROM accounts WHERE id=${account.userId} AND status='active')`)).returning();
+   // A bank reference is pinned to its original owner until verified mailbox sign-in.
+   if(getDatabase().prepare('SELECT 1 FROM payment_orders WHERE document_id=? AND active_document IS NOT NULL').bind(id).first())
+     throw new HttpError(409,'Откройте заказ через почту, указанную при оплате.');
+   const [claimed]=await getDb().update(documents).set({owner:account.userId}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.billingState,'unpaid'),or(isNull(documents.lockToken),lt(documents.lockUntil,Date.now())),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE document_id=${id} AND active_document IS NOT NULL)`,sql`EXISTS (SELECT 1 FROM accounts WHERE id=${account.userId} AND status='active')`)).returning();
    if(!claimed)throw new HttpError(409,'Не удалось сохранить черновик. Повторите попытку.');
    return json(presentContract(claimed));
  }

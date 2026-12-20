@@ -397,7 +397,7 @@ try{
   assert.ok(guestPreview.every(s=>s.content.startsWith('PRIVATE-GENERATED-')));
   await request(draftPath+'?preview=1','GET',undefined,404);
   await request(draftPath+'?preview=1','GET',undefined,401,{cookie:''});
-  await request(draftPath+'/export?format=txt','GET',undefined,401,guest);
+  await request(draftPath+'/export?format=txt','GET',undefined,402,guest);
   await request(draftPath,'PATCH',{action:'finalize',revision:generated.revision},402,guest);
   await request('/api/documents','POST',{id:draft.id},401,{...guest,'X-Criterion-Claim':'1'});
   await request('/api/documents','POST',{id:draft.id},404,{'X-Criterion-Claim':'1'});

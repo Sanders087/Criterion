@@ -113,6 +113,13 @@
       "when": 1797536604904,
       "tag": "0015_metrika_client_retention",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797768327559,
+      "tag": "0016_email_login",
+      "breakpoints": true
     }
   ]
 }

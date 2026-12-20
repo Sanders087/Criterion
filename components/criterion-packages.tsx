@@ -24,6 +24,7 @@ export function PackageCheckout({doc,guest=false,checking=false,comparing,onComp
  const selected=packageById(doc.selectedPackage),refunded=doc.billing?.state==='refunded';
  const verifying=Boolean(checking||doc.billing?.checkRequired);
  const active=doc.billing?.activePayment;
+ const address=active?.deliveryEmail??receiptEmail??email;
  const differentPayment=Boolean(active&&active.packageId!==selected?.id);
  const snapshot=active&&!differentPayment&&doc.order?.snapshot.id===active.packageId ? doc.order.snapshot : undefined;
  const test=doc.billing?.testOrder;
@@ -54,7 +55,16 @@ export function PackageCheckout({doc,guest=false,checking=false,comparing,onComp
   {(!selected||comparing)?<><h2>Как вы хотите получить договор?</h2><p>Во все пакеты входит договор на основе шаблонов из более чем десятилетней юридической практики Андрея Витько.</p><PackageCards availability={availability} selected={doc.selectedPackage} disabled={busy||!confirmed} onSelect={async id=>{if(await onSelect(id))onCompare(false)}}/></>:<div data-guide="order-confirmation" className="order-confirmation"><span className="eyebrow">ПРОВЕРЬТЕ ЗАКАЗ</span><h2>{snapshot?.name||selected.name}</h2><ul>{(snapshot?.contents||packageContents(selected)).map(t=><li key={t}>{t}</li>)}</ul><p>Копирование текста, ручные правки и скачивание Word / TXT. Две ИИ-операции после оплаты.</p><div className="order-terms">{(snapshot?.terms||availability?.[selected.id].terms||[]).map(t=><p key={t}>{t}</p>)}</div><p className="package-price">Итого: {rubles(snapshot?.amount||selected.amount)}</p><p>Разовая оплата за один договор. Без подписки и автоматического продления.</p><button className="text-button" disabled={busy} onClick={()=>onCompare(true)}>Сменить пакет</button>
    {!snapshot&&availability&&!availability[selected.id].available&&<p role="status">Продажа этого пакета приостановлена. Нажмите «Сменить пакет», чтобы выбрать доступный вариант.</p>}
    {testMode&&<p role="status">Тестовый режим Т-Банка. Только тестовая карта.</p>}
-   {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();onPay((receiptEmail??email).trim(),selected.id,snapshot?doc.order?.id:undefined)}}><label className="receipt-email">Email для чека<input type="email" name="receiptEmail" autoComplete="email" maxLength={64} required value={receiptEmail??email} disabled={busy} onChange={e=>setReceiptEmail(e.target.value)}/></label><button className="button primary full" disabled={busy||!ready||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button></form>}
+   {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();onPay(address.trim(),selected.id,snapshot?doc.order?.id:undefined)}}>
+    <label className="receipt-email">
+      {guest?'На какой адрес отправить готовый договор?':'Email для чека'}
+      <input type="email" name="receiptEmail" autoComplete="email" inputMode="email" placeholder="name@example.ru"
+        maxLength={64} required value={address} disabled={busy} readOnly={Boolean(active?.deliveryEmail)}
+        onChange={e=>setReceiptEmail(e.target.value)}/>
+    </label>
+    {guest&&<p className="muted">{active?.deliveryEmail?'Адрес закреплён за открытым платежом.':'Проверьте адрес перед оплатой. На него придут договор и чек. Позже вы сможете войти в кабинет по ссылке из письма.'}</p>}
+    <button className="button primary full" disabled={busy||!ready||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button>
+   </form>}
   </div>}
   {active&&(differentPayment||comparing)?<div className="order-terms">
     <h3>Открытый платёж за пакет «{active.name}»</h3>
@@ -63,8 +73,8 @@ export function PackageCheckout({doc,guest=false,checking=false,comparing,onComp
       <a className="text-button" href={active.url} target="_blank" rel="noopener noreferrer">Открыть в банке платёж за «{active.name}»</a></>
       :<p>Банк ещё не подтвердил состояние платежа. Нажмите «Проверить оплату».</p>}
   </div>:verifying&&<p role="status">{uncertainPayment}</p>}
-  {!guest&&!ready&&<p className="muted" role="status">Оплата пока недоступна. Черновик сохранён — вернитесь к нему позже.</p>}
-  {!guest&&<><button data-guide="check-payment" className="button secondary" disabled={busy} onClick={onCheck}>Проверить оплату</button><p className="muted">Правки и скачивание откроются после подтверждения оплаты банком. Возврат на сайт сам по себе не означает успешную оплату.</p></>}
+  {(!guest||selected)&&!ready&&<p className="muted" role="status">Оплата пока недоступна. Черновик сохранён — вернитесь к нему позже.</p>}
+  {(!guest||active||verifying)&&<><button data-guide="check-payment" className="button secondary" disabled={busy} onClick={onCheck}>Проверить оплату</button><p className="muted">Правки и скачивание откроются после подтверждения оплаты банком. Возврат на сайт сам по себе не означает успешную оплату.</p></>}
  </section>;
 }
 export function OrderResults({order,busy,onAccept,onRefresh}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void;onRefresh:()=>void}){

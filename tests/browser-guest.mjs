@@ -6,13 +6,17 @@ import {createTestApp,createFetchMock} from './node-app.mjs';
 const moduleName=process.env.PLAYWRIGHT_MODULE||'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(resolve(moduleName)).href:moduleName);
 // Both the site and the analytics endpoint are simulated. No live credentials.
-const origin='https://criterion.andreyvitko.com', goals=[];
+const origin='https://criterion.andreyvitko.com', goals=[],sent=[];
 const mock=createFetchMock();
 mock.get('https://mc.yandex.ru').intercept({path:'/collect',method:'POST'}).reply(200,req=>{
  goals.push(Object.fromEntries(new URLSearchParams(req.body)));
  return '<!-- OK -->';
 }).persist();
+mock.get('https://api.resend.com').intercept({path:'/emails',method:'POST'}).reply(200,req=>{
+ sent.push(JSON.parse(req.body));return JSON.stringify({id:crypto.randomUUID()});
+}).persist();
 const app=await createTestApp({fetchMock:mock,bindings:{
+ RESEND_API_KEY:'fixture-mail',EMAIL_FROM:'Criterion <mail@example.test>',
  AUTH_PUBLIC_URL:origin,METRIKA_MEASUREMENT_TOKEN:'test-only',CRITERION_GUEST_CLEANUP_ENABLED:'true'
 }});
 const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE||undefined});
@@ -60,34 +64,39 @@ try{
  assert.equal(await page.getByText(/Оплата пока недоступна/).count(),0);
  await page.locator('.terms-confirm input').check();
  await page.getByRole('button',{name:'Выбрать пакет',exact:true}).first().click();
- const auth=page.getByRole('dialog');
- await auth.getByRole('button',{name:'Закрыть вход и регистрацию'}).click();
- await paper.getByText('Последний абзац').waitFor();
- assert.equal(new URL(page.url()).searchParams.get('document'),id);
- await page.getByRole('button',{name:'Выбрать пакет',exact:true}).first().click();
- if(register){
-   await auth.getByRole('tab',{name:'Регистрация'}).click();
-   await auth.getByLabel('Email',{exact:true}).fill('guest@example.test');
-   await auth.getByLabel('Пароль',{exact:true}).fill('Guest-Strong-Password-2026');
-   await auth.getByRole('button',{name:'Создать аккаунт',exact:true}).click();
-   await auth.getByRole('checkbox').check();
-   await auth.getByRole('button',{name:/Перейти к документам|Продолжить/}).click();
- }else{
- await auth.locator('input[type=email]').fill('review@example.test');
- await auth.locator('input[type=password]').fill('Review-Strong-Password-2026');
- await auth.getByRole('button',{name:'Войти',exact:true}).click();
- }
  await page.locator('.order-confirmation').waitFor();
+ const address=page.getByLabel('На какой адрес отправить готовый договор?');
+ await address.fill(register?'new@example.test':'review@example.test');
+ assert.equal(await page.locator('input[type=password]').count(),0);
+ await page.getByRole('button',{name:'Сменить пакет'}).click();
+ await page.locator('.package-card').first().getByRole('button').click();
+ assert.equal(await address.inputValue(),register?'new@example.test':'review@example.test');
  const saved=app.database().prepare('SELECT owner,selected_package FROM documents WHERE id=?').bind(id).first();
  assert.equal(saved.selected_package,'contract');
- assert.ok(!saved.owner.startsWith('guest:'));
+ assert.ok(saved.owner.startsWith('guest:'));
  assert.equal(goals.filter(hit=>hit.ea==='contract_created').length,initial+1);
  for(const goal of goals){
    assert.deepEqual(Object.keys(goal).sort(),['cid','dl','ea','et','ms','t','tid']);
    assert.equal(goal.dl,origin+'/');
    assert.ok(!JSON.stringify(goal).includes(id));
  }
- console.log(register?'Mobile registration OK':'Guest preview and login OK');
+ // Verify the self-service login in a fresh user flow with the provider intercepted.
+ await page.goto(origin+'/auth');
+ if(register)await page.getByRole('tab',{name:'Регистрация',exact:true}).click();
+ await page.getByRole('button',{name:register?'Создать аккаунт без пароля':'Войти без пароля',exact:true}).click();
+ await page.getByLabel('Email',{exact:true}).fill(register?'new@example.test':'passwordless@example.test');
+ await page.getByRole('button',{name:'Отправить ссылку'}).click();
+ await page.getByRole('heading',{name:'Проверьте почту'}).waitFor();
+ const link=sent.at(-1).text.match(/https:\/\/[^\s]+\/auth#action=login&token=[0-9a-f]{64}/)?.[0];
+ assert.ok(link);
+ if(register)await page.goto(origin+'/?screen=home');
+ await page.goto(link);
+ const redeem=page.getByRole('button',{name:'Войти по ссылке',exact:true});
+ await redeem.waitFor();
+ assert.equal(new URL(page.url()).hash,'');
+ await redeem.click();
+ await page.waitForURL(origin+'/documents');
+ console.log(register?'Mobile email registration OK':'Desktop guest checkout and email login OK');
  }catch(e){console.log('Guest flow failed during',register?'registration':'login');throw e}
  await context.close();
  }
@@ -100,5 +109,5 @@ try{
  db.prepare('UPDATE documents SET created_at=?').bind(new Date(Date.now()-86401000).toISOString()).run();
  assert.equal((await draftRequest()).status,201);
  assert.equal(db.prepare('SELECT count(*) AS n FROM documents WHERE id=?').bind(old.id).first().n,0);
- assert.equal(db.prepare("SELECT count(*) AS n FROM documents WHERE owner NOT LIKE 'guest:%'").first().n,2);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM documents WHERE owner LIKE 'guest:%'").first().n,1);
 }finally{await browser.close();await app.dispose()}

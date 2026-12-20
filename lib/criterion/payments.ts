@@ -1,3 +1,4 @@
+import {registerCheckout} from './checkout-email';
 import { recordServerGoal } from '../server/metrika-goals';
 import {rememberMetrikaPayment} from '../metrika-payments.mjs';
 import {env} from '../runtime';
@@ -46,7 +47,10 @@ export async function presentPaymentDocument(row:DocumentRow, owner:string) {
     .bind(row.id,owner).first<{packageId:PackageId;name:string;url:string|null}>();
   if (active) {
     const url = paymentUrl(active.url);
-    document.billing.activePayment = {packageId:active.packageId,name:active.name,url};
+    const deliveryEmail=owner.startsWith('guest:')?database().prepare(`SELECT c.email FROM payment_orders p
+      JOIN checkout_emails c ON c.order_id=p.id WHERE p.active_document=? AND p.owner=?`)
+      .bind(row.id,owner).first<{email:string}>()?.email:undefined;
+    document.billing.activePayment = {packageId:active.packageId,name:active.name,url,deliveryEmail};
     if (!url) document.billing.checkRequired = true;
   }
   return document;
@@ -307,6 +311,10 @@ export async function checkout(documentId:string,owner:string,email:string,packa
   if(existing){
     return withPaymentOrder(existing.operation_id,async()=>{
       diagnostic('payment.checkout_started');
+      if(owner.startsWith('guest:')){
+        const contact=database().prepare('SELECT email FROM checkout_emails WHERE order_id=?').bind(existing.id).first<{email:string}>();
+        if(!contact||contact.email!==email.toLowerCase())throw new PaymentError(409,'Для открытого платежа уже указан адрес. Сначала проверьте состояние оплаты.');
+      }
       if(existing.package_id!==packageId)throw new PaymentError(409,'Дождитесь закрытия предыдущей оплаты и проверьте её статус.');
       await checkOrder(existing,deadline);
       const order=(await orderById(existing.id))!;
@@ -349,18 +357,21 @@ async function createPayment(id:string,operationId:string,documentId:string,owne
     throw error;
   }
   const db=database();
+  let registered=false;
   const snapshot=db.writeTransaction(() => {
     const offer=quotedPackage(packageId,offerKey);
     if (offer instanceof HttpError) return offer;
     const created=db.prepare("INSERT OR IGNORE INTO payment_orders (id,operation_id,document_id,owner,active_document,amount,terminal_key,status,status_rank,created_at,updated_at,checked_at,package_snapshot) SELECT ?,?,id,owner,id,?,?,'INITIALIZING',0,?,?,0,? FROM documents WHERE id=? AND owner=? AND is_test=0 AND billing_state='unpaid' AND selected_package=? AND (lock_until IS NULL OR lock_until<?)")
       .bind(id,operationId,offer.amount,terminalKey,now,now,JSON.stringify(offer),documentId,owner,offer.id,now).run('payment.create_order');
     if(created.meta.changes!==1)return new PaymentError(409,'Платёж уже создаётся. Нажмите «Проверить оплату».');
+    registered=registerCheckout(id,owner,email,now);
     if (clientId) db.prepare('INSERT INTO metrika_purchases(order_id,client_id,transaction_id,created_at) VALUES(?,?,?,?)')
       .bind(id,clientId,crypto.randomUUID(),now).run();
     rememberMetrikaPayment(db,id,clientId);
     return offer;
   });
   if (snapshot instanceof Error) throw snapshot;
+  if(registered)void recordServerGoal('registration_complete',clientId);
   diagnostic('payment.order_created');
   diagnostic('payment.init_started');
   const started = performance.now();

@@ -8,4 +8,16 @@
 .auth-embedded .auth-dialog-close { position: absolute; right: 12px; top: 10px; width: 36px; height: 36px; }
 .auth-tabs [role=tab]:focus-visible, .auth-password-toggle:focus-visible, .auth-dialog-close:focus-visible { outline: 2px solid var(--accent, #6fb6ff); outline-offset: 2px; }
 .auth-embedded .recovery-code { color: #d8eaff; background: #091321; }
+.auth-card .auth-link-choice,
+.auth-link-panel .button { min-height: 46px; white-space: normal; line-height: 1.4; }
+.auth-link-choice svg,
+.auth-link-panel svg { flex-shrink: 0; }
+.auth-divider { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: var(--muted); font-size: 13px; }
+.auth-divider::before,
+.auth-divider::after { content: ''; height: 1px; background: var(--line); flex: 1; }
+.auth-link-panel .auth-link-address { color: var(--accent-light); font-weight: 600; overflow-wrap: anywhere; }
+.auth-link-panel .button + .button { margin-top: 12px; }
+.auth-link-panel .text-button { display: block; margin-inline: auto; }
+.auth-link-panel .button:focus-visible,
+.auth-card .auth-link-choice:focus-visible { outline: 2px solid var(--accent-light); outline-offset: 3px; }
 @media (max-width: 500px) { .auth-embedded .auth-card { padding: 36px 22px 24px; } }

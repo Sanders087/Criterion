@@ -38,7 +38,8 @@ function readState(path, hasAdmin = false) {
   try {
     const state = {
       accounts: db.prepare('SELECT id,email,password_hash,salt,recovery_hash,created_at,email_verified_at FROM accounts').all(),
-      sessions: db.prepare('SELECT * FROM sessions').all(),
+      // Upgrading a password-only release must preserve each session as a password session.
+      sessions: db.prepare('SELECT * FROM sessions').all().map(row=>({login_method:'password',...row})),
       documents: db.prepare('SELECT id,owner,body,revision,billing_state FROM documents ORDER BY id').all(),
       payments: db.prepare('SELECT id,amount,status FROM payment_orders ORDER BY id').all(),
     };
