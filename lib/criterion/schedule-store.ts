@@ -16,9 +16,9 @@ export function occupied(from:number,to:number,exceptOrder='',exceptEvent=''){
   const lower=from-gap,upper=to+duration+gap;
   return env.DB.prepare(`
     SELECT start_at AS start,end_at AS end FROM calendar_mock_events
-      WHERE end_at>? AND start_at<? AND id<>?
+      WHERE cancelled_at IS NULL AND end_at>? AND start_at<? AND id<>?
     UNION ALL SELECT start_at,start_at+? FROM consultation_bookings
-      WHERE start_at>? AND start_at<? AND order_id<>?
+      WHERE released_at IS NULL AND start_at>? AND start_at<? AND order_id<>?
     UNION ALL SELECT start,start+length FROM (
       SELECT unixepoch(p.consultation_at,'subsec')*1000 AS start,
         coalesce(nullif(json_extract(p.package_snapshot,'$.consultationMinutes'),0),60)*60000 AS length
@@ -49,7 +49,7 @@ export function schedule(reviewer:string,exceptOrder='',exceptEvent='') {
   if(!activeReviewer(reviewer))throw new HttpError(403,'Управлять расписанием может только назначенный эксперт.');
   const now=Date.now();
   const published=env.DB.prepare(`SELECT s.id,s.start_at AS start,b.status FROM consultation_slots s
-    LEFT JOIN consultation_bookings b ON b.slot_id=s.id
+    LEFT JOIN consultation_bookings b ON b.slot_id=s.id AND b.released_at IS NULL
     WHERE s.reviewer_id=? AND s.removed_at IS NULL AND s.start_at>? AND s.start_at<=?
     ORDER BY s.start_at`).bind(reviewer,now-duration,now+horizon).all().results as Slot[];
   const busy=published.length?occupied(now-duration,now+horizon,exceptOrder,exceptEvent):[];
@@ -76,7 +76,7 @@ export function changeSchedule(reviewer:string,input:{start:number;requestId:str
       }
     }else{
       const changed=db.prepare(`UPDATE consultation_slots SET removed_at=? WHERE id=? AND reviewer_id=?
-        AND NOT EXISTS(SELECT 1 FROM consultation_bookings WHERE slot_id=?)`).bind(now,input.id,reviewer,input.id).run();
+        AND NOT EXISTS(SELECT 1 FROM consultation_bookings WHERE slot_id=? AND released_at IS NULL)`).bind(now,input.id,reviewer,input.id).run();
       if(!changed.meta.changes)throw new HttpError(409,'Час уже забронирован или недоступен.');
     }
     return schedule(reviewer);

@@ -44,7 +44,7 @@ const app=await createTestApp({fetchMock:mock,bindings:{
   TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:secret,TBANK_PUBLIC_URL:origin,
   TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',
   TBANK_PAYMENT_OBJECT:'intellectual_activity',
-  CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',CRITERION_REVIEWER_ID:'operator',
+  CRITERION_ADMIN_IDS:'refund-admin',CRITERION_SERVICES_ENABLED:'true',CRITERION_ORDER_OPERATORS:'operator',CRITERION_REVIEWER_ID:'operator',
   CRITERION_SIGNATURE_TERMS:'Тестовая подпись.',CRITERION_VIDEO_TERMS:'Тестовое видео.',
   CRITERION_CONSULTATION_TERMS:'Тестовая консультация.',
 }});
@@ -242,7 +242,7 @@ try{
   assert.equal(orderFor(second.documentId).status,'NEW');
   assert.equal(delivery(orderFor(second.documentId).id),null);
   assert.ok(!mail.some(m=>m.to.includes(existingEmail)));
-  // A lost response must not block paid access. The timer retries without another bank notification.
+  // A lost provider response leaves the original Word bytes available for a later retry.
   const secondOrder=orderFor(second.documentId), key='criterion-word-'+secondOrder.id;
   bank.get(secondOrder.payment_id).Status='CONFIRMED';
   loseReplyFor=key;
@@ -265,26 +265,23 @@ try{
   assert.deepEqual(sent.to,[existingEmail]);
   assert.ok(Buffer.from(sent.attachments[0].content,'base64').includes(Buffer.from('PRIVATE_SECOND_ORDER')));
   db.prepare("UPDATE documents SET body=replace(body,'PRIVATE_SECOND_ORDER','CHANGED_AFTER_PAYMENT') WHERE id=?").bind(second.documentId).run();
-  // A partial refund leaves the document unlocked and must not drop its pending delivery.
+  // Suspend delivery while the refunded service is unknown, preserving the original Word bytes.
   const partial={...bank.get(secondOrder.payment_id),Status:'PARTIAL_REFUNDED',Amount:10000};
   delete partial.PaymentURL;
   await notify({...partial,Token:sign(partial)});
-  assert.equal(delivery(secondOrder.id).state,'pending');
+  const suspended=await (await request(second.path,second.cookie)).json();
+  assert.equal(suspended.billing.state,'refund_pending');
+  assert.equal(suspended.billing.locked,true);
+  assert.equal(suspended.order.paid,true);
+  assert.equal(suspended.order.access.pending,true);
+  assert.ok(!JSON.stringify(suspended).includes('CHANGED_AFTER_PAYMENT'));
+  await request(second.path+'/export?format=docx',second.cookie,undefined,402);
+  await request(second.path+'?preview=1',second.cookie,undefined,403);
+  await request(reviewPath,second.cookie,undefined,[402,403,404,409]);
+  const chatDuringHold=await (await request(messagePath,second.cookie)).json();
+  assert.ok(chatDuringHold.items.some(item=>item.text===chatBody.text));
+  assert.equal(delivery(secondOrder.id).cleared,0);
   db.prepare('UPDATE contract_mail SET next_at=0 WHERE order_id=?').bind(secondOrder.id).run();
-  assert.equal((await waitState(secondOrder.id,'accepted',22000)).cleared,1);
-  const retries=mail.filter(m=>m.key===key);
-  assert.equal(retries.length,2);
-  assert.ok(retries[0].attachments[0].content===retries[1].attachments[0].content,'Retry must send the original version');
-  const synced=await (await request('/api/workspace',customerCookie)).json();
-  assert.ok(synced.documents.some(d=>d.id===second.documentId));
-  await request(second.path,second.cookie,undefined,[401,403,404]);
-  await request(reviewPath,second.cookie,undefined,[401,403,404]);
-  await request(messagePath,second.cookie,undefined,[401,403,404]);
-  const afterLogin=await (await request(messagePath,customerCookie,chatBody)).json();
-  assert.equal(afterLogin.item.seq,guestMessage.item.seq);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM order_chat_mail WHERE order_id=?').bind(secondOrder.id).first().n,1);
-  const frozen=await (await request(reviewPath,customerCookie)).json();
-  assert.equal(frozen.snapshot.sections[1].content,'PRIVATE_SECOND_ORDER');
 
   // A separate receipt address on a signed-in checkout must never receive the document.
   const third=await draft('PRIVATE_SIGNED_IN_ORDER','consultation');
@@ -296,14 +293,80 @@ try{
   delete event.PaymentURL;
   loseReplyFor=thirdKey;
   await notify({...event,Token:sign(event)});
+  const sentBy=Date.now()+10000;
+  while(!mail.some(m=>m.key===thirdKey) && Date.now()<sentBy)await delay(40);
   await waitState(thirdOrder.id,'pending');
+  // A separate paid order forces an outbox pass over the already due suspended delivery.
+  assert.equal(mail.filter(m=>m.key===key).length,1);
+  assert.equal(delivery(secondOrder.id).cleared,0);
+  assert.equal(db.prepare('SELECT attempts FROM contract_mail WHERE order_id=?').bind(secondOrder.id).first().attempts,1);
   assert.deepEqual(mail.find(m=>m.key===thirdKey)?.to,[existingEmail]);
   assert.ok(!mail.some(m=>m.to.includes(receiptEmail)));
+  const consultation='/api/service-orders/'+thirdOrder.id;
+  const beforeRefund=await (await request(third.path,customerCookie)).json();
+  await request(consultation+'/review',customerCookie,{requestId:randomUUID(),number:1,revision:beforeRefund.revision});
+  await request(consultation+'/messages',customerCookie,{requestId:randomUUID(),text:'Вопрос до возврата'});
   event.Status='REFUNDED';
   await notify({...event,Token:sign(event)});
   assert.equal((await waitState(thirdOrder.id,'cancelled')).cleared,1);
   assert.equal(mail.filter(m=>m.key===thirdKey).length,1);
   await request(third.path+'/export?format=docx',customerCookie,undefined,402);
+  await request(third.path+'?preview=1',customerCookie,undefined,403);
+  await notify({...event,Token:sign(event)});
+  const closed=await (await request(third.path,customerCookie)).json();
+  assert.equal(closed.billing.state,'refunded');
+  assert.ok(!JSON.stringify(closed).includes('PRIVATE_SIGNED_IN_ORDER'));
+  const history=await (await request(consultation+'/messages',customerCookie)).json();
+  assert.equal(history.status,'refunded');
+  assert.equal(history.items.filter(item=>item.kind==='refund').length,1);
+  assert.ok(history.items.some(item=>item.text==='Вопрос до возврата'));
+  await request(consultation+'/messages',customerCookie,{requestId:randomUUID(),text:'Вопрос после возврата'});
+  await request(consultation+'/review',customerCookie,undefined,[402,403,404,409]);
+
+  const operatorToken='d'.repeat(64),adminToken='e'.repeat(64),admin='__Host-criterion_session='+adminToken;
+  db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,email_verified_at,created_at) VALUES(?,?,?,?,?,?,?)')
+    .bind('refund-admin','refund-admin@example.test','fixture','fixture','fixture',Date.now(),Date.now()).run();
+  for(const [id,value] of [['refund-admin',adminToken],['operator',operatorToken]]){
+    db.prepare('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES(?,?,?)').bind(digest(value),id,Date.now()+600000).run();
+  }
+  const accessPath='/api/admin/orders/'+secondOrder.id+'/refund-access';
+  const review=await (await request(accessPath,admin)).json();
+  assert.equal(review.pending,true);
+  assert.deepEqual(new Set(review.included),new Set(['contract','review','video']));
+  const assign={version:review.version,requestId:randomUUID(),revoked:['video'],reason:'Возврат стоимости видеоразбора',confirmed:true};
+  await request(accessPath,second.cookie,assign,[401,403]);
+  await request(accessPath,'__Host-criterion_session='+operatorToken,assign,403);
+  await request(accessPath,admin,assign,403,{Origin:'https://outside.test'});
+  assert.equal((await (await request(accessPath,admin)).json()).version,review.version);
+  db.prepare('UPDATE contract_mail SET next_at=0 WHERE order_id=?').bind(secondOrder.id).run();
+  const decision=await (await request(accessPath,admin,assign)).json();
+  assert.equal(decision.pending,false);
+  assert.deepEqual(decision.revoked,['video']);
+  // Delivery resumes from the local decision, without waiting for another bank event.
+  assert.equal((await waitState(secondOrder.id,'accepted',22000)).cleared,1);
+  await notify({...partial,Token:sign(partial)});
+  const current=await (await request(accessPath,admin)).json();
+  assert.deepEqual(current.revoked,['video']);
+  assert.equal(current.version,decision.version);
+  assert.equal(current.history.length,decision.history.length);
+  const restored=await (await request(second.path,second.cookie)).json();
+  assert.equal(restored.billing.locked,false);
+  assert.deepEqual(restored.order.access,{contract:true,review:true,video:false,consultation:false,pending:false});
+  await exportWord(second.path,second.cookie,'CHANGED_AFTER_PAYMENT');
+  const retries=mail.filter(m=>m.key===key);
+  assert.equal(retries.length,2);
+  assert.ok(retries[0].attachments[0].content===retries[1].attachments[0].content,'Retry must send the original version');
+  const synced=await (await request('/api/workspace',customerCookie)).json();
+  assert.ok(synced.documents.some(d=>d.id===second.documentId));
+  assert.ok(synced.documents.some(d=>d.id===third.documentId));
+  await request(second.path,second.cookie,undefined,[401,403,404]);
+  await request(reviewPath,second.cookie,undefined,[401,403,404]);
+  await request(messagePath,second.cookie,undefined,[401,403,404]);
+  const afterLogin=await (await request(messagePath,customerCookie,chatBody)).json();
+  assert.equal(afterLogin.item.seq,guestMessage.item.seq);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM order_chat_mail WHERE order_id=?').bind(secondOrder.id).first().n,1);
+  const frozen=await (await request(reviewPath,customerCookie)).json();
+  assert.equal(frozen.snapshot.sections[1].content,'PRIVATE_SECOND_ORDER');
   for(const secret of [email,existingEmail,receiptEmail,token,'PRIVATE_SIGNED_IN_ORDER',sent.attachments[0].content]){
     assert.ok(!app.logs().includes(secret),'Private material leaked into logs');
   }

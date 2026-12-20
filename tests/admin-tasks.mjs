@@ -44,7 +44,8 @@ try {
   addOrder('base','contract','CONFIRMED',{owner:'operator'});
   addOrder('unpaid','video','NEW',{owner:'operator'});
   addOrder('refund','video','REFUNDED',{signed:true,videoUrl:'https://private.example.test/marker'});
-  addOrder('needs-video','video','PARTIAL_REFUNDED',{signed:true,at:now-86400000,title:'Обслуживание компьютеров'});
+  addOrder('awaiting-refund','video','PARTIAL_REFUNDED',{signed:true,videoUrl:'https://private.example.test/marker'});
+  addOrder('needs-video','video','CONFIRMED',{signed:true,at:now-86400000,title:'Обслуживание компьютеров'});
   addOrder('done','video','CONFIRMED',{signed:true,videoUrl:'https://private.example.test/marker'});
   addOrder('waiting','consultation','CONFIRMED',{signed:true,consultation:'offered',time:new Date(now+7200000).toISOString()});
   addOrder('expired','consultation','CONFIRMED',{signed:true,consultation:'offered',time:new Date(now-7200000).toISOString()});
@@ -68,8 +69,19 @@ try {
   await request(path+'?stage=wrong','operator',undefined,400);
 
   const queue=await request(path,'operator');
-  assert.deepEqual(queue.items.slice(0,2).map(r=>r.step).sort(),['finish','reschedule']);
-  assert.deepEqual(new Set(queue.items.map(r=>r.step)),new Set(['finish','reschedule','offer','signature','video','scheduled','waiting']));
+  const ordinary=queue.items.filter(item=>item.step!=='refund_pending');
+  assert.deepEqual(ordinary.slice(0,2).map(r=>r.step).sort(),['finish','reschedule']);
+  assert.equal(queue.items.find(item=>item.id==='awaiting-refund').step,'refund_pending');
+  const held=await request(path+'?stage=refund_pending','operator');
+  assert.deepEqual(held.items.map(item=>item.id),['awaiting-refund']);
+  const pending=await request(path+'/awaiting-refund','operator');
+  assert.equal(pending.order.paid,true);
+  assert.deepEqual(pending.order.access,{contract:false,review:false,video:false,consultation:false,pending:true});
+  assert.equal(pending.order.videoUrl,null);
+  assert.equal(pending.order.signatureReady,false);
+  assert.equal(pending.documentAvailable,false);
+  assert.ok(!JSON.stringify(pending).includes('private.example.test'));
+  assert.deepEqual(new Set(queue.items.map(r=>r.step)),new Set(['finish','reschedule','offer','signature','video','scheduled','waiting','refund_pending']));
   assert.equal(queue.items.find(r=>r.id==='needs-video').paidAt,now-3600000);
   assert.ok(!JSON.stringify(queue).includes('Synthetic document body'));
   const all=await request(path+'?stage=all','admin');

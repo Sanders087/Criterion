@@ -1,4 +1,5 @@
-import {hasSignatureSql} from './signature-status';
+import {reviewDeliveredSql,videoDeliveredSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './signature-status';
+import {pausedSql,serviceAccessSql} from './refund-access';
 import { env } from '../runtime';
 import { HttpError, readBody } from './server';
 import { sameOrigin } from './request-security';
@@ -30,19 +31,23 @@ const statusGroups: Record<string,string> = {
   paid: "p.status IN ('CONFIRMED','PARTIAL_REFUNDED')",
   refunded: "p.status IN ('REFUNDED','PARTIAL_REFUNDED')",
   closed: "p.status IN ('INIT_FAILED','CANCELED','REJECTED','REVERSED','DEADLINE_EXPIRED')",
-  attention: `p.is_test=0 AND (p.notification_failed_at>0 OR
+  attention: `p.is_test=0 AND (${pausedSql()} OR p.notification_failed_at>0 OR
     EXISTS (SELECT 1 FROM admin_bank_commands c WHERE c.order_id=p.id AND c.outcome='pending') OR
     (p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.billing_state NOT IN ('paid','legacy')) OR
     (p.active_document IS NOT NULL AND p.status_rank<20 AND p.status<>'INIT_FAILED' AND p.updated_at<=?))`,
 };
 const fields = `p.id,p.document_id AS documentId,p.owner,a.email,p.payment_id AS paymentId,p.is_test AS isTest,
-  json_extract(p.package_snapshot,'$.name') AS packageName,p.amount,p.status,d.billing_state AS access,
+  json_extract(p.package_snapshot,'$.name') AS packageName,p.amount,p.status,
+  CASE WHEN ${pausedSql()} THEN 'refund_pending'
+    WHEN p.status='REFUNDED' OR (p.status='PARTIAL_REFUNDED' AND NOT ${serviceAccessSql('contract')}) THEN 'refunded'
+    ELSE d.billing_state END AS access,
   p.created_at AS createdAt,p.updated_at AS updatedAt,p.checked_at AS checkedAt,
   CASE WHEN p.status='REFUNDED' THEN 'refunded' WHEN p.status NOT IN ('CONFIRMED','PARTIAL_REFUNDED') THEN 'unpaid'
+    WHEN ${pausedSql()} THEN 'refund_pending'
     WHEN d.id IS NOT NULL AND d.billing_state NOT IN ('paid','legacy') THEN 'check_access'
-    WHEN json_extract(p.package_snapshot,'$.signature')=1 AND (NOT ${hasSignatureSql} OR EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state='working')) THEN 'signature'
-    WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_upload_id IS NULL AND p.video_url IS NULL THEN 'video'
-    WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 AND p.consultation_status<>'completed' THEN p.consultation_status
+    WHEN ${needsReviewSql} THEN 'signature'
+    WHEN ${needsVideoSql} THEN 'video'
+    WHEN ${needsConsultationSql} THEN p.consultation_status
     ELSE 'complete' END AS fulfillment`;
 const joins = 'FROM payment_orders p LEFT JOIN accounts a ON a.id=p.owner LEFT JOIN documents d ON d.id=p.document_id AND d.owner=p.owner';
 
@@ -141,8 +146,10 @@ export async function staffPaymentCheck(id:string, actor:string) {
 }
 export function staffOrder(id:string,allowManagement=false): StaffOrderDetail {
   const row=env.DB.prepare(`SELECT ${fields},p.package_snapshot AS snapshot,
-    ${hasSignatureSql} AS hasSignature,(p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS hasVideo,
-    p.consultation_status AS consultationStatus,p.consultation_at AS consultationAt,p.consultation_timezone AS consultationTimezone,
+    ${reviewDeliveredSql} AS hasSignature,${videoDeliveredSql} AS hasVideo,
+    p.consultation_status AS consultationStatus,
+    CASE WHEN ${serviceAccessSql('consultation')} THEN p.consultation_at END AS consultationAt,
+    CASE WHEN ${serviceAccessSql('consultation')} THEN p.consultation_timezone END AS consultationTimezone,
     p.active_document AS activeDocument,p.notification_failed_at AS failedAt ${joins} WHERE p.id=?`).bind(id)
     .first<StaffOrder & {snapshot:string;hasSignature:number;hasVideo:number;consultationStatus:string;consultationAt:string|null;consultationTimezone:string|null;activeDocument:string|null;failedAt:number}>();
   if(!row) throw new HttpError(404,'Заказ не найден.');

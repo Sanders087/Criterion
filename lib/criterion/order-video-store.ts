@@ -1,3 +1,4 @@
+import {serviceAccessSql} from './refund-access';
 import {transcodeCircle} from './video-transcode';
 import {chatEvent} from './chat-events';
 import {requireReviewOperator} from './order-review';
@@ -8,7 +9,7 @@ import { VIDEO_CHUNK_BYTES } from './video-limits';
 import type { ByteRange, VideoMime } from './order-video-format';
 
 const ttl = 2 * 60 * 60 * 1000;
-const paidVideo = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND json_extract(p.package_snapshot,'$.video')=1";
+const paidVideo = serviceAccessSql('video');
 type Upload = {circle:number;published_at:number|null;id:string; size:number; mime:VideoMime; version:number; created_at:number; revision:number; current:string|null};
 type Asset = {id:string; size:number; mime:VideoMime; publishedVersion:number; orderVersion:number};
 

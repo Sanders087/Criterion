@@ -22,6 +22,7 @@ const stepLabels: Record<TaskStep, string> = {
   no_show: 'Неявка · бесплатный перенос',
   manual_review: 'Повторная неявка · требуется решение',
   done: 'Исполнено',
+  refund_pending: 'Сверка частичного возврата',
   refunded: 'Оплата возвращена',
 };
 const dateFormat = new Intl.DateTimeFormat('ru-RU', {
@@ -54,11 +55,11 @@ function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) 
         {task.step==='offer' && task.bookingEnabled ? 'Ожидает записи' : stepLabels[task.step]}
       </span>
       {!!task.unread&&<span className="chat-unread">Новых сообщений · {task.unread}</span>}
-      {task.dueAt!=null && !['done','refunded'].includes(task.step) &&
+      {task.dueAt!=null && !['done','refunded','refund_pending'].includes(task.step) &&
         <ReviewDeadline dueAt={task.dueAt} asOf={asOf} dueSoon={task.dueSoon}/>}
       {appointment && <time dateTime={appointment.toISOString()}>{dateFormat.format(appointment)}, {timeFormat.format(appointment)} МСК</time>}
     </div>
-    <div className="op-queue-payment"><span>{task.isTest?'Тестовый заказ · подтверждён ':'Оплачен '}</span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
+    <div className="op-queue-payment"><span>{task.step==='refund_pending'?'Частичный возврат · оплата ':task.isTest?'Тестовый заказ · подтверждён ':'Оплачен '}</span><time dateTime={new Date(task.paidAt).toISOString()}>{dateFormat.format(task.paidAt)}</time></div>
     <button className="op-queue-open" type="button" data-task-id={task.id}
       aria-label={'Открыть задачу — '+task.title} onClick={open}>
       <ChevronRight size={19} aria-hidden="true"/>

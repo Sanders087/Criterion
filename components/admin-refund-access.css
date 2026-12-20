@@ -1,0 +1,60 @@
+.refund-access {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.refund-access fieldset {
+  margin: 18px 0 0;
+  min-width: 0;
+  border: none;
+  padding: 0;
+}
+.refund-access legend {
+  padding: 0;
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+.refund-access p {font-size: 14px}
+.refund-access .refund-services,
+.refund-access .refund-outcome {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(224px,100%),1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.refund-access .refund-services label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--line);
+  padding: 14px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.4;
+  cursor: pointer;
+}
+.refund-access .refund-services label:has(input:checked) {background: var(--panel-raised);border-color: var(--accent)}
+.refund-access .refund-services label:has(input:disabled) {cursor: default}
+.refund-access .refund-services input {margin: 2px 0 0;flex-shrink: 0}
+.refund-access .refund-services small {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 5px;
+}
+.refund-access .refund-outcome > div {
+  padding: 14px;
+  background: var(--field);
+  border-radius: 9px;
+}
+.refund-access .refund-outcome dt {color: var(--muted);font-size: 13px}
+.refund-access .refund-outcome dd {font-size: 14px;line-height: 1.5;margin: 6px 0 0}
+.refund-access textarea#refund-reason {font-size: 16px;resize: vertical}
+.refund-access #refund-note {font-size: 13px;margin: 6px 0 14px}
+.refund-access .button {min-height: 44px;white-space: normal;margin-top: 10px}
+.refund-access details {margin-top: 14px}
+.refund-access [role="alert"] {margin: 8px 0}
+@container (max-width: 430px) {
+  .refund-access .button {width: 100%}
+}

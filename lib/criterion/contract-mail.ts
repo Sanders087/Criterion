@@ -1,3 +1,4 @@
+import {pausedSql,serviceAccessSql} from './refund-access';
 import {getDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
 import {AppError} from './app-error';
@@ -41,10 +42,13 @@ export function cancelPaidWord(db:DB,orderId:string) {
     WHERE order_id=? AND state IN ('pending','sending')`).bind(Date.now(),orderId).run();
 }
 
+// A paused refund is reversible. Keep the original file and its retry key
+// while allowing unrelated orders to advance in the same queue.
+const notPaused=`NOT EXISTS(SELECT 1 FROM payment_orders p WHERE p.id=contract_mail.order_id AND ${pausedSql()})`;
 function claim(db:DB,now:number):Job|'skip'|null {
   return db.writeTransaction(()=>{
     const next=db.prepare(`SELECT order_id,attempts,created_at FROM contract_mail
-      WHERE state IN ('pending','sending') AND next_at<=? ORDER BY next_at,order_id LIMIT 1`)
+      WHERE state IN ('pending','sending') AND next_at<=? AND ${notPaused} ORDER BY next_at,order_id LIMIT 1`)
       .bind(now).first<{order_id:string,attempts:number,created_at:number}>();
     if(!next)return null;
     const id=next.order_id;
@@ -59,7 +63,7 @@ function claim(db:DB,now:number):Job|'skip'|null {
       JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
       JOIN accounts a ON a.id=c.account_id AND a.email=c.email AND a.status='active'
       WHERE m.order_id=? AND m.attachment IS NOT NULL AND p.is_test=0 AND d.is_test=0
-        AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND d.billing_state='paid'
+        AND ${serviceAccessSql('contract')} AND d.billing_state='paid'
         AND (p.owner=c.account_id OR p.owner LIKE 'guest:%')`)
       .bind(id).first<{email:string,file:Uint8Array}>();
     if(!job){cancelPaidWord(db,id);return 'skip' as const}
@@ -111,14 +115,14 @@ async function flush() {
   if(!mailReady(config)){
     // Even when credentials are missing, do not keep private copies indefinitely.
     const now=Date.now();
-    if(db.prepare(`SELECT 1 FROM contract_mail WHERE state IN ('pending','sending') AND created_at<=? LIMIT 1`).bind(now-maxAge).first()){
+    if(db.prepare(`SELECT 1 FROM contract_mail WHERE state IN ('pending','sending') AND created_at<=? AND ${notPaused} LIMIT 1`).bind(now-maxAge).first()){
       db.prepare(`UPDATE contract_mail SET state='failed',attachment=NULL,last_error='MAIL_CONFIG_INVALID',updated_at=?
-        WHERE state IN ('pending','sending') AND created_at<=?`).bind(now,now-maxAge).run();
+        WHERE state IN ('pending','sending') AND created_at<=? AND ${notPaused}`).bind(now,now-maxAge).run();
       diagnostic('mail.send_skipped',{mailType:'contract',status:'CONFIG_INVALID',errorCode:'MAIL_CONFIG_INVALID'},'warn');
     }
     return;
   }
-  if(!db.prepare(`SELECT 1 FROM contract_mail WHERE state IN ('pending','sending') AND next_at<=? LIMIT 1`).bind(Date.now()).first())return;
+  if(!db.prepare(`SELECT 1 FROM contract_mail WHERE state IN ('pending','sending') AND next_at<=? AND ${notPaused} LIMIT 1`).bind(Date.now()).first())return;
   for(let n=0;n<10;n++){
     const job=claim(db,Date.now());
     if(!job)break;

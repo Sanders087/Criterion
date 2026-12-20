@@ -1,4 +1,4 @@
-import {hasSignatureSql} from './signature-status';
+import {completedSql} from './signature-status';
 import { env } from '../runtime';
 
 export function salesOverview(days: number) {
@@ -15,10 +15,8 @@ export function salesOverview(days: number) {
   const result=env.DB.prepare(
     "SELECT count(*) AS completed,avg((done_at-paid_at)/3600000.0) AS hours FROM ("+
     "SELECT (SELECT min(e.created_at) FROM payment_events e WHERE e.order_id=p.id AND e.status='CONFIRMED') AS paid_at,"+
-    "(SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id) AS done_at FROM payment_orders p "+
-    "WHERE p.is_test=0 AND p.created_at>=? AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED') AND " + hasSignatureSql + " AND NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=p.id AND r.state='working') "+
-    "AND ((json_extract(p.package_snapshot,'$.video')=1 AND (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL)) OR "+
-    "(json_extract(p.package_snapshot,'$.consultationMinutes')>0 AND p.consultation_status='completed'))) "+
+    "(SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id AND e.action IN ('review_confirmed','signature','video','complete')) AS done_at FROM payment_orders p "+
+    "WHERE p.is_test=0 AND p.created_at>=? AND json_extract(p.package_snapshot,'$.signature')=1 AND " + completedSql + ") "+
     "WHERE paid_at IS NOT NULL AND done_at>=paid_at"
   ).bind(cutoff).first<{completed:number;hours:number|null}>()!;
   return {docs,packages,fulfillment:result};

@@ -4,6 +4,7 @@ import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {Download, FilePenLine} from 'lucide-react';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
+import {resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
 import './review-results.css';
 
@@ -12,7 +13,7 @@ type Reviewer = {busy:boolean;setBusy:(value:boolean)=>void;refresh:(message?:st
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short'});
 
 export function hasReviewResults(order:ServiceOrder){
-  return !!order.review&&order.paid&&order.paymentStatus!=='REFUNDED'&&(order.issueNumber??0)>0;
+  return !!order.review&&resultAccess(order).review&&(order.issueNumber??0)>0;
 }
 
 export function IssueDownloads({endpoint,number}:{endpoint:string;number:number}){

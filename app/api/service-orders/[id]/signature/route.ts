@@ -21,7 +21,7 @@ export const PUT = apiRoute(path, async (req: Request, context: Context) => {
   const { id } = await context.params;
   const order = presentOrder(getServiceOrder(id, user.userId, true),user.userId);
   if (order.review) throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
-  if (!order.paid || !order.snapshot.signature) throw new HttpError(409, 'Подпись недоступна для этого заказа.');
+  if (!order.access?.review || !order.snapshot.signature) throw new HttpError(409, 'Подпись недоступна для этого заказа.');
   const header = req.headers.get('x-order-version') || '';
   const version = Number(header);
   if (!/^\d+$/.test(header) || !Number.isSafeInteger(version)) throw new HttpError(400, 'Укажите версию заказа.');

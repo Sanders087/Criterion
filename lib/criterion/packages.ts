@@ -23,7 +23,10 @@ export type ReviewSummary = {
   status:'waiting'|'submitted'|'working'|'issued';
   number?:number; submittedAt?:number; dueAt:number; canReview?:boolean;
 };
+export type ServiceAccess={contract:boolean;review:boolean;video:boolean;consultation:boolean;pending:boolean};
 export type ServiceOrderSummary = {
+  paymentStatus?:string;
+  access?:ServiceAccess;
   unread?:number;
   review?:ReviewSummary;
   isTest?:boolean;
@@ -31,4 +34,4 @@ export type ServiceOrderSummary = {
   snapshot:Pick<OrderSnapshot,'name'|'amount'>;
 };
 export type BookingMethod='meet'|'teams'|'telemost'|'whatsapp'|'telegram';
-export type ServiceOrder={bookingEnabled?:boolean;bookingMethod?:BookingMethod;bookingPending?:boolean;issueNumber?:number;review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};
+export type ServiceOrder={access?:ServiceAccess;bookingEnabled?:boolean;bookingMethod?:BookingMethod;bookingPending?:boolean;issueNumber?:number;review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};

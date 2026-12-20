@@ -1,5 +1,6 @@
 import {kickConsultationMail,recordNotice} from './consultation-mail';
 import {changeText} from './consultation-notices';
+import {serviceAccessSql} from './refund-access';
 import {env} from '../runtime';
 import {HttpError} from './app-error';
 import {activeReviewer} from './admin-access';
@@ -17,13 +18,13 @@ const conflict=()=>new HttpError(409,'Время уже недоступно. О
 
 function access(id:string,actor:string,write=false){
   requireCalendar();
-  const scope=reviewAccess(id,actor);
-  if((write&&actor!==scope.owner)||!scope.reviewer_id||!activeReviewer(scope.reviewer_id)
+  const scope=reviewAccess(id,actor,true);
+  if(!scope.access.consultation||(write&&actor!==scope.owner)||!scope.reviewer_id||!activeReviewer(scope.reviewer_id)
     ||scope.review_state==='waiting')throw unavailable();
   const paid=env.DB.prepare(`SELECT p.fulfillment_revision AS version,p.consultation_status AS status,
       (SELECT count(*) FROM consultation_changes h WHERE h.order_id=p.id AND h.action='no_show') AS missed
     FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
-    WHERE p.id=? AND d.billing_state='paid' AND json_extract(p.package_snapshot,'$.id')='consultation'
+    WHERE p.id=? AND ${serviceAccessSql('consultation')} AND d.billing_state='paid' AND json_extract(p.package_snapshot,'$.id')='consultation'
     AND json_extract(p.package_snapshot,'$.consultationMinutes')=60
     AND (p.consultation_status IN ('pending','cancelled') OR EXISTS(SELECT 1 FROM consultation_bookings WHERE order_id=p.id))`)
     .bind(id).first<{version:number;status:string;missed:number}>();
@@ -33,7 +34,7 @@ function access(id:string,actor:string,write=false){
 
 function reservation(id:string){
   return env.DB.prepare(`SELECT slot_id AS slotId,start_at AS start,event_id AS eventId,method,zone,status,request_id AS requestId
-    FROM consultation_bookings WHERE order_id=?`).bind(id).first<Reservation>();
+    FROM consultation_bookings WHERE order_id=? AND released_at IS NULL`).bind(id).first<Reservation>();
 }
 
 export function availability(id:string,actor:string){
@@ -86,7 +87,7 @@ function reserve(id:string,actor:string,choice:Choice){
 async function ensureMockEvent(eventId:string,start:number){
   const db=env.DB;
   function lookup(){
-    return db.prepare('SELECT start_at,end_at FROM calendar_mock_events WHERE id=?')
+    return db.prepare('SELECT start_at,end_at FROM calendar_mock_events WHERE cancelled_at IS NULL AND id=?')
       .bind(eventId).first<{start_at:number;end_at:number}>();
   }
   try{
@@ -95,8 +96,10 @@ async function ensureMockEvent(eventId:string,start:number){
       // window, but cannot create a new appointment at short notice.
       if(!bookable(start,Date.now()))return 'busy';
       db.prepare(`INSERT INTO calendar_mock_events(id,start_at,end_at)
-        SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM calendar_mock_events WHERE start_at<? AND end_at>?)
-        ON CONFLICT(id) DO NOTHING`).bind(eventId,start,start+duration,start+duration+gap,start-gap).run();
+        SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM calendar_mock_events WHERE cancelled_at IS NULL AND start_at<? AND end_at>?)
+        AND EXISTS(SELECT 1 FROM consultation_bookings b JOIN payment_orders p ON p.id=b.order_id
+          WHERE b.released_at IS NULL AND b.event_id=? AND b.start_at=? AND b.status='pending' AND ${serviceAccessSql('consultation')})
+        ON CONFLICT(id) DO NOTHING`).bind(eventId,start,start+duration,start+duration+gap,start-gap,eventId,start).run();
     }
     const event=lookup();
     if(!event)return 'busy';
@@ -152,9 +155,9 @@ function changeLocalEvent(current:Reservation,next:number|null){
   const db=env.DB;
   try{
     const result=next===null?
-      db.prepare('DELETE FROM calendar_mock_events WHERE id=? AND start_at=? AND end_at=?')
+      db.prepare('DELETE FROM calendar_mock_events WHERE cancelled_at IS NULL AND id=? AND start_at=? AND end_at=?')
         .bind(current.eventId,current.start,current.start+duration).run():
-      db.prepare('UPDATE calendar_mock_events SET start_at=?,end_at=? WHERE id=? AND start_at=? AND end_at=?')
+      db.prepare('UPDATE calendar_mock_events SET start_at=?,end_at=? WHERE cancelled_at IS NULL AND id=? AND start_at=? AND end_at=?')
         .bind(next,next+duration,current.eventId,current.start,current.start+duration).run();
     const event=db.prepare('SELECT start_at,end_at FROM calendar_mock_events WHERE id=?').bind(current.eventId)
       .first<{start_at:number;end_at:number}>();

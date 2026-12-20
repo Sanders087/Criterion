@@ -1,7 +1,8 @@
 import {configuredReviewer} from './admin-access';
-import {chatEvent} from './chat-events';
+import {recordRefund} from './refund-ledger';
+import {effectiveBilling} from './refund-access';
 import {openOrderReview} from './order-review';
-import {queuePaidWord,cancelPaidWord,kickContractMail} from './contract-mail';
+import {queuePaidWord,kickContractMail} from './contract-mail';
 import {registerCheckout} from './checkout-email';
 import { recordServerGoal } from '../server/metrika-goals';
 import {rememberMetrikaPayment} from '../metrika-payments.mjs';
@@ -36,7 +37,9 @@ type DocumentRow = Awaited<ReturnType<typeof ownedDocument>>;
 
 export async function presentPaymentDocument(row:DocumentRow, owner:string) {
   if (row.owner !== owner) throw new HttpError(404,'Документ не найден.');
-  const document = await attachOrder(presentContract(row),owner);
+  const state=effectiveBilling(row);
+  const document = await attachOrder(presentContract({...row,billingState:state}),owner);
+  if(state==='refunded'||state==='refund_pending')return document;
   if (row.isTest) {
     if (document.billing && document.order?.isTest) {
       document.billing.testOrder = {id:document.order.id,status:document.order.paymentStatus,packageId:document.order.snapshot.id};
@@ -161,10 +164,9 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
         }
         if (granted) openOrderReview(current.id,Date.now());
         if (granted && status==='CONFIRMED') queuePaidWord(db,current.id);
-        if (status==='REFUNDED') {
-          cancelPaidWord(db,current.id);
-          if(changed)chatEvent(current.id,'refund',Date.now());
-        }
+        // A replay of the same signed event cannot clear a manual decision.
+        if (refund && (changed || (status==='PARTIAL_REFUNDED' && added)))
+          recordRefund(current.id,status==='REFUNDED',Date.now());
         // An earlier intermediate reply can arrive after a failed confirmation.
         // Keep recovery scheduled until a verified final state is fully applied.
         if (refund || status==='CONFIRMED' || FAILED_BANK_STATUSES.includes(status))

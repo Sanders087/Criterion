@@ -275,7 +275,8 @@ export const consultationSlots=sqliteTable('consultation_slots',{
 
 export const consultationBookings=sqliteTable('consultation_bookings',{
   orderId:text('order_id').primaryKey().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
-  slotId:text('slot_id').notNull().unique().references(()=>consultationSlots.id),
+  slotId:text('slot_id').notNull().references(()=>consultationSlots.id),
+  releasedAt:integer('released_at'),
   startAt:integer('start_at').notNull(),
   zone:text('zone').notNull(),
   method:text('method').notNull(),
@@ -284,7 +285,8 @@ export const consultationBookings=sqliteTable('consultation_bookings',{
   eventId:text('event_id').notNull().unique(),
   createdAt:integer('created_at').notNull(),
   updatedAt:integer('updated_at').notNull(),
-},t=>[uniqueIndex('consultation_bookings_start').on(t.startAt),
+},t=>[uniqueIndex('consultation_bookings_start').on(t.startAt).where(sql`released_at IS NULL`),
+  uniqueIndex('active_consultation_slot').on(t.slotId).where(sql`released_at IS NULL`),
   check('consultation_booking_status',sql`status IN ('pending','scheduled','completed')`),
   check('consultation_booking_method',sql`method IN ('meet','teams','telemost','whatsapp','telegram')`)]);
 
@@ -293,6 +295,7 @@ export const calendarMockEvents=sqliteTable('calendar_mock_events',{
   id:text('id').primaryKey(),
   startAt:integer('start_at').notNull(),
   endAt:integer('end_at').notNull(),
+  cancelledAt:integer('cancelled_at'),
 },t=>[index('calendar_mock_time').on(t.startAt),
   check('calendar_mock_duration',sql`end_at > start_at`)]);
 
@@ -334,3 +337,24 @@ export const retentionPolicies=sqliteTable('retention_policies',{
   createdAt:integer('created_at').notNull(),
   policy:text('policy').notNull(),
 },()=>[check('retention_policy_json',sql`json_valid(policy)`)]);
+
+// A new verified refund enters manual review. Allocations are cumulative.
+export const refundAccess=sqliteTable('refund_access',{
+  orderId:text('order_id').primaryKey().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  version:integer('version').notNull(),
+  pending:integer('pending').notNull(),
+  revoked:text('revoked').notNull(),
+  updatedAt:integer('updated_at').notNull(),
+  ruleVersion:integer('rule_version').notNull(),
+},()=>[check('refund_access_valid',sql`pending IN (0,1) AND json_valid(revoked)`)]);
+
+export const refundDecisions=sqliteTable('refund_decisions',{
+  orderId:text('order_id').notNull().references(()=>paymentOrders.id,{onDelete:'cascade'}),
+  version:integer('version').notNull(),
+  requestId:text('request_id').notNull().unique(),
+  author:text('author').notNull(),
+  reason:text('reason').notNull(),
+  revoked:text('revoked').notNull(),
+  createdAt:integer('created_at').notNull(),
+  ruleVersion:integer('rule_version').notNull(),
+},t=>[primaryKey({columns:[t.orderId,t.version]})]);

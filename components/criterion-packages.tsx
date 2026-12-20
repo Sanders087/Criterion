@@ -1,6 +1,7 @@
 'use client';
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
+import {resultAccess} from './order-access';
 import {OrderVideo} from './order-video';
 import {ConsultationTime,consultationMethods,missedConsultation} from './consultation-schedule';
 import {ReviewResults,hasReviewResults} from './review-results';
@@ -31,6 +32,8 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
  const differentPayment=Boolean(active&&active.packageId!==selected?.id);
  const snapshot=active&&!differentPayment&&doc.order?.snapshot.id===active.packageId ? doc.order.snapshot : undefined;
  const test=doc.billing?.testOrder;
+ if(doc.billing?.state==='refund_pending'||doc.order?.access?.pending)
+   return <section className="order-panel"><h2>Проверяем частичный возврат</h2><p>Платные результаты временно недоступны. Оплачивать договор повторно не нужно.</p></section>;
  if(test){
    const pack=packageById(test.packageId)!;
    return <section className="package-checkout" aria-label="Тестовый заказ">
@@ -113,19 +116,32 @@ function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boole
 
 export function OrderResults({order,busy,onAccept,onRefresh,children}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void;onRefresh:()=>void;children?:React.ReactNode}){
  const p=order.snapshot;
- const waiting=order.review?.status==='waiting';
+ const access=resultAccess(order);
+ const waiting=order.review?.status==='waiting'&&(access.review||access.video||access.consultation);
+ const partial=order.paymentStatus==='PARTIAL_REFUNDED';
+ const closed='Доступ закрыт после возврата.';
+ const payment=order.isTest&&order.paid?'Тестовая оплата подтверждена':partial?'Частичный возврат':
+   order.paid?'Оплачено':order.paymentStatus==='REFUNDED'?'Оплата возвращена':'Оплата не подтверждена';
  return <section data-guide="order-results" className="order-panel" aria-label="Ваш заказ">
   <div className="section-heading"><div><span className="eyebrow">{order.isTest?'ТЕСТОВЫЙ ЗАКАЗ':'ВАШ ЗАКАЗ'}</span><h2>{p.name}{order.isTest?' · без списания':' · '+rubles(p.amount)}</h2></div><button className="text-button" disabled={busy} onClick={onRefresh}>Обновить статус</button></div>
-  <p>{order.isTest&&order.paid?'Тестовая оплата подтверждена':order.paid?'Оплачено':order.paymentStatus==='REFUNDED'?'Оплата возвращена':'Оплата не подтверждена'} · {waiting?'Ожидает отправки на проверку':order.complete?'Все результаты получены':order.paid?'Ожидаются результаты':'Результаты пока недоступны'}</p>
+  {access.pending?<p role="status">Проверяем частичный возврат. Платные результаты временно недоступны. Переписка и история заказа сохранены.</p>:
+    !order.paid?<p>{payment} · Платные результаты недоступны.</p>:
+    <p>{payment} · {waiting?(access.review?'Ожидает отправки на проверку':'Выберите версию для Андрея'):
+      order.complete?'Все результаты получены':'Ожидаются результаты'}</p>}
   {children}
   <ReviewResults order={order}/>
-  <ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul>
-  {!waiting&&<div className="results-grid">
-   <div><h3>Договор</h3><p>{order.paid?'Доступен ниже. Можно редактировать и скачать.':'Ожидает оплаты'}</p></div>
-   {p.signature&&!hasReviewResults(order)&&<div><h3>Подпись Андрея Витько</h3>{order.paid&&order.paymentStatus!=='REFUNDED'&&order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
-   {p.video&&<div className={order.videoFileReady?'order-video-result':undefined}><h3>Видеоразбор</h3><OrderVideo order={order}/></div>}
-   {p.consultationMinutes>0&&<ConsultationResult order={order} busy={busy} onAccept={onAccept}/>}
+  {order.paid&&!partial&&!access.pending&&<ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul>}
+  {order.paid&&!access.pending&&(!waiting||partial)&&<div className="results-grid">
+   <div><h3>Договор</h3><p>{access.contract?'Доступен ниже. Можно редактировать и скачать.':closed}</p></div>
+   {p.signature&&!hasReviewResults(order)&&<div><h3>Подпись Андрея Витько</h3>
+     {!access.review?<p>{closed}</p>:order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
+   {p.video&&<div className={order.videoFileReady&&access.video?'order-video-result':undefined}><h3>Видеоразбор</h3>
+     {access.video?<OrderVideo order={order}/>:<p>{closed}</p>}</div>}
+   {p.consultationMinutes>0&&(access.consultation?<ConsultationResult order={order} busy={busy} onAccept={onAccept}/>:
+     <div><h3>Консультация</h3><p>{closed}</p></div>)}
   </div>}
-  <details><summary>Условия получения при покупке</summary>{p.terms.map(t=><p key={t}>{t}</p>)}</details>
+  <details><summary>Условия получения при покупке</summary>
+   {(partial||!order.paid)&&<ul>{p.contents.map(t=><li key={t}>{t}</li>)}</ul>}
+   {p.terms.map(t=><p key={t}>{t}</p>)}</details>
  </section>;
 }

@@ -43,7 +43,7 @@ export const POST=apiRoute(path,async(req:Request,c:{params:Promise<{id:string}>
   const {id}=await c.params;
   const actor=await orderActor(req,id);
   const scope=conversation(id,actor);
-  if(scope.side!=='reviewer'||scope.refunded)throw new HttpError(403,'Вложение недоступно.');
+  if(scope.side!=='reviewer'||!scope.access.review)throw new HttpError(403,'Вложение недоступно.');
   const form=await boundedForm(req);
   for(const name of form.keys()){
     if(!['requestId','text','file'].includes(name)||form.getAll(name).length!==1)throw invalid();

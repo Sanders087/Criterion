@@ -235,3 +235,29 @@ test('backup failure stops startup before a pending migration; incompatible hist
   await assert.rejects(backupBeforeMigration(f.path, f.migrationsDir), /An applied migration is missing/);
   assert.equal(existsSync(f.backups), false);
 });
+
+test('0027 keeps prior payments and assets, marks old unallocated refunds and releases future appointments once', t=>{
+  const f=fixture(t,26);
+  const db=seed(f.path,f.migrationsDir);
+  const start=Date.now()+3*86400000;
+  db.prepare("UPDATE payment_orders SET status='PARTIAL_REFUNDED',signature_file=x'0102',video_url='https://example.test/clip' WHERE id='order-paid'").run();
+  db.prepare("UPDATE payment_orders SET status='REFUNDED',consultation_status='scheduled',package_snapshot=? WHERE id='order-pending'")
+    .bind('{"id":"consultation","signature":true,"consultationMinutes":60}').run();
+  db.prepare("INSERT INTO order_reviews(order_id,paid_at,due_at) VALUES('order-pending',1,2)").run();
+  db.prepare("INSERT INTO consultation_slots(id,reviewer_id,start_at,request_id,created_at) VALUES('slot','reviewer',?,'slotkey',1)").bind(start).run();
+  db.prepare("INSERT INTO consultation_bookings(order_id,slot_id,start_at,zone,method,status,request_id,event_id,created_at,updated_at) VALUES('order-pending','slot',?,'UTC','meet','scheduled','hold','event',1,1)").bind(start).run();
+  db.prepare("INSERT INTO calendar_mock_events(id,start_at,end_at) VALUES('event',?,?)").bind(start,start+3600000).run();
+  db.close();
+  for(let i=0;i<2;i++){
+    const upgraded=openDatabase(f.path);
+    try{
+      assert.equal(upgraded.prepare("SELECT pending FROM refund_access WHERE order_id='order-paid'").first().pending,1);
+      assert.equal(upgraded.prepare("SELECT hex(signature_file) saved FROM payment_orders WHERE id='order-paid'").first().saved,'0102');
+      assert.equal(upgraded.prepare("SELECT count(*) n FROM order_service_events WHERE order_id='order-paid' AND action IN ('signature_recorded','video_recorded')").first().n,2);
+      assert.ok(upgraded.prepare("SELECT released_at FROM consultation_bookings WHERE slot_id='slot'").first().released_at);
+      assert.ok(upgraded.prepare("SELECT cancelled_at FROM calendar_mock_events WHERE id='event'").first().cancelled_at);
+      assert.equal(upgraded.prepare('PRAGMA foreign_key_check').all().results.length,0);
+      assert.equal(upgraded.prepare('PRAGMA integrity_check').first().integrity_check,'ok');
+    }finally{upgraded.close();}
+  }
+});

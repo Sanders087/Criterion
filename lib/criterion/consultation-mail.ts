@@ -1,3 +1,4 @@
+import {pausedSql,serviceAccessSql} from './refund-access';
 import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {calendarEnabled} from './schedule-store';
 import {recipientForOrder} from './review-approval';
@@ -19,15 +20,15 @@ export function recordNotice(id:string,request:string,notify:boolean,now:number)
 function claim(db:DB,now:number):Job|'skip'|null{
   return db.writeTransaction(()=>{
     const row=db.prepare(`SELECT n.order_id AS orderId,n.request_id AS requestId,n.attempts,
-        h.previous_start AS previous,h.next_start AS next,h.zone,b.start_at AS current,p.status AS payment
+        h.previous_start AS previous,h.next_start AS next,h.zone,b.start_at AS current,${serviceAccessSql('consultation')} AS allowed
       FROM consultation_notifications n JOIN consultation_changes h USING(order_id,request_id)
       JOIN payment_orders p ON p.id=n.order_id LEFT JOIN consultation_bookings b ON b.order_id=n.order_id
-      WHERE n.state IN ('pending','sending') AND n.next_at<=?
-      ORDER BY n.next_at,n.order_id LIMIT 1`).bind(now).first<Omit<Notice,'email'>&{attempts:number;current:number|null;payment:string}>();
+      WHERE n.state IN ('pending','sending') AND n.next_at<=? AND NOT ${pausedSql()}
+      ORDER BY n.next_at,n.order_id LIMIT 1`).bind(now).first<Omit<Notice,'email'>&{attempts:number;current:number|null;allowed:number}>();
     if(!row)return null;
     const {orderId,requestId,attempts,previous,next,zone}=row;
     let email:string|undefined;
-    if(next===row.current && ['CONFIRMED','PARTIAL_REFUNDED'].includes(row.payment)){
+    if(next===row.current && row.allowed){
       try{email=recipientForOrder(orderId);}catch{ /* no longer eligible */ }
     }
     if(!email||next<=now||attempts>retryDelays.length){

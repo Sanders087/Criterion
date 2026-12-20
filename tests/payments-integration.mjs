@@ -236,7 +236,23 @@ try{
   await request(path,'PATCH',{action:'revise',revision:doc.revision,text:'Ещё правка'},402);await request(path,'PATCH',{action:'review',revision:doc.revision},402);
   doc=await request(path,'PATCH',{action:'edit',revision:doc.revision,sections:doc.sections});assert.equal(doc.billing.aiRemaining,0);
   assert.equal((await mf.dispatchFetch('https://criterion.test'+path+'/export?format=docx',{headers:{cookie}})).status,200);checks++;
-  await notification(payment,{Status:'PARTIAL_REFUNDED',Amount:1000});await notification(payment,{Status:'CONFIRMED'});assert.equal((await request(path)).billing.state,'paid');
+  // A partial amount alone cannot identify a service, even on the basic plan.
+  const unallocated={Status:'PARTIAL_REFUNDED',Amount:1000};
+  await notification(payment,unallocated);
+  await notification(payment,unallocated);
+  await notification(payment,{Status:'CONFIRMED'});
+  const held=await request(path);
+  assert.equal(held.billing.state,'refund_pending');
+  assert.equal(held.billing.locked,true);
+  assert.equal(held.order.paid,true);
+  assert.equal(held.order.paymentStatus,'PARTIAL_REFUNDED');
+  assert.deepEqual(held.order.access,{contract:false,review:false,video:false,consultation:false,pending:true});
+  assert.ok(!JSON.stringify(held).includes('PRIVATE-'));
+  assert.ok(held.sections.every(section=>section.content===''));
+  assert.equal(db.prepare("SELECT count(*) n FROM payment_events WHERE order_id=? AND status='PARTIAL_REFUNDED'")
+    .bind(payment.OrderId).first().n,1);
+  await request(path+'/export?format=docx','GET',undefined,402);
+  await request(path+'/export?format=txt','GET',undefined,402);
   await notification(payment,{Status:'REFUNDED'});await notification(payment,{Status:'CONFIRMED'});doc=await request(path);assert.equal(doc.billing.state,'refunded');assert.equal(doc.billing.aiRemaining,0);assert.ok(!JSON.stringify(doc).includes('PRIVATE-'));
   await request(path+'/export?format=docx','GET',undefined,402);await request('/api/payments/checkout','POST',{documentId:doc.id},409);
   // Bank may accept Init and return a malformed denial. Never reserve a second order in that case.

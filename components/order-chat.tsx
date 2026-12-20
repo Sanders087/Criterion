@@ -5,6 +5,7 @@ import {ArrowDown, CalendarDays, CalendarX2, CheckCircle2, Download, FileText, M
 import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
+import {accessKey,resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
 import {ConsultationBooking} from './consultation-schedule';
 import {VideoCircle} from './video-circle';
@@ -28,32 +29,34 @@ function combine(current:ChatItem[],added:ChatItem[]){
   return [...all.values()].sort((a,b)=>a.seq-b.seq);
 }
 
-function Message({item,reviewer,endpoint,filesAllowed}:{
-  item:ChatItem;reviewer:boolean;endpoint:string;filesAllowed:boolean;
+function Message({item,reviewer,endpoint,filesAllowed,videoAllowed}:{
+  item:ChatItem;reviewer:boolean;endpoint:string;filesAllowed:boolean;videoAllowed:boolean;
 }){
   const mine=item.author===(reviewer?'reviewer':'customer');
   const at=<time dateTime={new Date(item.at).toISOString()}>{dateFormat.format(item.at)}</time>;
   if(item.author==='system'){
-    if(item.kind==='video'&&item.video&&filesAllowed){
+    if(item.kind==='video'&&item.video&&videoAllowed){
       return <li className="circle-message" data-seq={item.seq} data-clip={item.video.id} data-mine={reviewer}>
         <header><strong>{reviewer?'Вы':'Андрей'} · Видеоразбор</strong>{at}</header>
         <VideoCircle endpoint={endpoint} clip={item.video}/>
       </li>;
     }
-    if(item.kind==='issue'&&item.issueNumber){
+    if(item.kind==='issue'&&item.issueNumber&&filesAllowed){
       return <li className="order-chat-event" data-seq={item.seq} data-issue={item.issueNumber}>
         <FileText size={18} aria-hidden="true"/>
         <div>{item.text}
-          {filesAllowed&&<IssueDownloads endpoint={endpoint} number={item.issueNumber}/>}
+          <IssueDownloads endpoint={endpoint} number={item.issueNumber}/>
           {at}
         </div>
       </li>;
     }
+    const label=item.kind==='video'&&!videoAllowed?'Видеоразбор недоступен':
+      !filesAllowed&&['issue','signature'].includes(item.kind)?'Файлы проверенного договора недоступны':item.text;
     const Icon=item.kind==='video'?Video:['no_show','manual_review','cancelled'].includes(item.kind)?CalendarX2:
       ['offer','accept','booking_pending','booked','rescheduled'].includes(item.kind)?CalendarDays:
       item.kind==='signature'||item.kind==='submitted'?FileText:CheckCircle2;
     return <li className="order-chat-event" data-seq={item.seq}>
-      <Icon aria-hidden="true" size={18}/><div>{item.text}{at}</div>
+      <Icon aria-hidden="true" size={18}/><div>{label}{at}</div>
     </li>;
   }
   const file=item.file;
@@ -132,7 +135,8 @@ function Composer({endpoint,canAttach,onSent,onDenied}:{
     } catch(cause) {
       if(controller.signal.aborted)return;
       const problem=asClientError(cause,'message');
-      if([401,403,404].includes(problem.status))onDenied(problem);
+      if(attachment&&[403,404].includes(problem.status)){setFile(null);setError(problem);}
+      else if([401,403,404].includes(problem.status))onDenied(problem);
       else setError(problem);
     } finally {
       sendingRequest.current=null;
@@ -186,11 +190,15 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
   const oldHeight=useRef<number|null>(null);
   const cursor=useRef(0);
   const session=useRef<AbortController|null>(null);
+  const access=resultAccess(order);
   const refunded=!order.paid||order.paymentStatus==='REFUNDED'||page?.status==='refunded';
+  const filesAllowed=!refunded&&access.review;
+  const videoAllowed=!refunded&&access.video;
+  const documentAllowed=reviewer?(filesAllowed||videoAllowed||access.consultation):access.contract;
   const latest=page?.items.at(-1)?.seq??0;
-  const knownVersion=useEffectEvent(()=>onOrder&&(order.snapshot.video||order.bookingEnabled)&&!refunded?order.version:undefined);
+  const knownVersion=useEffectEvent(()=>onOrder?order.version:undefined);
   const notifyOrder=useEffectEvent((next:ServiceOrder)=>{
-    if(next.id===order.id&&next.version>order.version&&!refunded)onOrder?.(next);
+    if(next.id===order.id&&next.version>order.version)onOrder?.(next);
   });
 
   useEffect(()=>{
@@ -331,9 +339,9 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
       <MessageCircle size={23} aria-hidden="true"/>
       <div>
         <h2>{reviewer?'Чат с клиентом':'Чат с Андреем'}</h2>
-        <span role="status">{refunded?statuses.refunded:page?statuses[page.status]:'Подключаемся…'}</span>
+        <span role="status">{refunded?statuses.refunded:access.pending?'Сверка частичного возврата':page?statuses[page.status]:'Подключаемся…'}</span>
       </div>
-      {!refunded&&<button type="button" className="text-button" onClick={jumpToDocument}>
+      {!refunded&&documentAllowed&&<button type="button" className="text-button" onClick={jumpToDocument}>
         <FileText size={16} aria-hidden="true"/>К договору
       </button>}
     </div>
@@ -349,7 +357,7 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
         <CriterionError error={historyError}/>
         {page&&!page.items.length&&<p className="order-chat-empty">Здесь можно обсудить договор и уточнить детали заказа.</p>}
         <ol>{page?.items.map(item=><Message key={item.seq} item={item} reviewer={reviewer}
-          endpoint={endpoint} filesAllowed={!refunded}/>)}</ol>
+          endpoint={endpoint} filesAllowed={filesAllowed} videoAllowed={videoAllowed}/>)}</ol>
         <div ref={bottom} className="order-chat-end"/>
       </div>
       {away&&<button type="button" className="order-chat-down" onClick={()=>{
@@ -357,11 +365,11 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
         if(node){node.scrollTop=node.scrollHeight;trackPosition()}
       }}><ArrowDown size={16} aria-hidden="true"/>{unread?'Новые сообщения · '+unread:'К последним'}</button>}
     </div>
-    {page&&!reviewer&&!refunded&&order.bookingEnabled&&order.snapshot.consultationMinutes>0&&
+    {page&&!reviewer&&!refunded&&access.consultation&&order.bookingEnabled&&order.snapshot.consultationMinutes>0&&
       <ConsultationBooking order={order} onBooked={updated=>{onOrder?.(updated);setRetry(n=>n+1)}}/>}
-    {page&&reviewer&&videoControls&&!refunded&&order.snapshot.video&&order.snapshot.id==='video'&&
+    {page&&reviewer&&videoControls&&videoAllowed&&order.snapshot.video&&order.snapshot.id==='video'&&
       <VideoComposer order={order} {...videoControls} refresh={message=>{videoControls.refresh(message);setRetry(n=>n+1)}}/>}
-    {page&&<Composer endpoint={endpoint} canAttach={reviewer&&!refunded} onDenied={onDenied}
+    {page&&<Composer endpoint={endpoint} canAttach={reviewer&&filesAllowed} onDenied={onDenied}
       onSent={item=>setPage(current=>current&&({...current,items:combine(current.items,[item])}))}/>}
   </>;
 }
@@ -375,5 +383,7 @@ function PrivateChat(props:Props){
 
 export function OrderChat({order,reviewer=false,videoControls,onOrder}:Props){
   if(!order.review||order.review.status==='waiting'||(reviewer&&!order.review.canReview))return null;
-  return <PrivateChat key={order.id+':'+reviewer} order={order} reviewer={reviewer} videoControls={videoControls} onOrder={onOrder}/>;
+  // Reload message metadata when access changes, including when a previously
+  // hidden attachment becomes available again after a refund decision.
+  return <PrivateChat key={accessKey(order)+':'+reviewer} order={order} reviewer={reviewer} videoControls={videoControls} onOrder={onOrder}/>;
 }

@@ -8,6 +8,7 @@ import {rubles} from '../lib/criterion/packages';
 import {AdminTestOrder} from './admin-test-order';
 import {AdminAccountControls} from './admin-account-controls';
 import {AdminConfirmation} from './admin-confirmation';
+import {AdminRefundAccess} from './admin-refund-access';
 
 type View = 'orders'|'payments'|'users';
 const statusNames:Record<string,string> = {
@@ -19,12 +20,16 @@ const statusNames:Record<string,string> = {
   DEADLINE_EXPIRED:'Срок оплаты истёк', PARTIAL_REFUNDED:'Частичный возврат', REFUNDED:'Полный возврат',
 };
 const fulfillmentNames:Record<string,string> = {
+  refund_pending:'Нужна сверка возврата', revoked:'Доступ закрыт после возврата',
   unpaid:'Ожидает оплаты', refunded:'Закрыт после возврата', check_access:'Проверить выдачу доступа',
   signature:'Ожидает подписанного PDF', video:'Ожидает видео', pending:'Предложить время',
   no_show:'Неявка · доступен бесплатный перенос', manual_review:'Повторная неявка · требуется решение Андрея',
   cancelled:'Встреча отменена', offered:'Ожидает ответа клиента', scheduled:'Консультация назначена', completed:'Консультация проведена',complete:'Исполнен',
 };
 const actionNames:Record<string,string> = {
+  signature_recorded:'Подтверждена прежняя выдача PDF',video_recorded:'Подтверждена прежняя выдача видео',
+  refund_review:'Права приостановлены до сверки', refund_allocated:'Услуги после возврата определены',
+  refund:'Подтверждён полный возврат', 'payment.refund_access':'Обновлён доступ после частичного возврата',
   created:'Заказ создан', signature:'Выдан подписанный PDF', video:'Выдано видео',
   'test_order.created':'Создан тестовый заказ','test_order.confirmed':'Подтверждена тестовая оплата','test_order.canceled':'Отменена тестовая оплата',
   no_show:'Отмечена неявка', manual_review:'Повторная неявка передана Андрею',
@@ -38,7 +43,7 @@ const actionNames:Record<string,string> = {
   'payment.command_declined':'Банк отклонил запрос',
   'payment.command_completed':'Банк подтвердил операцию',
 };
-const accessNames:Record<string,string> = {paid:'Открыт',legacy:'Открыт по прежним условиям',unpaid:'Закрыт до оплаты',refunded:'Закрыт после возврата'};
+const accessNames:Record<string,string> = {refund_pending:'Приостановлен до сверки',revoked:'Закрыт после возврата',paid:'Открыт',legacy:'Открыт по прежним условиям',unpaid:'Закрыт до оплаты',refunded:'Закрыт после возврата'};
 const dt=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
 const when=(ms:number)=>Number.isFinite(ms)?dt.format(ms)+' МСК':'Дата не указана';
 function eventName(event:StaffEvent) {
@@ -172,6 +177,9 @@ function OrderCard({id,onBack,admin,accountId}:{id:string;onBack:()=>void;admin:
             }}>{bankLabels[action]}</button>)}
         </div>
       </section>}
+      {admin&&order.status==='PARTIAL_REFUNDED'&&<AdminRefundAccess orderId={order.id} busy={busy} refresh={notice=>{
+        setError(null);setMessage(notice??'');setRevision(n=>n+1);
+      }}/>}
       {bankAction&&<AdminConfirmation title={bankLabels[bankAction]} confirmLabel={bankAction==='refund'?'Подтвердить полный возврат':'Подтвердить закрытие'} pending={busy}
         onCancel={()=>setBankAction(null)} onConfirm={managePayment}>
         <p>Заказ <strong>{order.id}</strong></p><p>Клиент: {order.email??'аккаунт удалён'}. Сумма: <strong>{rubles(order.amount)}</strong>.</p>

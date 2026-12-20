@@ -1,3 +1,5 @@
+import {effectiveBilling,allowedDocumentSql} from '../../../../lib/criterion/refund-access';
+import {latestServiceOrder} from '../../../../lib/criterion/service-orders';
 import {documentOwner,guestLimit} from '../../../../lib/criterion/guest';
 import { diagnostic } from '../../../../lib/diagnostics.mjs';
 import { runOperation } from '../../../../lib/request-context.mjs';
@@ -26,8 +28,9 @@ export const GET = apiRoute('/api/documents/[id]', async (req:Request,context:Co
  const owner=await documentOwner(req,id);
  const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));
  if(!row)throw new HttpError(404,'Документ не найден.');
+ if(new URL(req.url).searchParams.has('access'))return json({order:await latestServiceOrder(id,owner)});
  if(new URL(req.url).searchParams.has('preview')){
-   if(row.billingState!=='unpaid'&&!hasAccess(row.billingState))
+   if(row.billingState!=='unpaid'&&!hasAccess(effectiveBilling(row)))
      throw new HttpError(403,'Просмотр договора недоступен.');
    const doc:Contract=unpack(row);
    return json(doc.sections.map(({title,content})=>({title,content})));
@@ -38,6 +41,8 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  id=(await context.params).id;owner=await documentOwner(req,id);
  const raw=await readBody(req);const data=schema.parse(raw);const db=getDb();
  const [row]=await db.select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));if(!row)throw new HttpError(404,'Документ не найден.');
+ const state=effectiveBilling(row);
+ if(state==='refunded'||state==='refund_pending')throw new HttpError(402,'Доступ к договору закрыт после возврата. История заказа сохранена.');
  if(owner.startsWith('guest:')){
    if(row.billingState==='paid'&&data.action==='delete')throw new HttpError(403,'Для удаления войдите в личный кабинет.');
    if(!hasAccess(row.billingState)&&!['message','generate','save','delete'].includes(data.action))throw new HttpError(402,'Для правок нужна оплата.');
@@ -45,10 +50,10 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  }
  if(row.revision!==data.revision)throw new HttpError(409,'Документ изменён в другой вкладке. Откройте его заново, чтобы не потерять изменения.');
  const now=Date.now();lockToken=crypto.randomUUID();
- const claimed=await db.update(documents).set({lockToken,lockUntil:now+180000}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.revision,data.revision),or(isNull(documents.lockUntil),lt(documents.lockUntil,now)))).returning({id:documents.id});
+ const claimed=await db.update(documents).set({lockToken,lockUntil:now+180000}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.revision,data.revision),sql.raw(allowedDocumentSql),or(isNull(documents.lockUntil),lt(documents.lockUntil,now)))).returning({id:documents.id});
  if(!claimed.length)throw new HttpError(409,'Предыдущее действие ещё выполняется. Подождите и повторите.');
  if(data.action==='delete'){
-  const deleted=await db.delete(documents).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE active_document=${id} AND (status NOT IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') OR (status IN ('CONFIRMED','PARTIAL_REFUNDED') AND json_extract(package_snapshot,'$.signature')=1)))`)).returning({id:documents.id});
+  const deleted=await db.delete(documents).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),sql.raw(allowedDocumentSql),sql`NOT EXISTS (SELECT 1 FROM payment_orders WHERE active_document=${id} AND (status NOT IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') OR (status IN ('CONFIRMED','PARTIAL_REFUNDED') AND json_extract(package_snapshot,'$.signature')=1)))`)).returning({id:documents.id});
   if(!deleted.length)throw new HttpError(409,'Сначала завершите оплату или дождитесь её отмены. Договор сохранён.');return json({deleted:true});
  }
  const doc:Contract=unpack(row);
@@ -108,7 +113,7 @@ export const PATCH = apiRoute('/api/documents/[id]', (req:Request,context:Contex
  doc.updatedAt=at;doc.revision=data.revision+1;
  const saveStart = performance.now();
  diagnostic('document.revision_save_started',{stage:'document_save'});
- const revisionUpdate = getDb('document.save_revision').update(documents).set({body:JSON.stringify(doc),title:doc.title,stage:doc.stage,revision:doc.revision,updatedAt:at,lockToken:null,lockUntil:null,...(usesPaidAI?{aiOperationsUsed:row.aiOperationsUsed+1}:{})}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),eq(documents.revision,data.revision),eq(documents.billingState,row.billingState),...(usesPaidAI?[eq(documents.aiOperationsUsed,row.aiOperationsUsed)]:[]))).returning();
+ const revisionUpdate = getDb('document.save_revision').update(documents).set({body:JSON.stringify(doc),title:doc.title,stage:doc.stage,revision:doc.revision,updatedAt:at,lockToken:null,lockUntil:null,...(usesPaidAI?{aiOperationsUsed:row.aiOperationsUsed+1}:{})}).where(and(eq(documents.id,id),eq(documents.owner,owner),eq(documents.lockToken,lockToken),eq(documents.revision,data.revision),eq(documents.billingState,row.billingState),sql.raw(allowedDocumentSql),...(usesPaidAI?[eq(documents.aiOperationsUsed,row.aiOperationsUsed)]:[]))).returning();
  let saved: Awaited<typeof revisionUpdate>;
  try {
   saved = await revisionUpdate;

@@ -1,3 +1,4 @@
+import {presentPaymentDocument} from '../../../lib/criterion/payments';
 import { recordServerGoal } from '../../../lib/server/metrika-goals';
 import { metrikaClientId } from '../../../lib/metrika-purchases.mjs';
 import { requireAiContent } from '../../../lib/criterion/ai-policy';
@@ -20,7 +21,7 @@ export const POST = apiRoute('/api/documents', async (req:Request) => {
    const owner=await documentOwner(req,id);
    if(owner===account.userId){
      const [existing]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));
-     if(existing)return json(presentContract(existing));
+     if(existing)return json(await presentPaymentDocument(existing,owner));
      throw new HttpError(404,'Черновик не найден.');
    }
    // A bank reference is pinned to its original owner until verified mailbox sign-in.

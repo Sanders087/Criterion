@@ -4,7 +4,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, History, Mail
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
 import type { TaskDetail } from '../lib/criterion/admin-tasks';
 import type { ReviewSnapshot } from '../lib/criterion/order-review';
-import { rubles } from '../lib/criterion/packages';
+import { rubles,type ServiceOrder } from '../lib/criterion/packages';
+import {accessKey,resultAccess} from './order-access';
 import { CriterionError } from './criterion-error';
 import { OperatorConsultation } from './operator-consultation';
 import { OrderChat } from './order-chat';
@@ -15,9 +16,11 @@ import '../app/operator-detail.css';
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
 const events:Record<string,string> = {
+  refund_review:'Права приостановлены до сверки',refund_allocated:'Права обновлены после сверки',refund:'Оплата возвращена',
   review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
   issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
+  signature_recorded:'Подтверждена прежняя выдача PDF',video_recorded:'Подтверждена прежняя выдача видео',
   booking_pending:'Время зарезервировано, ожидается подтверждение календаря', booked:'Клиент записался на консультацию',
   rescheduled:'Время консультации изменено', cancelled:'Встреча отменена',
   no_show:'Первая неявка клиента', manual_review:'Повторная неявка. Нужно обсудить решение с клиентом',
@@ -73,7 +76,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   useEffect(()=>{
     const request=new AbortController();
     requestJson<TaskDetail>('/api/admin/tasks/'+encodeURIComponent(id)+'?page='+page,{cache:'no-store',signal:request.signal},'open')
-      .then(data=>{if(!request.signal.aborted)setResult({data,key});})
+      .then(data=>{if(!request.signal.aborted)setResult(previous=>
+        previous?.data?.order.id===id&&previous.data.order.version>data.order.version?previous:{data,key});})
       .catch(cause=>{
         if (request.signal.aborted) return;
         const error=asClientError(cause,'open');
@@ -85,13 +89,25 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   const data=result?.data;
   const order=data?.order;
   const review=order?.review;
-  const canFulfill=!review || Boolean(review.canReview && review.status!=='waiting' && data?.documentAvailable);
+  const access=order?resultAccess(order):undefined;
+  const hasService=access&&(access.review||access.video||access.consultation);
+  const canFulfill=hasService&&(!review || Boolean(review.canReview && review.status!=='waiting' && data?.documentAvailable));
   const loading=result?.key!==key;
   const currentError=loading?undefined:result?.error;
   const disabled=busy||loading||Boolean(currentError);
   const endpoint='/api/service-orders/'+encodeURIComponent(id);
   function refreshOrder(message='') {
     setActionError(null);setNotice(message);setPage(1);changed();
+  }
+  function updated(next:ServiceOrder){
+    if(!order||next.id!==order.id||next.version<=order.version)return;
+    const restricted=accessKey(next)!==accessKey(order);
+    // Keep an open editor through ordinary updates. A change of rights must
+    // remove controls and cached previews before the detail refresh resolves.
+    if(restricted)setBusy(false);
+    setResult(previous=>previous?.data&&previous.data.order.version<next.version
+      ?{...previous,data:{...previous.data,order:next}}:previous);
+    if(restricted)refreshOrder();
   }
   async function run(action:()=>Promise<unknown>,message:string) {
     if (disabled) return false;
@@ -131,22 +147,24 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
     {currentError&&<div className="opd-error"><CriterionError error={currentError}/>
       <button type="button" className="button secondary" onClick={()=>setRetry(n=>n+1)}>Обновить карточку</button></div>}
     {!data&&!currentError&&<p role="status">Загружаем задачу…</p>}
-    {data&&order&&<>
+    {data&&order&&access&&<>
       <header className="opd-header">
         <h1>{data.context.title}</h1>
         {data.context.email&&<p><Mail size={15}/><span>{data.context.email}</span></p>}
       </header>
       <div className="opd-layout"><div className="opd-work">
         <CriterionError error={actionError} onDismiss={()=>setActionError(null)}/>
-        {order.paid ? <>
-          {review&&<section id="review-document" tabIndex={-1} className="opd-card opd-review" aria-label="Проверка договора">
+        {access.pending?<p className="opd-card" role="status">Идёт сверка частичного возврата. До решения администратора доступны чат и история заказа.</p>:
+          order.paid ? <>
+          {!hasService&&<p className="opd-card">После возврата дополнительных услуг для исполнения не осталось.</p>}
+          {review&&hasService&&<section id="review-document" tabIndex={-1} className="opd-card opd-review" aria-label="Проверка договора">
             <header className="opd-card-heading">
               <span className="opd-icon"><FileText size={20}/></span>
-              <div><h2>{review.number?'Версия №'+review.number:'Проверка договора'}</h2>
+              <div><h2>{review.number?'Версия №'+review.number:access.review?'Проверка договора':'Версия для исполнения заказа'}</h2>
                 {review.submittedAt&&<p>Передана {dateFormat.format(review.submittedAt)} МСК</p>}
               </div>
               <span className={'opd-state'+(review.status==='issued'?' opd-state-done':'')} data-review={review.status}>
-                {{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
+                {!access.review&&review.status!=='waiting'?'Передан для исполнения':{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
               </span>
             </header>
             {review.status==='waiting'?<>
@@ -159,9 +177,9 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
               : <>
                 <ReviewPreview key={id+':'+review.submittedAt} endpoint={endpoint}/>
                 <div className="opd-actions">
-                  {review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
+                  {access.review&&review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
                     onClick={()=>void startReview()}>Взять в работу</button>}
-                  {review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}
+                  {access.review&&review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}
                     onIssued={()=>refreshOrder('Выдача подтверждена. Комплект доступен клиенту.')}/>}
                   <a className="text-button" href="#order-chat">К чату с клиентом</a>
                   <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
@@ -169,7 +187,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
               </>}
           </section>}
           <ReviewResults order={order} reviewer={{busy:disabled,setBusy,refresh:refreshOrder}}/>
-          {order.snapshot.signature&&!hasReviewResults(order)&&(!review||(review.canReview&&order.signatureReady))&&
+          {access.review&&order.snapshot.signature&&!hasReviewResults(order)&&(!review||(review.canReview&&order.signatureReady))&&
           <section className="opd-card" aria-label="Подписанный договор">
             <header className="opd-card-heading"><span className="opd-icon"><FileText size={20}/></span>
               <div><h2>Подписанный договор</h2></div>
@@ -187,12 +205,14 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
             </label>
             <small className="opd-help">Выбранный PDF появится в кабинете клиента сразу после загрузки.</small></>}
           </section>}
-          {canFulfill&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
+          {!review&&!access.review&&hasService&&data.documentAvailable&&<a className="button secondary" href={endpoint+'/document'}>
+            <Download size={16}/>Скачать договор Word</a>}
+          {canFulfill&&access.video&&order.snapshot.video&&<OrderVideoUpload order={order} busy={disabled} setBusy={setBusy}
             refresh={refreshOrder} update={update}/>}
-          {canFulfill&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
+          {canFulfill&&access.consultation&&order.snapshot.consultationMinutes>0&&<OperatorConsultation
             key={order.consultationStatus+'-'+order.consultationAt} order={order} busy={disabled} update={update} refreshOrder={refreshOrder}/>}
         </> : <p className="opd-card">Оплата возвращена. Выдача материалов закрыта.</p>}
-        <OrderChat order={order} reviewer videoControls={canFulfill?{busy:disabled,setBusy,refresh:refreshOrder}:undefined}/>
+        <OrderChat order={order} reviewer onOrder={updated} videoControls={canFulfill&&access.video?{busy:disabled,setBusy,refresh:refreshOrder}:undefined}/>
       </div>
       <aside className="opd-aside" aria-label="Сведения о заказе">
         <section className="opd-summary"><h2><ReceiptText size={17}/>Заказ</h2>
@@ -200,7 +220,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
           <span className="opd-price">{rubles(order.snapshot.amount)}</span>
           <dl><div><dt>Статус</dt><dd className={order.paid?'opd-positive':''}>{order.isTest?'Тестовый заказ · без списания':order.paymentStatus==='PARTIAL_REFUNDED'?'Частичный возврат':order.paid?'Оплачено':'Возврат'}</dd></div>
             <div><dt>Дата оплаты</dt><dd>{dateFormat.format(data.context.paidAt)} МСК</dd></div>
-            {order.paid&&review&&<div><dt>Срок от оплаты</dt><dd>{order.complete?dateFormat.format(review.dueAt)+' МСК'
+            {hasService&&review&&<div><dt>Срок от оплаты</dt><dd>{order.complete?dateFormat.format(review.dueAt)+' МСК'
               :<ReviewDeadline dueAt={review.dueAt} asOf={data.asOf} dueSoon={data.dueSoon}/>}</dd></div>}
             <div className="opd-id"><dt>Номер заказа</dt><dd>{id}</dd></div></dl>
           {order.snapshot.terms.length>0&&<details><summary>Условия на момент покупки</summary>

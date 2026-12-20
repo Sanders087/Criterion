@@ -5,6 +5,7 @@ import {CheckCircle2, ChevronDown, Clock3, FileText, Send} from 'lucide-react';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {Contract, Section} from '../lib/criterion/domain';
 import type {ServiceOrder} from '../lib/criterion/packages';
+import {resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
 import './order-review.css';
 
@@ -38,7 +39,8 @@ function DocumentCopy({copy,sent=false}:{copy:Copy;sent?:boolean}){
   </article>;
 }
 
-function ChooseVersion({doc,busy,blocked,onSubmit}:Pick<Props,'doc'|'busy'|'blocked'|'onSubmit'>){
+function ChooseVersion({doc,order,busy,blocked,onSubmit}:Props){
+  const access=resultAccess(order);
   const textId = useId();
   const versions = doc.versions.length ? doc.versions.slice().reverse() : [
     {number:1,at:doc.updatedAt,sections:doc.sections,label:'Текущий договор'},
@@ -48,8 +50,8 @@ function ChooseVersion({doc,busy,blocked,onSubmit}:Pick<Props,'doc'|'busy'|'bloc
   const [expanded,expand] = useState(false);
   const requestId = useRef<string|null>(null);
   const selected = versions.find(item=>item.number===number) ?? versions[0];
-  const excerpt = selected.sections.find(section=>section.content.trim())?.content;
-  const disabled = busy || !!blocked || selected.sections.length===0;
+  const excerpt = access.contract?selected.sections?.find(section=>section.content.trim())?.content:undefined;
+  const disabled = busy || !!blocked || (access.contract?!selected.sections?.length:!doc.versions.length);
 
   function select(next:number){
     choose(next);
@@ -65,26 +67,26 @@ function ChooseVersion({doc,busy,blocked,onSubmit}:Pick<Props,'doc'|'busy'|'bloc
   return <>
     <div className="order-review-options">
       <div>
-        <select aria-label="Версия для проверки" value={selected.number} disabled={busy||versions.length===1}
+        <select aria-label={access.review?'Версия для проверки':'Версия для Андрея'} value={selected.number} disabled={busy||versions.length===1}
           onChange={event=>select(Number(event.target.value))}>
           {versions.map((item,i)=><option key={item.number} value={item.number}>
             Версия {item.number}{!i&&versions.length>1?' · последняя':''}
           </option>)}
         </select>
-        <small>{selected.label} · <DateLabel at={selected.at}/></small>
+        <small>{access.contract&&selected.label&&selected.label+' · '}<DateLabel at={selected.at}/></small>
       </div>
-      <button type="button" className="button secondary" onClick={()=>expand(!expanded)} aria-expanded={expanded} aria-controls={textId}>
+      {access.contract&&<button type="button" className="button secondary" onClick={()=>expand(!expanded)} aria-expanded={expanded} aria-controls={textId}>
         <FileText size={16} aria-hidden="true"/>{expanded?'Скрыть текст версии':'Посмотреть текст версии'}
-      </button>
+      </button>}
     </div>
-    <div id={textId}>
+    {access.contract?<div id={textId}>
       {expanded ? <DocumentCopy key={selected.number} copy={{...selected,title:doc.title}}/> :
         <p className="order-review-excerpt">{excerpt}</p>}
-    </div>
+    </div>:<p className="order-review-caption">Доступ к исходному тексту закрыт. Выберите сохранённую версию по номеру и дате. Андрей получит её текст для выполнения заказа.</p>}
     <div className="order-review-footer">
       <label>
         <input type="checkbox" checked={confirmed} disabled={disabled} onChange={event=>confirm(event.target.checked)}/>
-        <span>Подтверждаю выбор версии {selected.number}. В пакет входит одна проверка. После отправки заменить версию нельзя.</span>
+        <span>Подтверждаю выбор версии {selected.number}. {access.review&&'В пакет входит одна проверка. '}После отправки заменить версию нельзя.</span>
       </label>
       <button type="button" className="button primary" disabled={disabled||!confirmed} onClick={send}>
         <Send size={16} aria-hidden="true"/>Отправить Андрею
@@ -131,23 +133,24 @@ function SubmittedVersion({orderId,number}:{orderId:string;number?:number}){
 
 export function OrderReview({doc,order,busy,blocked,onSubmit}:Props){
   const review=order.review;
-  if(!order.paid||!review||!['video','consultation'].includes(order.snapshot.id))return null;
+  const access=resultAccess(order);
+  if(!review||!(access.review||access.video||access.consultation)||!['video','consultation'].includes(order.snapshot.id))return null;
   const waiting=review.status==='waiting';
-  return <section className="order-review ym-hide-content" aria-label="Проверка договора" data-status={review.status}>
+  return <section className="order-review ym-hide-content" aria-label={access.review?'Проверка договора':'Версия для Андрея'} data-status={review.status}>
     <header>
-      <h3 aria-live="polite">{waiting?'Выберите версию для проверки':<>
+      <h3 aria-live="polite">{waiting?(access.review?'Выберите версию для проверки':'Выберите версию для Андрея'):<>
         <CheckCircle2 size={18} aria-hidden="true"/>
-        {review.status==='issued'?'Договор проверен':review.status==='working'?'Андрей проверяет договор':
+        {access.review&&review.status==='issued'?'Договор проверен':access.review&&review.status==='working'?'Андрей проверяет договор':
           review.number?'Версия '+review.number+' отправлена Андрею':'Договор отправлен Андрею'}
       </>}</h3>
-      {review.status!=='issued'&&<small><Clock3 size={15} aria-hidden="true"/>Срок проверки — <DateLabel at={review.dueAt}/></small>}
+      {access.review&&review.status!=='issued'&&<small><Clock3 size={15} aria-hidden="true"/>Срок проверки — <DateLabel at={review.dueAt}/></small>}
     </header>
-    {waiting ? <ChooseVersion key={doc.revision} doc={doc} busy={busy} blocked={blocked} onSubmit={onSubmit}/> : <>
+    {waiting ? <ChooseVersion key={[doc.revision,access.contract,access.review].join(':')} doc={doc} order={order} busy={busy} blocked={blocked} onSubmit={onSubmit}/> : <>
       <p className="order-review-caption">
         {review.submittedAt&&<>Версия {review.number} · <DateLabel at={review.submittedAt}/>. </>}
-        Дальнейшие правки в кабинете не меняют отправленный текст.
+        {access.contract&&'Дальнейшие правки в кабинете не меняют отправленный текст.'}
       </p>
-      <SubmittedVersion key={order.id+':'+review.number} orderId={order.id} number={review.number}/>
+      {access.review&&access.contract&&<SubmittedVersion key={order.id+':'+review.number} orderId={order.id} number={review.number}/>}
     </>}
   </section>;
 }

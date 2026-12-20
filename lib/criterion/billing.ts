@@ -16,6 +16,13 @@ export function presentContract(row:BillingRow):Contract {
   delete doc.order;
   const locked=!hasAccess(row.billingState)&&doc.sections.length>0;
   doc.billing={state:row.billingState,locked,price:packageById(row.selectedPackage)?.amount||CONTRACT_PRICE,aiRemaining:row.billingState==='legacy'?null:Math.max(0,INCLUDED_AI_OPERATIONS-row.aiOperationsUsed)};
+  if(row.billingState==='refunded'||row.billingState==='refund_pending'){
+    // Dates and numbers alone allow selecting a version for a remaining
+    // service. The contract, history text and interview stay on the server.
+    return {...doc,pendingRevision:undefined,order:undefined,context:'',facts:{},messages:[],sections:[],
+      versions:row.billingState==='refunded'?(doc.versions?.length?doc.versions:[{number:1,at:doc.updatedAt}]).map(v=>({number:v.number,at:v.at,label:'',sections:[],issues:[]})):[],
+      issues:[],materialsSnapshot:undefined,reviewedAt:undefined,billing:{...doc.billing,aiRemaining:0,locked:true}};
+  }
   if(!locked){
     // Full-draft issues apply only after accepting the entire suggestion.
     if(doc.pendingRevision)delete doc.pendingRevision.issues;

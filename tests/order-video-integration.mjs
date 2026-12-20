@@ -3,8 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createTestApp } from './node-app.mjs';
 
 const origin = 'https://criterion.test';
+const terminal='synthetic',password='fixture-video-only';
 const chunkSize = 1024 * 1024;
 const app = await createTestApp({ bindings: {
+  TBANK_ENABLED:'true', TBANK_TERMINAL_KEY:terminal, TBANK_PASSWORD:password, TBANK_PUBLIC_URL:origin,
   CRITERION_ORDER_OPERATORS: 'operator', CRITERION_ADMIN_IDS: 'admin', CRITERION_SUPPORT_IDS: 'support',
 } });
 const db = app.database(), sessions = new Map();
@@ -28,7 +30,44 @@ function createOrder(id, { status = 'CONFIRMED', video = true, link = null } = {
   db.prepare(`INSERT INTO payment_orders(id,document_id,owner,amount,terminal_key,status,created_at,updated_at,
     package_snapshot,signature_file,video_url) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(id,doc,'buyer',snapshot.amount,'synthetic',status,now,now,JSON.stringify(snapshot),Buffer.from('fixture'),link).run();
+  if(status==='CONFIRMED'){
+    db.prepare(`UPDATE payment_orders SET active_document=document_id,status_rank=20,operation_id=? WHERE id=?`)
+      .bind('o_'+randomUUID(),id).run();
+    db.prepare("INSERT INTO payment_events VALUES(?,?,'CONFIRMED',?,?)").bind(randomUUID(),id,snapshot.amount,now).run();
+  }
   return doc;
+}
+
+async function notify(id,status='PARTIAL_REFUNDED'){
+  const event={TerminalKey:terminal,OrderId:id,PaymentId:id===videoOrder?'7001':'7002',Success:true,
+    ErrorCode:'0',Status:status,Amount:status==='REFUNDED'?99900:10000};
+  event.Token=createHash('sha256').update(Object.entries({...event,Password:password})
+    .sort(([a],[b])=>a.localeCompare(b)).map(([,value])=>String(value)).join('')).digest('hex');
+  const response=await app.dispatchFetch(origin+'/api/payments/tbank/notification',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event)});
+  assert.equal(response.status,200);
+  assert.equal(await response.text(),'OK');
+  checks++;
+}
+const accessPath=id=>'/api/admin/orders/'+id+'/refund-access';
+async function resolveAccess(id,revoked,reason){
+  const path=accessPath(id),role='admin';
+  const review=await (await request(path,{role})).json();
+  assert.equal(review.pending,true);
+  const body={version:review.version,requestId:randomUUID(),reason,revoked,confirmed:true};
+  for(const other of ['buyer','stranger','support','operator']){
+    await request(path,{role:other,expected:403});
+    await request(path,{method:'POST',role:other,body,expected:403});
+  }
+  await request(path,{method:'POST',role,body,headers:{Origin:'https://outside.test'},expected:403});
+  const result=await (await request(path,{method:'POST',role,body})).json();
+  assert.equal(result.pending,false);
+  assert.deepEqual(result.revoked,revoked);
+  assert.equal(result.history.length,review.history.length+1);
+  await notify(id);
+  const repeated=await (await request(path,{role})).json();
+  assert.equal(repeated.version,result.version);
+  assert.deepEqual(repeated.history,result.history);
 }
 // A small ISO-BMFF header followed by deterministic media bytes for transport tests.
 // The browser scenario separately decodes an actual recording.
@@ -137,8 +176,10 @@ try {
   assert.equal((await state(videoOrder)).videoFileReady,true);
   const workspace = await (await request('/api/workspace',{role:'buyer'})).json();
   const summary=workspace.documents.find(doc=>doc.id===documentId).order;
-  assert.deepEqual(summary,{
-    paid:true,complete:true,videoReady:true,signatureReady:true,consultationStatus:null,
+  const {access,...summaryFields}=summary;
+  assert.deepEqual(access,{contract:true,review:true,video:true,consultation:false,pending:false});
+  assert.deepEqual(summaryFields,{
+    paid:true,complete:true,paymentStatus:'CONFIRMED',videoReady:true,signatureReady:true,consultationStatus:null,
     snapshot:{name:videoOrder,amount:99900}
   });
   const task = await (await request('/api/admin/tasks/'+videoOrder)).json();
@@ -207,17 +248,6 @@ try {
   await expectBytes(await request(orderPath(videoOrder)+'/video?v=2',{role:'buyer'}),replacement);
   const beforeRefund = await uploadId(videoOrder,3,replacement.length);
   await put(videoOrder,beforeRefund,0,replacement);
-  db.prepare("UPDATE payment_orders SET status='REFUNDED' WHERE id=?").bind(videoOrder).run();
-  await publish(videoOrder,beforeRefund,{expected:[404,409]});
-  await shareLink(videoOrder,3,legacyLink,{expected:409});
-  for (const role of ['buyer','operator','admin']) await media(videoOrder,{role,expected:404});
-  assert.equal((await state(videoOrder)).videoFileReady,false);
-  const refunded=(await (await request('/api/workspace',{role:'buyer'})).json())
-    .documents.find(doc=>doc.id===documentId).order;
-  assert.equal(refunded.videoReady,false);
-  assert.equal(refunded.signatureReady,false);
-  assert.equal(refunded.complete,false);
-  db.prepare("UPDATE payment_orders SET status='PARTIAL_REFUNDED' WHERE id=?").bind(videoOrder).run();
   await expectBytes(await media(videoOrder),replacement);
   // Two operators can stage different versions simultaneously. Only one publication wins.
   const competing = 'other-paid-order', otherFile = mp4(67,0x82);
@@ -279,5 +309,84 @@ try {
   assert.equal(published.videoUrl,null);
   await shareLink(videoOrder,linked.version,link,{expected:409});
   await expectBytes(await media(videoOrder),replacement);
+  // A cached player and a direct download both lose access at the first unallocated refund.
+  const textPath='/api/documents/'+documentId+'/export?format=txt';
+  db.prepare('UPDATE documents SET body=? WHERE id=?').bind(JSON.stringify({
+    id:documentId,title:'Fixture',kind:'services',sections:[{id:'term',title:'Term',content:'SYNTHETIC_KEEP_CONTRACT'}],
+  }),documentId).run();
+  const savedLink=orderPath(videoOrder)+'/video?v='+published.version;
+  await expectBytes(await request(savedLink,{role:'buyer'}),replacement);
+  await expectBytes(await request(savedLink+'&download=1',{role:'buyer'}),replacement);
+  const unfinished=await uploadId(videoOrder,published.version,replacement.length);
+  await put(videoOrder,unfinished,0,replacement);
+  async function closedVideo(){
+    for(const role of ['buyer','operator','admin']){
+      await media(videoOrder,{role,expected:404});
+      await request(savedLink,{role,method:'HEAD',expected:404});
+      await request(savedLink,{role,headers:{Range:'bytes=0-7'},expected:404});
+      await request(savedLink+'&download=1',{role,expected:404});
+    }
+    const card=await state(videoOrder);
+    assert.equal(card.videoFileReady,false);
+    assert.equal(card.videoUrl,null);
+    await publish(videoOrder,unfinished,{expected:[403,404,409]});
+    await shareLink(videoOrder,card.version,legacyLink,{expected:[403,404,409]});
+    return card;
+  }
+  await notify(videoOrder);
+  const suspended=await closedVideo();
+  assert.equal(suspended.paid,true);
+  assert.equal(suspended.access.pending,true);
+  assert.equal(suspended.signatureReady,false);
+  await request(textPath,{role:'buyer',expected:402});
+  await request(orderPath(videoOrder)+'/signature',{role:'buyer',expected:404});
+  await request(orderPath(videoOrder)+'/document',{role:'operator',expected:[403,404]});
+
+  await resolveAccess(videoOrder,['video'],'Возвращена стоимость видеоразбора');
+  const preserved=await closedVideo();
+  assert.deepEqual(preserved.access,{contract:true,review:true,video:false,consultation:false,pending:false});
+  assert.equal(preserved.signatureReady,true);
+  assert.match(await (await request(textPath,{role:'buyer'})).text(),/SYNTHETIC_KEEP_CONTRACT/);
+  await expectBytes(await request(orderPath(videoOrder)+'/signature',{role:'buyer'}),Buffer.from('%PDF-1.7 synthetic'));
+  const partialSummary=(await (await request('/api/workspace',{role:'buyer'})).json())
+    .documents.find(doc=>doc.id===documentId).order;
+  assert.equal(partialSummary.signatureReady,true);
+  assert.equal(partialSummary.videoReady,false);
+  assert.equal(db.prepare('SELECT count(*) n FROM order_video_chunks WHERE upload_id=?').bind(backToFile).first().n,1);
+
+  // The same partial amount can cover a different service. The video remains
+  // playable if only the review has been refunded.
+  await notify(competing);
+  await media(competing,{expected:404});
+  await resolveAccess(competing,['review'],'Возвращена стоимость проверки договора');
+  const keptVideo=await state(competing);
+  assert.deepEqual(keptVideo.access,{contract:true,review:false,video:true,consultation:false,pending:false});
+  assert.equal(keptVideo.signatureReady,false);
+  assert.equal(keptVideo.videoFileReady,true);
+  await request(orderPath(competing)+'/signature',{role:'buyer',expected:404});
+  await expectBytes(await media(competing),winners[0].status===200?replacement:otherFile);
+
+  // Fulfillment receipts survive removal of the stored PDF and media pointer.
+  const stored=db.prepare('SELECT signature_file,video_upload_id FROM payment_orders WHERE id=?').bind(videoOrder).first();
+  assert.equal(preserved.complete,true);
+  db.prepare('UPDATE payment_orders SET signature_file=NULL,video_upload_id=NULL WHERE id=?').bind(videoOrder).run();
+  const afterExpiry=await state(videoOrder);
+  assert.equal(afterExpiry.signatureReady,false);
+  assert.equal(afterExpiry.videoFileReady,false);
+  assert.equal(afterExpiry.complete,true);
+  db.prepare('UPDATE payment_orders SET signature_file=?,video_upload_id=? WHERE id=?')
+    .bind(stored.signature_file,stored.video_upload_id,videoOrder).run();
+  await notify(videoOrder,'REFUNDED');
+  await notify(videoOrder);
+  const final=await closedVideo();
+  assert.equal(final.paid,false);
+  assert.equal(final.paymentStatus,'REFUNDED');
+  await request(textPath,{role:'buyer',expected:402});
+  await request(orderPath(videoOrder)+'/signature',{role:'buyer',expected:404});
+  const refunded=(await (await request('/api/workspace',{role:'buyer'})).json())
+    .documents.find(doc=>doc.id===documentId).order;
+  assert.equal(refunded.videoReady,false);
+  assert.equal(refunded.signatureReady,false);
+  assert.equal(refunded.complete,false);
   console.log('Private order video passed:',checks,'HTTP checks for files and links, atomic replacement, playback, ranges, paid access and retries.');
 } finally { await app.dispose(); }

@@ -38,7 +38,16 @@ function packageFor(doc:DocumentSummary) {
 }
 
 function documentStage(doc:DocumentSummary) {
-  const review=doc.order?.paid&&doc.billingState!=='refunded'?doc.order.review:undefined;
+  const access=doc.order?.access;
+  if(doc.billingState==='refund_pending'||access?.pending)return {stage:'review',label:'Сверка частичного возврата'};
+  if(doc.billingState==='refunded'&&!doc.order?.paid)return {stage:'final',label:'История заказа'};
+  const review=doc.order?.paid?doc.order.review:undefined;
+  if(doc.order?.paid&&access&&!access.review){
+    if(doc.order.complete)return {stage:'final',label:'Заказ выполнен'};
+    if(review?.status==='waiting'&&(access.video||access.consultation))return {stage:'ready',label:'Выберите версию'};
+    if(review&&(access.video||access.consultation))return {stage:'review',label:'Передано Андрею'};
+    return {stage:doc.stage,label:stageLabels[doc.stage]};
+  }
   switch(review?.status){
     case 'waiting': return {stage:'ready',label:'Выберите версию'};
     case 'submitted': return {stage:'review',label:'Передано Андрею'};
@@ -50,18 +59,26 @@ function documentStage(doc:DocumentSummary) {
 
 function Delivery({doc}:{doc:DocumentSummary}) {
   const order=doc.order;
-  const paidLabel=doc.isTest?'Тестовая оплата подтверждена':'Оплачено';
-  if (doc.billingState==='refunded') return <span className="cdoc-refund">Возврат оплаты</span>;
+  const access=order?.access;
+  if (doc.billingState==='refund_pending'||access?.pending)
+    return <span className="cdoc-refund">Доступ приостановлен до сверки</span>;
+  if (doc.billingState==='refunded'&&!order?.paid) return <span className="cdoc-refund">Возврат оплаты</span>;
+  const partial=order?.paymentStatus==='PARTIAL_REFUNDED';
+  const paidLabel=doc.isTest?'Тестовая оплата подтверждена':partial?'Частичный возврат':'Оплачено';
   if (!order?.paid) {
     if (doc.billingState==='paid') return <span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>;
     if (doc.isTest) return <span className="cdoc-pending">Тестовая оплата не подтверждена</span>;
     return doc.billingState==='unpaid'&&(doc.selectedPackage||doc.stage==='review')
       ? <span className="cdoc-pending">Ожидает оплаты</span> : null;
   }
-  const results=order.review?.status==='waiting'?['Отправьте договор на проверку']:[
-    order.review?.number?'На проверку отправлена версия '+order.review.number:'',
-    order.signatureReady?'Подписанный PDF готов':'', order.videoReady?'Видеоразбор готов':'',
-    order.consultationStatus?consultLabels[order.consultationStatus]||'':'',
+  const handedOff=!access||access.review||access.video||access.consultation;
+  const results=[
+    access&&!access.contract?'Доступ к исходному договору закрыт':'',
+    handedOff&&order.review?.status==='waiting'?(access?.review===false?'Отправьте договор Андрею':'Отправьте договор на проверку'):'',
+    handedOff&&order.review?.number?(access?.review===false?'Андрею отправлена версия ':'На проверку отправлена версия ')+order.review.number:'',
+    order.signatureReady&&access?.review!==false?'Подписанный PDF готов':'',
+    order.videoReady&&access?.video!==false?'Видеоразбор готов':'',
+    order.consultationStatus&&access?.consultation!==false?consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
   return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>
     {results.length ? results.map(label=><small key={label}>{label}</small>) :

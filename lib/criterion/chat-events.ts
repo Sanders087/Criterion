@@ -27,6 +27,8 @@ export function chatEvent(id:string,kind:ChatEvent,at:number,issueNumber?:number
     booking_pending:'Время зарезервировано. Подтверждение календаря пока не получено.',
     accept:'Время консультации согласовано',
     complete:'Консультация состоялась',
+    refund_review:'Банк подтвердил частичный возврат. Платные результаты временно недоступны до сверки. Переписка сохранена.',
+    refund_allocated:details??'Сверка частичного возврата завершена.',
     refund:'Оплата возвращена. Доступ к файлам закрыт, переписка сохранена.',
   };
   env.DB.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at,issue_number,video_id) VALUES(?,?,'system',?,?,?,?,?)")

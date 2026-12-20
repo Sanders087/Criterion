@@ -1,5 +1,6 @@
 import {calendarEnabled,checkLegacyChange} from './schedule-store';
-import {hasSignatureSql} from './signature-status';
+import {completedSql,hasSignatureSql,hasVideoFileSql} from './signature-status';
+import {orderAccess,pausedSql,serviceAccessSql} from './refund-access';
 import {chatEvent,unreadSql} from './chat-events';
 import {getReview,requireReviewOperator,reviewColumns,summary,type ReviewFields} from './order-review';
 import { env } from '../runtime';
@@ -27,7 +28,8 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
 type Fulfillment = ReviewFields & {
   is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
-  has_video: number; consultation_status: string;
+  has_video_file:number; has_video_link:number; consultation_status:string; complete:number;
+  access_contract:number; access_review:number; access_video:number; access_consultation:number; access_pending:number;
 };
 type OrderRow = Fulfillment & {
   issue_number:number|null;
@@ -36,44 +38,50 @@ type OrderRow = Fulfillment & {
   consultation_at: string | null; consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
 const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,${hasSignatureSql} AS has_signature,
-  (p.video_upload_id IS NOT NULL OR p.video_url IS NOT NULL) AS has_video,p.consultation_status`;
+  ${hasVideoFileSql} AS has_video_file,p.video_url IS NOT NULL AS has_video_link,p.consultation_status,
+  ${serviceAccessSql('contract')} AS access_contract,${serviceAccessSql('review')} AS access_review,
+  ${serviceAccessSql('video')} AS access_video,${serviceAccessSql('consultation')} AS access_consultation,
+  ${pausedSql()} AS access_pending,${completedSql} AS complete`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,p.consultation_at,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
   (SELECT method FROM consultation_bookings WHERE order_id=p.id) AS booking_method,
   (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
-const paidSql = "('CONFIRMED','PARTIAL_REFUNDED')";
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
 
 function fulfillment(row: Fulfillment) {
   const snapshot = JSON.parse(row.package_snapshot) as OrderSnapshot;
   const paid = row.status === 'CONFIRMED' || row.status === 'PARTIAL_REFUNDED';
-  const complete = paid && row.review_state!=='working' && (!snapshot.signature || Boolean(row.has_signature)) && (!snapshot.video || Boolean(row.has_video))
-    && (!snapshot.consultationMinutes || row.consultation_status === 'completed');
-  return { paid, complete, snapshot: { ...snapshot, amount: row.amount } };
+  const access={contract:Boolean(row.access_contract),review:Boolean(row.access_review),video:Boolean(row.access_video),
+    consultation:Boolean(row.access_consultation),pending:Boolean(row.access_pending)};
+  return { paid, access, complete:Boolean(row.complete), snapshot: { ...snapshot, amount: row.amount } };
 }
 
 export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const result = fulfillment(row);
   const review = summary(row,actor);
   const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
-  const bookingEnabled=canAccess && review && review.status!=='waiting' && result.snapshot.id==='consultation'
+  const canReview=canAccess&&result.access.review;
+  const canVideo=canAccess&&result.access.video;
+  const canMeet=canAccess&&result.access.consultation;
+  const bookingEnabled=canMeet && review && review.status!=='waiting' && result.snapshot.id==='consultation'
     && result.snapshot.consultationMinutes===60 && (row.booking_method || ['pending','cancelled'].includes(row.consultation_status))
     && calendarEnabled() && activeReviewer(row.reviewer_id);
   return { ...result, review, id: row.id,
     ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
-    ...(canAccess && row.issue_number?{issueNumber:row.issue_number}:{}),
-    signatureReady: Boolean(canAccess) && Boolean(row.has_signature), videoFileReady: Boolean(canAccess) && Boolean(row.video_upload_id),
-    videoUrl: canAccess ? row.video_url : null,
-    consultationAt: canAccess ? row.consultation_at : null, timezone: canAccess ? row.consultation_timezone : null,
-    meetingUrl: canAccess && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
-    consultationStatus: result.paid ? row.consultation_status : 'unpaid', version: row.fulfillment_revision };
+    ...(canReview && row.issue_number?{issueNumber:row.issue_number}:{}),
+    signatureReady: Boolean(canReview && row.has_signature), videoFileReady: Boolean(canVideo && row.has_video_file),
+    videoUrl: canVideo ? row.video_url : null,
+    consultationAt: canMeet ? row.consultation_at : null, timezone: canMeet ? row.consultation_timezone : null,
+    meetingUrl: canMeet && ['scheduled','completed'].includes(row.consultation_status) ? row.meeting_url : null,
+    consultationStatus: !result.paid?'unpaid':result.snapshot.consultationMinutes&&!result.access.consultation?'revoked':row.consultation_status,
+    version: row.fulfillment_revision };
 }
 
 export async function attachOrder(doc: Contract, owner: string): Promise<Contract> {
   const order = await latestServiceOrder(doc.id, owner);
   const selected = packageById(doc.selectedPackage);
-  if (!order || (selected && selected.id !== order.snapshot.id && !order.paid)) {
+  if (!order || (selected && selected.id !== order.snapshot.id && !order.paid && order.paymentStatus!=='REFUNDED')) {
     return { ...doc, order: undefined, billing: doc.billing && { ...doc.billing, price: selected?.amount ?? doc.billing.price } };
   }
   return { ...doc, order, billing: doc.billing && { ...doc.billing, price: order.snapshot.amount } };
@@ -92,13 +100,13 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
     ON p.rowid=(SELECT o.rowid FROM payment_orders o WHERE o.document_id=ids.value AND o.owner=?
                 ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1) LEFT JOIN order_reviews r ON r.order_id=p.id`).bind(JSON.stringify(documentIds), owner).all();
   for (const row of rows.results as (Fulfillment & { document_id: string; unread:number })[]) {
-    const { paid, complete, snapshot } = fulfillment(row);
+    const { paid, complete, snapshot, access } = fulfillment(row);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
-      paid, complete, review:summary(row), ...(row.version_number?{unread:row.unread}:{}), snapshot:{name:snapshot.name,amount:snapshot.amount},
-      videoReady:paid && snapshot.video && Boolean(row.has_video),
-      signatureReady:paid && snapshot.signature && Boolean(row.has_signature),
-      consultationStatus:paid && snapshot.consultationMinutes>0 ? row.consultation_status : null,
+      paid, complete, access, paymentStatus:row.status, review:summary(row), ...(row.version_number?{unread:row.unread}:{}), snapshot:{name:snapshot.name,amount:snapshot.amount},
+      videoReady:access.video && Boolean(row.has_video_file||row.has_video_link),
+      signatureReady:access.review && Boolean(row.has_signature),
+      consultationStatus:access.consultation ? row.consultation_status : null,
     });
   }
   return orders;
@@ -122,8 +130,8 @@ export function listOperatorOrders(actor:string) {
 export function signedDocument(id: string, owner: string, operator: boolean) {
   if(operator && !env.DB.prepare('SELECT 1 FROM payment_orders WHERE id=? AND owner=?').bind(id,owner).first())requireReviewOperator(id,owner);
   const row = env.DB.prepare(`SELECT coalesce((SELECT i.pdf FROM review_issues i WHERE i.order_id=p.id ORDER BY i.number DESC LIMIT 1),p.signature_file) AS signature_file FROM payment_orders p
-    WHERE p.id=? AND (p.owner=? OR ?=1) AND p.status IN ${paidSql}
-    AND json_extract(p.package_snapshot,'$.signature')=1 AND ${hasSignatureSql}`)
+    WHERE p.id=? AND (p.owner=? OR ?=1) AND ${serviceAccessSql('review')}
+    AND ${hasSignatureSql}`)
     .bind(id, owner, Number(operator)).first<{signature_file: Uint8Array}>();
   if (!row?.signature_file) throw new HttpError(404, 'Подписанный документ пока недоступен.');
   return row.signature_file;
@@ -137,7 +145,10 @@ export function operatorDocument(id: string,actor:string) {
     return {...frozen,facts:{}};
   }
   const row = env.DB.prepare(`SELECT d.body FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
-    WHERE p.id=? AND p.status IN ${paidSql} AND json_extract(p.package_snapshot,'$.signature')=1`).bind(id).first<{body:string}>();
+    WHERE p.id=? AND json_extract(p.package_snapshot,'$.signature')=1
+      AND (p.owner<>? OR (${serviceAccessSql('contract')} AND ${serviceAccessSql('review')}))
+      AND (${serviceAccessSql('review')} OR ${serviceAccessSql('video')} OR ${serviceAccessSql('consultation')})`)
+    .bind(id,actor).first<{body:string}>();
   if (!row) throw new HttpError(404, 'Документ не найден.');
   return JSON.parse(row.body) as Contract;
 }
@@ -168,14 +179,15 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     } else if (!isOrderOperator(actor)) {
       return new HttpError(403,'Недостаточно прав для выполнения заказа.');
     }
+    const service=change.action==='video'?'video':change.action==='signature'?'review':'consultation';
+    if(!orderAccess(id)[service])throw new HttpError(409,'Эта услуга недоступна для заказа.');
     if(change.action==='signature' && db.prepare('SELECT 1 FROM order_reviews WHERE order_id=?').bind(id).first())
       throw new HttpError(409,'Подтвердите выдачу через редактор договора.');
     if(change.action!=='accept')requireReviewOperator(id,actor);
     if(change.action==='offer'||change.action==='accept')checkLegacyChange(id,change.action==='offer'?change.at:undefined);
-    const requiredPackage = change.action === 'video' ? "AND json_extract(package_snapshot,'$.video')=1" : '';
     const now = Date.now();
     const update = db.prepare(`UPDATE payment_orders SET ${assignment},fulfillment_revision=fulfillment_revision+1,updated_at=?
-      WHERE id=? AND fulfillment_revision=? AND status IN ${paidSql} ${requiredPackage}`).bind(...args, now, id, version).run();
+      WHERE id=? AND fulfillment_revision=? AND ${serviceAccessSql(service,'payment_orders')}`).bind(...args, now, id, version).run();
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
     if(update.meta.changes&&change.action==='complete'){

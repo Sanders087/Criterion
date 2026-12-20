@@ -31,7 +31,7 @@ export async function ServiceHealth() {
     <section className="admin-card"><h2>Хранилище и сверка</h2><dl className="admin-facts"><dt>Последняя успешная резервная копия</dt><dd>{gauges.backup_last_success_timestamp_seconds?date(gauges.backup_last_success_timestamp_seconds*1000):'Нет данных'}</dd>
     <dt>Заказы, ожидающие сверки</dt><dd>{gauges.payment_unresolved_orders??'Нет данных'}</dd><dt>Платёж подтверждён без доступа</dt><dd>{gauges.payment_confirmed_without_access??'Нет данных'}</dd></dl></section></section>;
 }
-const eventLabels:Record<string,string>={'payment.reconcile_requested':'Запрошена сверка с банком','payment.reconcile_checked':'Сверка с банком завершена','payment.reconcile_failed':'Ошибка сверки с банком','retention.publish':'Сохранены сроки хранения для отчёта','settings.publish':'Опубликованы условия пакетов','role.grant':'Назначена роль','role.revoke':'Отозвана роль','template.publish':'Опубликован шаблон','quality.pii':'Проверка ПДн','quality.generate':'Проверка генерации','fulfillment.signature':'Выдан PDF','fulfillment.video':'Выдано видео','fulfillment.offer':'Предложено время','fulfillment.accept':'Подтверждена встреча','fulfillment.complete':'Консультация завершена'};
+const eventLabels:Record<string,string>={'payment.reconcile_requested':'Запрошена сверка с банком','payment.reconcile_checked':'Сверка с банком завершена','payment.reconcile_failed':'Ошибка сверки с банком','fulfillment.signature_recorded':'Подтверждена прежняя выдача PDF','fulfillment.video_recorded':'Подтверждена прежняя выдача видео','retention.publish':'Сохранены сроки хранения для отчёта','settings.publish':'Опубликованы условия пакетов','role.grant':'Назначена роль','role.revoke':'Отозвана роль','template.publish':'Опубликован шаблон','quality.pii':'Проверка ПДн','quality.generate':'Проверка генерации','fulfillment.signature':'Выдан PDF','fulfillment.video':'Выдано видео','fulfillment.offer':'Предложено время','fulfillment.accept':'Подтверждена встреча','fulfillment.complete':'Консультация завершена'};
 Object.assign(eventLabels, {
   'account.block':'Вход в аккаунт заблокирован',
   'account.unblock':'Вход в аккаунт разрешён',
@@ -41,6 +41,10 @@ Object.assign(eventLabels, {
   'account.delete':'Аккаунт удалён',
   'payment.close_or_refund_requested':'Запрошено закрытие платежа в банке',
   'payment.refund_requested':'Запрошен полный возврат',
+  'payment.refund_access':'Обновлён доступ после частичного возврата',
+  'refund_review':'Права приостановлены до сверки',
+  'refund_allocated':'Услуги после возврата определены',
+  'refund':'Подтверждён полный возврат',
   'payment.command_unconfirmed':'Банк уточняет результат операции',
   'payment.command_declined':'Банк отклонил запрос',
   'payment.command_completed':'Банк подтвердил операцию',

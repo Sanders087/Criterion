@@ -1,3 +1,4 @@
+import {completedSql} from './signature-status';
 import {getServiceOrder,presentOrder} from './service-orders';
 import {env} from '../runtime';
 import {HttpError} from './app-error';
@@ -14,17 +15,15 @@ export function conversation(id:string,actor:string){
   const review=reviewAccess(id,actor,true);
   if(!review.reviewer_id||review.review_state==='waiting'||review.owner===review.reviewer_id)throw denied();
   const side:Participant=actor===review.owner?'customer':'reviewer';
-  return {side,refunded:review.status==='REFUNDED',review};
+  return {side,refunded:review.status==='REFUNDED',review,access:review.access};
 }
 
 function currentStatus(id:string,scope:ReturnType<typeof conversation>):ChatPage['status'] {
   if(scope.refunded)return 'refunded';
-  if(scope.review.review_state==='working')return 'working';
-  const issued=env.DB.prepare(`SELECT 1 FROM payment_orders WHERE id=? AND (signature_file IS NOT NULL OR EXISTS(SELECT 1 FROM review_issues i WHERE i.order_id=payment_orders.id)) AND
-    (CASE json_extract(package_snapshot,'$.id') WHEN 'video' THEN video_upload_id IS NOT NULL OR video_url IS NOT NULL
-       WHEN 'consultation' THEN consultation_status='completed' ELSE 0 END)`).bind(id).first();
+  if(scope.access.review&&scope.review.review_state==='working')return 'working';
+  const issued=env.DB.prepare(`SELECT 1 FROM payment_orders p WHERE p.id=? AND ${completedSql}`).bind(id).first();
   if(issued)return 'complete';
-  return scope.review.review_state==='issued'?'issued':'submitted';
+  return scope.access.review&&scope.review.review_state==='issued'?'issued':'submitted';
 }
 
 type Message = Pick<ChatItem,'seq'|'author'|'kind'|'text'|'at'> & {
@@ -36,13 +35,13 @@ const messages=`SELECT m.seq,m.author,m.kind,m.text,m.created_at AS at,m.issue_n
   f.id AS fileId,f.name,f.size,f.digest FROM order_messages m
   LEFT JOIN order_video_uploads v ON v.id=m.video_id AND v.order_id=m.order_id AND v.published_at IS NOT NULL AND v.circle=1
   LEFT JOIN order_chat_files f ON f.order_id=m.order_id AND f.seq=m.seq WHERE m.order_id=?`;
-function present(row:Message,refunded:boolean):ChatItem{
+function present(row:Message,access:ReturnType<typeof conversation>['access']):ChatItem{
   const {seq,author,kind,at,text}=row;
   const item:ChatItem={seq,author,kind,at,text};
-  if(!refunded&&kind==='video'&&row.videoId&&row.durationMs&&row.expiresAt)
+  if(access.video&&kind==='video'&&row.videoId&&row.durationMs&&row.expiresAt)
     item.video={id:row.videoId,durationMs:row.durationMs,expiresAt:row.expiresAt};
-  if(!refunded&&kind==='issue'&&row.issueNumber)item.issueNumber=row.issueNumber;
-  if(!refunded&&row.fileId)item.file={id:row.fileId,name:row.name!,size:row.size!};
+  if(access.review&&kind==='issue'&&row.issueNumber)item.issueNumber=row.issueNumber;
+  if(access.review&&row.fileId)item.file={id:row.fileId,name:row.name!,size:row.size!};
   return item;
 }
 
@@ -52,16 +51,15 @@ export function readChat(id:string,actor:string,cursor:{before?:number;after?:nu
   const sql=forward?'m.seq>? ORDER BY m.seq':'m.seq<? ORDER BY m.seq DESC';
   const rows=env.DB.prepare(messages+' AND '+sql+' LIMIT ?')
     .bind(id,cursor.after??cursor.before??Number.MAX_SAFE_INTEGER,pageSize+1).all().results as Message[];
-  const items=rows.slice(0,pageSize).map(row=>present(row,scope.refunded));
+  const items=rows.slice(0,pageSize).map(row=>present(row,scope.access));
   if(!forward)items.reverse();
   const counts=env.DB.prepare(`SELECT p.fulfillment_revision AS version, coalesce(c.read_through,0) AS readThrough,${unreadSql(scope.side)} AS unread
     FROM payment_orders p LEFT JOIN order_chat_reads c ON c.order_id=p.id AND c.participant=? WHERE p.id=?`)
     .bind(scope.side,id).first<{version:number;readThrough:number;unread:number}>()!;
   const {version,...receipt}=counts;
   const page:ChatPage={items,hasMore:rows.length>pageSize,...receipt,status:currentStatus(id,scope)};
-  if(scope.side==='customer'&&!scope.refunded&&cursor.version!==undefined&&cursor.version<version){
-    const order=presentOrder(getServiceOrder(id,actor),actor);
-    if((order.snapshot.video||order.bookingEnabled)&&order.paid)page.updatedOrder=order;
+  if(cursor.version!==undefined&&cursor.version<version){
+    page.updatedOrder=presentOrder(getServiceOrder(id,actor,scope.side==='reviewer'),actor);
   }
   return page;
 }
@@ -81,13 +79,13 @@ export function markRead(id:string,actor:string,seq:number){
 export function postChat(id:string,actor:string,requestId:string,text:string,upload?:Upload) {
   const db=env.DB;
   const result=db.writeTransaction(()=>{
-    const {side,refunded}=conversation(id,actor);
-    if(upload&&(side!=='reviewer'||refunded))throw new HttpError(403,'Вложение недоступно.');
+    const {side,access}=conversation(id,actor);
+    if(upload&&(side!=='reviewer'||!access.review))throw new HttpError(403,'Вложение недоступно.');
     const saved=db.prepare(messages+' AND m.author=? AND m.request_id=?').bind(id,side,requestId).first<Message>();
     if(saved){
       if(saved.text!==text || saved.digest!==(upload?.digest??null) || saved.name!==(upload?.name??null))
         throw new HttpError(409,'Сообщение с этим номером уже отправлено.');
-      return {item:present(saved,refunded),notify:false};
+      return {item:present(saved,access),notify:false};
     }
     const now=Date.now();
     const recent=db.prepare(`SELECT count(*) AS total,sum(kind='file') AS files FROM
@@ -112,7 +110,7 @@ export function postChat(id:string,actor:string,requestId:string,text:string,upl
   return {item:result.item};
 }
 export function chatFile(id:string,actor:string,fileId:string){
-  if(conversation(id,actor).refunded)throw denied();
+  if(!conversation(id,actor).access.review)throw denied();
   const file=env.DB.prepare('SELECT name,mime,bytes FROM order_chat_files WHERE order_id=? AND id=?')
     .bind(id,fileId).first<{name:string;mime:string;bytes:Uint8Array}>();
   if(!file)throw denied();

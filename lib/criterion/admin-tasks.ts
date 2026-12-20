@@ -1,5 +1,6 @@
 import {calendarEnabled} from './schedule-store';
-import {hasSignatureSql} from './signature-status';
+import {completedSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './signature-status';
+import {pausedSql,serviceAccessSql} from './refund-access';
 import {unreadSql} from './chat-events';
 import {activeReviewer} from './admin-access';
 import { env } from '../runtime';
@@ -7,7 +8,7 @@ import { HttpError } from './server';
 import { getServiceOrder, presentOrder } from './service-orders';
 import type { ServiceOrder } from './packages';
 
-export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','done','refunded'] as const;
+export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','refund_pending','done','refunded'] as const;
 export type TaskStep = typeof taskSteps[number];
 export type TaskFilter = 'active' | 'all' | TaskStep;
 export type TaskPackage = 'all' | 'video' | 'consultation';
@@ -52,20 +53,22 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
       WHEN step IN ('version','waiting','scheduled') THEN 2 ELSE 3 END`;
   const rows = env.DB.prepare(`WITH queue AS (
     SELECT p.id, p.is_test AS isTest, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,c.email,'') AS email,
-      json_extract(p.package_snapshot,'$.name') AS packageName, p.consultation_at AS appointment,
+      json_extract(p.package_snapshot,'$.name') AS packageName,
+      CASE WHEN ${serviceAccessSql('consultation')} THEN p.consultation_at END AS appointment,
       ${paidAtSql} AS paidAt, r.due_at AS dueAt,
       r.reviewer_id AS reviewerId,
       CASE WHEN r.reviewer_id=? THEN ${unreadSql('reviewer')} ELSE 0 END AS unread,
       max(p.updated_at,coalesce(r.submitted_at,0),coalesce((SELECT m.created_at FROM order_messages m WHERE m.order_id=p.id ORDER BY m.seq DESC LIMIT 1),0),coalesce((SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id),0)) AS activity,
       CASE
         WHEN p.status='REFUNDED' THEN 'refunded'
-        WHEN p.consultation_status IN ('no_show','manual_review') THEN p.consultation_status
+        WHEN ${pausedSql()} THEN 'refund_pending'
+        WHEN ${completedSql} THEN 'done'
+        WHEN p.consultation_status IN ('no_show','manual_review') AND ${serviceAccessSql('consultation')} THEN p.consultation_status
         WHEN r.state='waiting' THEN 'version'
-        WHEN r.state='submitted' THEN 'submitted'
-        WHEN r.state='working' THEN 'working'
-        WHEN NOT ${hasSignatureSql} THEN 'signature'
-        WHEN json_extract(p.package_snapshot,'$.video')=1 AND p.video_upload_id IS NULL AND p.video_url IS NULL THEN 'video'
-        WHEN json_extract(p.package_snapshot,'$.consultationMinutes')>0 THEN CASE p.consultation_status
+        WHEN r.state IN ('submitted','working') AND ${serviceAccessSql('review')} THEN r.state
+        WHEN ${needsReviewSql} THEN 'signature'
+        WHEN ${needsVideoSql} THEN 'video'
+        WHEN ${needsConsultationSql} THEN CASE p.consultation_status
           WHEN 'completed' THEN 'done'
           WHEN 'offered' THEN CASE WHEN unixepoch(p.consultation_at,'subsec')<=? THEN 'reschedule' ELSE 'waiting' END
           WHEN 'scheduled' THEN CASE WHEN unixepoch(p.consultation_at,'subsec')+60*json_extract(p.package_snapshot,'$.consultationMinutes')<=?
@@ -74,7 +77,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
         ELSE 'done' END AS step
     ${taskTables} WHERE ${eligible} ${packageSql} ${searchSql}
   ) SELECT id,isTest,title,email,unread,packageName,appointment,paidAt,dueAt,step,reviewerId,
-      dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded') AS dueSoon
+      dueAt IS NOT NULL AND dueAt<=? AND step NOT IN ('done','refunded','refund_pending') AS dueSoon
     FROM queue WHERE ${match} ORDER BY ${sortSql}, paidAt, id
     LIMIT ? OFFSET ?`).bind(...params,pageSize+1,(page-1)*pageSize).all();
   const items = rows.results as (Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number;reviewerId:string|null})[];
@@ -88,22 +91,23 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
 export function taskDetail(id: string, actor: string, page: number): TaskDetail {
   // An operator may also be a paying customer. The staff panel must never expose
   // a contract-only order or an unpaid attempt, even if the operator owns it.
-  const scope = env.DB.prepare(`SELECT d.id IS NOT NULL AS hasDocument, r.snapshot IS NOT NULL AS hasSnapshot,
+  const scope = env.DB.prepare(`SELECT d.id IS NOT NULL AS hasDocument, r.snapshot IS NOT NULL AS hasSnapshot, p.owner,
     coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,c.email,'') AS email, ${paidAtSql} AS paidAt
-    ${taskTables} WHERE p.id=? AND ${eligible}`).bind(id).first<TaskDetail['context'] & {hasDocument:number;hasSnapshot:number}>();
+    ${taskTables} WHERE p.id=? AND ${eligible}`).bind(id).first<TaskDetail['context'] & {hasDocument:number;hasSnapshot:number;owner:string}>();
   if (!scope) throw new HttpError(404,'Задача не найдена.');
   const order = presentOrder(getServiceOrder(id,actor,true),actor);
   const asOf = Date.now();
-  const dueSoon = Boolean(order.paid && !order.complete && order.review && order.review.dueAt <= asOf + dueSoonMs);
+  const activeService=order.access?.review||order.access?.consultation||order.access?.video;
+  const dueSoon = Boolean(activeService && !order.complete && order.review && order.review.dueAt <= asOf + dueSoonMs);
   const documentAvailable = order.review
-    ? Boolean(order.paid && order.review.canReview && order.review.status!=='waiting' && scope.hasSnapshot)
-    : Boolean(scope.hasDocument);
+    ? Boolean(activeService && order.review.canReview && order.review.status!=='waiting' && scope.hasSnapshot)
+    : Boolean(activeService && scope.hasDocument && (scope.owner!==actor || (order.access?.contract && order.access.review)));
   if (order.review && !documentAvailable) {
     order.videoUrl = null;
     order.meetingUrl = null;
   }
   const result = env.DB.prepare(`SELECT e.id,e.action,
-    CASE WHEN e.actor='guest' THEN 'Клиент' ELSE coalesce(a.email,'Удалённый аккаунт') END AS actorName,e.created_at AS at
+    CASE WHEN e.actor='system' THEN 'Система' WHEN e.actor='guest' THEN 'Клиент' ELSE coalesce(a.email,'Удалённый аккаунт') END AS actorName,e.created_at AS at
     FROM order_service_events e LEFT JOIN accounts a ON a.id=e.actor WHERE e.order_id=?
     ORDER BY e.created_at DESC,e.rowid DESC LIMIT ? OFFSET ?`).bind(id,pageSize+1,(page-1)*pageSize).all();
   const history = result.results as TaskHistoryEvent[];

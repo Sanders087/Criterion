@@ -19,7 +19,12 @@ export const GET = apiRoute('/api/workspace', async () => {
  const docs=await getDb().select({id:documents.id,title:documents.title,kind:documents.kind,stage:documents.stage,isTest:documents.isTest,billingState:documents.billingState,selectedPackage:documents.selectedPackage,updatedAt:documents.updatedAt,revision:documents.revision}).from(documents).where(eq(documents.owner,user.userId)).orderBy(desc(documents.updatedAt)).limit(200);
  const orders=await latestServiceOrderSummaries(docs.map(doc=>doc.id), user.userId);
  const roles=adminRoles(user.userId);
- return json({user:{id:user.userId,name:user.displayName,email:user.email},ai,aiPaused,packages:packageAvailability(),orderOperator:roles.operator,staffPanel:roles.operator||roles.support||roles.admin,canManageTestOrders:roles.admin,documents:docs.map(doc=>({...doc,order:orders.get(doc.id)})),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),contractMailReady:mailReady(mailConfig()),paymentTestMode});
+ return json({user:{id:user.userId,name:user.displayName,email:user.email},ai,aiPaused,packages:packageAvailability(),orderOperator:roles.operator,staffPanel:roles.operator||roles.support||roles.admin,canManageTestOrders:roles.admin,documents:docs.map(doc=>{
+   const order=orders.get(doc.id);
+   const billingState=order?.access?.pending?'refund_pending':
+     order?.paid&&order.access&&!order.access.contract?'refunded':doc.billingState;
+   return {...doc,billingState,order};
+ }),materials:await getMaterials(user.userId),paymentsReady:checkoutReady(runtime()),contractMailReady:mailReady(mailConfig()),paymentTestMode});
 });
 
 export const { POST, PUT, PATCH, DELETE, OPTIONS } = apiDefaults('/api/workspace', ['GET']);

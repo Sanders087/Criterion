@@ -1,3 +1,4 @@
+import {pausedSql,serviceAccessSql} from './refund-access';
 import {createHash} from 'node:crypto';
 import {getDatabase,isProbeDatabase} from '../../db/sqlite.mjs';
 import {diagnostic} from '../diagnostics.mjs';
@@ -22,7 +23,7 @@ function recipient(db:DB,orderId:string,number:number) {
     JOIN order_reviews r ON r.order_id=i.order_id AND r.reviewer_id=a.reviewer_id
     JOIN payment_orders p ON p.id=i.order_id
     WHERE i.order_id=? AND i.number=? AND a.confirmed_at IS NOT NULL
-      AND p.is_test=0 AND p.status IN ('CONFIRMED','PARTIAL_REFUNDED')
+      AND p.is_test=0 AND ${serviceAccessSql('review')}
       AND NOT EXISTS (SELECT 1 FROM review_issues newer WHERE newer.order_id=i.order_id AND newer.number>i.number)`)
     .bind(orderId,number).first<{recipient:string}>();
   if(!approval?.recipient)return;
@@ -54,10 +55,11 @@ function intact(bytes:Uint8Array,hash:string,magic:string) {
     createHash('sha256').update(bytes).digest('hex')===hash;
 }
 
+const notPaused=`NOT EXISTS(SELECT 1 FROM payment_orders p WHERE p.id=review_issue_mail.order_id AND ${pausedSql()})`;
 function claim(db:DB,now:number):Job|'skip'|null {
   return db.writeTransaction(()=>{
     const next=db.prepare(`SELECT order_id,number,attempts,created_at FROM review_issue_mail
-      WHERE state IN ('pending','sending') AND next_at<=? ORDER BY next_at,order_id,number LIMIT 1`)
+      WHERE state IN ('pending','sending') AND next_at<=? AND ${notPaused} ORDER BY next_at,order_id,number LIMIT 1`)
       .bind(now).first<{order_id:string;number:number;attempts:number;created_at:number}>();
     if(!next)return null;
     const {order_id:orderId,number}=next;
@@ -124,14 +126,14 @@ async function flush() {
   const config=process.env as MailConfig;
   const now=Date.now();
   if(!mailReady(config)){
-    if(db.prepare(`SELECT 1 FROM review_issue_mail WHERE state IN ('pending','sending') AND created_at<=? LIMIT 1`).bind(now-maxAge).first()){
+    if(db.prepare(`SELECT 1 FROM review_issue_mail WHERE state IN ('pending','sending') AND created_at<=? AND ${notPaused} LIMIT 1`).bind(now-maxAge).first()){
       db.prepare(`UPDATE review_issue_mail SET state='failed',last_error='MAIL_CONFIG_INVALID',updated_at=?
-        WHERE state IN ('pending','sending') AND created_at<=?`).bind(now,now-maxAge).run();
+        WHERE state IN ('pending','sending') AND created_at<=? AND ${notPaused}`).bind(now,now-maxAge).run();
       diagnostic('mail.send_skipped',{mailType,status:'CONFIG_INVALID',errorCode:'MAIL_CONFIG_INVALID'},'warn');
     }
     return;
   }
-  if(!db.prepare(`SELECT 1 FROM review_issue_mail WHERE state IN ('pending','sending') AND next_at<=? LIMIT 1`).bind(now).first())return;
+  if(!db.prepare(`SELECT 1 FROM review_issue_mail WHERE state IN ('pending','sending') AND next_at<=? AND ${notPaused} LIMIT 1`).bind(now).first())return;
   for(let n=0;n<10;n++){
     const job=claim(db,Date.now());
     if(!job)break;

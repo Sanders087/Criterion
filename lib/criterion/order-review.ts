@@ -1,4 +1,5 @@
 import {chatEvent} from './chat-events';
+import {orderAccess} from './refund-access';
 import {env} from '../runtime';
 import {configuredReviewer,activeReviewer} from './admin-access';
 import {HttpError} from './app-error';
@@ -68,11 +69,18 @@ export function reviewAccess(id:string,actor:string,allowRefund=false) {
   } else if(!actor.startsWith('guest:') && !env.DB.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active'").bind(actor).first()){
     throw unavailable();
   }
-  return row;
+  const access=orderAccess(id);
+  if(!allowRefund&&!access.review)throw unavailable();
+  return {...row,access};
 }
 export type ReviewSnapshot={number:number;at:string;title:string;sections:Section[]};
 export function getReview(id:string,actor:string) {
-  const scope=reviewAccess(id,actor);
+  const scope=reviewAccess(id,actor,true);
+  // A reviewer may need the submitted text to prepare another paid service.
+  // This exception never opens the customer's snapshot, editor or signed files.
+  if(scope.owner===actor){
+    if(!scope.access.contract || !scope.access.review)throw unavailable();
+  }else if(!scope.access.review && !scope.access.video && !scope.access.consultation)throw unavailable();
   const review=summary(scope,actor);
   if(scope.review_state==='waiting')return {review};
   const item=env.DB.prepare('SELECT snapshot FROM order_reviews WHERE order_id=?').bind(id).first<{snapshot:string}>();
@@ -84,8 +92,8 @@ type Choice = {requestId:string;revision:number;number:number};
 export function submitReview(id:string,actor:string,choice:Choice) {
   const db=env.DB;
   return db.writeTransaction(()=>{
-    const row=reviewAccess(id,actor);
-    if(row.owner!==actor)throw unavailable();
+    const row=reviewAccess(id,actor,true);
+    if(row.owner!==actor||!(row.access.review||row.access.video||row.access.consultation))throw unavailable();
     if(row.review_state!=='waiting'){
       if(row.request_id===choice.requestId && row.version_number===choice.number && row.document_revision===choice.revision)
         return {review:summary(row)};
@@ -113,7 +121,7 @@ export function submitReview(id:string,actor:string,choice:Choice) {
     if(!updated.meta.changes)throw new HttpError(409,'Договор уже передан.');
     recordStep(id,actor,'review_submitted',now);
     chatEvent(id,'submitted',now);
-    return {review:summary(reviewAccess(id,actor))};
+    return {review:summary(reviewAccess(id,actor,true))};
   });
 }
 function recordStep(id:string,actor:string,action:string,now:number) {

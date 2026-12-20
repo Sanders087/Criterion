@@ -32,6 +32,8 @@ export const PATCH = apiRoute(path, async (req: Request, context: Context) => {
   const row = getServiceOrder((await context.params).id, user.userId, operator), order = presentOrder(row,user.userId);
   if (data.action === 'accept' ? row.owner !== user.userId : !operator) throw new HttpError(403, 'Недостаточно прав для этого действия.');
   if (!order.paid) throw new HttpError(409, 'Заказ не оплачен или оплата возвращена.');
+  if (!(data.action==='video'?order.access?.video:order.access?.consultation))
+    throw new HttpError(409,'Эта услуга недоступна для заказа.');
   if (data.version !== order.version) throw new HttpError(409, 'Заказ изменился. Обновите страницу.');
   if (data.action === 'video') {
     if (!order.snapshot.video) throw new HttpError(409, 'Видео не входит в пакет.');
