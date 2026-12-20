@@ -196,3 +196,13 @@ export const orderChatMail = sqliteTable('order_chat_mail',{
   foreignKey({columns:[t.orderId,t.seq],foreignColumns:[orderMessages.orderId,orderMessages.seq]}).onDelete('cascade'),
   index('order_chat_mail_due').on(t.nextAt).where(sql`state IN ('pending','sending')`),
   check('order_chat_mail_state',sql`state IN ('pending','sending','accepted','failed','cancelled')`)]);
+
+// An operator's private working copy. The initial text stays in order_reviews.snapshot.
+export const reviewDrafts=sqliteTable('review_drafts',{
+  orderId:text('order_id').primaryKey().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  revision:integer('revision').notNull(),
+  body:text('body').notNull(),
+  requestId:text('request_id').notNull(),
+  updatedAt:integer('updated_at').notNull(),
+  updatedBy:text('updated_by').notNull(),
+});

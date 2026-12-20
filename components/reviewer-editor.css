@@ -1,0 +1,140 @@
+.reviewer-editor {
+  --re-gap: clamp(12px, 2.4vw, 24px);
+  margin: auto;
+  padding: 0;
+  width: min(1050px, 96vw);
+  height: min(880px, 94dvh);
+  max-width: 100vw;
+  max-height: 100dvh;
+  overflow: hidden;
+  border: 1px solid var(--opd-border);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--panel);
+  font: 400 15px/1.5 var(--sans);
+  box-shadow: 0 22px 110px #0007;
+  overflow-wrap: anywhere;
+}
+.reviewer-editor[open] {display: flex; flex-direction: column}
+.reviewer-editor::backdrop {background: #020816c9}
+.reviewer-editor :is(.re-head,.re-save,.re-controls,.re-contents,.re-modes,.re-notice > div) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.reviewer-editor .re-head, .reviewer-editor .re-save {
+  flex: none;
+  justify-content: space-between;
+  padding: 16px var(--re-gap);
+  background: var(--panel-raised);
+}
+.operator-detail .reviewer-editor h2 {margin: 0; font: 500 24px/1.2 var(--display)}
+.reviewer-editor .re-head p, .reviewer-editor .re-save small {
+  display: block; margin: 4px 0 0; color: var(--muted); font: 400 13px/1.4 var(--sans);
+}
+.reviewer-editor .re-head button {flex: none; width: 42px; height: 42px}
+.reviewer-editor .re-controls {flex: none; padding: 14px var(--re-gap); border-bottom: 1px solid var(--line)}
+.reviewer-editor .re-modes {padding: 3px; border-radius: 8px; background: var(--field); gap: 3px}
+.reviewer-editor .re-modes button {
+  min-height: 38px; padding: 6px 12px; border-radius: 6px; font-size: 14px; color: var(--muted);
+}
+.reviewer-editor .re-modes button[aria-pressed=true] {
+  background: #254465; color: var(--ink); box-shadow: inset 0 0 0 1px #6fb6ff33;
+}
+.reviewer-editor .re-contents {min-width: 0; flex: 1; gap: 6px}
+.reviewer-editor .re-contents button {
+  display: grid; place-items: center; flex: none;
+  width: 42px; height: 42px; border: 1px solid var(--opd-border); border-radius: 7px;
+  color: var(--accent-light); background: var(--accent-soft);
+}
+.reviewer-editor .re-contents button:disabled {opacity: .45}
+.operator-detail .reviewer-editor :is(.re-content input,textarea,.re-contents select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  margin: 5px 0 0;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--opd-border);
+  background: var(--field);
+  color: var(--ink);
+  font: 400 16px/1.45 var(--sans);
+}
+.operator-detail .reviewer-editor .re-contents select {
+  flex: 1; text-overflow: ellipsis; margin: 0; padding-block: 8px;
+}
+.reviewer-editor .re-content, .reviewer-editor .re-notice {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: 15px;
+  padding: 18px var(--re-gap);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.operator-detail .reviewer-editor label {color: var(--muted); font-size: 13px}
+.operator-detail .reviewer-editor .re-text {display: flex; flex: 1; min-height: 180px; flex-direction: column}
+.operator-detail .reviewer-editor .re-text textarea {
+  flex: 1;
+  padding: 16px;
+  color: #17273a;
+  background: #f3f6fb;
+  border-color: #b7cde3;
+  color-scheme: light;
+  font: 17px/1.65 Georgia, 'Times New Roman', serif;
+  resize: none;
+  tab-size: 4;
+}
+.reviewer-editor .re-compare {
+  display: grid; flex: 1; align-content: start; gap: var(--re-gap); grid-template-columns: minmax(0,1fr);
+}
+.reviewer-editor .re-compare[data-split=true] {grid-template-columns: repeat(2,minmax(0,1fr))}
+.reviewer-editor .re-compare article {
+  padding: var(--re-gap); min-width: 0; border-radius: 9px; color: #17273a; background: #f3f6fb;
+  font: 17px/1.65 Georgia, 'Times New Roman', serif;
+}
+.reviewer-editor .re-compare strong {color: #246653; font: 500 14px/1 var(--sans)}
+.reviewer-editor .re-compare [data-original=true] strong {color: #405570}
+.reviewer-editor .re-compare h3 {margin: 12px 0; font: bold 20px/1.4 var(--serif)}
+.reviewer-editor .re-compare h4 {margin: 10px 0; font: bold 17px/1.5 var(--serif)}
+.reviewer-editor .re-compare p {margin: 0; white-space: pre-wrap; color: inherit; tab-size: 4}
+.reviewer-editor .re-compare mark {background: #bcf2df; color: inherit}
+.reviewer-editor .re-compare [data-original=true] mark {background: #ffdaca}
+.reviewer-editor .re-save, .reviewer-editor .re-conflict {
+  border-top: 1px solid var(--line); max-height: 42dvh; overflow-y: auto;
+}
+.reviewer-editor .re-save span {display: flex; align-items: center; gap: 7px; color: var(--green); font-size: 14px}
+.reviewer-editor .re-save span[data-dirty=true], .reviewer-editor .re-conflict strong {color: #f9d39f}
+.reviewer-editor .re-save button {flex: none}
+.reviewer-editor .re-notice {justify-content: center; align-items: center; text-align: center}
+.reviewer-editor .re-notice h3 {font: 500 24px/1.2 var(--display); margin: 0}
+.reviewer-editor .re-notice > div {justify-content: center; flex-wrap: wrap}
+.reviewer-editor .re-notice p {margin: 0; color: var(--muted); max-width: 48ch}
+.reviewer-editor .re-conflict {flex: none; padding: 14px var(--re-gap); background: #2a2430}
+.reviewer-editor .re-conflict p {margin: 5px 0 10px; font-size: 14px}
+.reviewer-editor .re-conflict small, .reviewer-editor .re-conflict label {display: block; margin-top: 8px}
+.reviewer-editor .auth-error {font-size: 14px; color: #ffbab2; margin: 6px 0 0}
+@media (max-width: 790px) {
+  .reviewer-editor {width: 100vw; height: 100dvh; border: 0; border-radius: 0}
+  .reviewer-editor .re-controls {align-items: stretch; flex-direction: column; padding-block: 10px; gap: 8px}
+  .reviewer-editor .re-modes button {flex: auto; font-size: 13px; padding-inline: 4px}
+  .reviewer-editor .re-compare[data-split=true] {grid-template-columns: minmax(0,1fr)}
+  .reviewer-editor .re-head, .reviewer-editor .re-save {padding-block: 12px}
+  .operator-detail .reviewer-editor h2 {font-size: 20px}
+  .reviewer-editor .re-content {padding-block: 12px; gap: 10px}
+  .operator-detail .reviewer-editor .re-text textarea {padding: 12px; font-size: 16px}
+}
+@media (max-width: 560px) {
+  .reviewer-editor .re-save {align-items: stretch; flex-direction: column; gap: 8px}
+  .reviewer-editor .re-save button {width: 100%}
+  .reviewer-editor .re-save, .reviewer-editor .re-conflict {padding-bottom: max(12px, env(safe-area-inset-bottom))}
+  .reviewer-editor .re-head {padding-top: max(12px, env(safe-area-inset-top))}
+  .reviewer-editor .re-head p, .reviewer-editor .re-save small {font-size: 12px}
+}
+@media (max-height: 510px) {
+  .reviewer-editor {height: 100dvh; overflow-y: auto}
+  .reviewer-editor .re-content {min-height: 230px}
+  .reviewer-editor .re-head, .reviewer-editor .re-save, .reviewer-editor .re-controls {padding-block: 6px}
+}

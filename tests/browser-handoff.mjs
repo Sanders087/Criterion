@@ -36,7 +36,8 @@ function purchase(packageId){
   doc.stage='review';
   doc.revision=3;
   for(const [text,label] of [[first,'Первый черновик'],[latest,'Ручные правки']]){
-    doc.sections=[{id:'term',title:'Срок поставки',content:text}];
+    doc.sections=[{id:'term',title:'Срок поставки',content:text},
+      {id:'payment',title:'Оплата',content:'Оплата производится до поставки.'}];
     doc.versions.push(snapshot(doc,label));
   }
   const id=randomUUID(),paidAt=Date.now()-60000,dueAt=paidAt+172800000;
@@ -167,6 +168,115 @@ async function conversation(client,operator,id,attempts){
   await fits(client);
 }
 
+
+const editor=page=>page.getByRole('dialog',{name:'Редактор договора',exact:true});
+const editControl=page=>button(review(page),'Открыть редактор');
+const textField=dialog=>dialog.getByRole('textbox',{name:'Текст раздела',exact:true});
+
+async function openEditor(page){
+  await editControl(page).click();
+  const dialog=editor(page);
+  await textField(dialog).waitFor();
+  return dialog;
+}
+
+async function saveDraft(page,id,expectedStatus){
+  const [response]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/api/service-orders/'+id+'/editor'&&r.request().method()==='PATCH'),
+    button(editor(page),'Сохранить правки').click(),
+  ]);
+  assert.equal(response.status(),expectedStatus);
+  return response.request().postDataJSON();
+}
+
+async function editContract(client,operator,id,doc,width){
+  const dialog=await openEditor(operator);
+  const title=dialog.getByLabel('Название договора',{exact:true});
+  const outline=dialog.getByLabel('Оглавление',{exact:true});
+  const heading=dialog.getByLabel('Заголовок раздела',{exact:true});
+  const text=textField(dialog);
+  const edited='Поставщик передаёт товар в течение пяти рабочих дней с даты оплаты.';
+  const editTitle='Поставка по согласованному графику';
+  const editHeading='Уточнённый срок поставки';
+  const alternate='Правки со второго устройства, которые необходимо сохранить у себя.';
+  assert.equal(await outline.inputValue(),'term');
+  assert.equal(await title.inputValue(),doc.title);
+  assert.equal(await text.inputValue(),first);
+  await title.fill(editTitle);
+  await heading.fill(editHeading);
+  await text.fill(edited);
+  await outline.selectOption('payment');
+  assert.equal(await text.inputValue(),doc.versions[0].sections[1].content);
+  await outline.selectOption('term');
+  assert.equal(await text.inputValue(),edited);
+  await dialog.getByText('Есть несохранённые изменения',{exact:true}).waitFor();
+  await button(dialog,'Закрыть редактор').click();
+  await button(dialog,'Продолжить редактирование').click();
+  assert.equal(await text.inputValue(),edited);
+  await button(dialog,'Сравнить').click();
+  const original=dialog.getByRole('article',{name:'Исходный текст'});
+  const changes=dialog.getByRole('article',{name:'Моя редакция'});
+  assert.ok((await original.innerText()).includes(first));
+  assert.ok((await changes.innerText()).includes(edited));
+  assert.ok(!(await original.innerText()).includes(latest));
+  await fits(operator);
+  await button(dialog,'Редактировать').click();
+  assert.equal(await heading.inputValue(),editHeading);
+
+  // On the mobile path another independent desktop session has an unsaved revision 0.
+  const second=width===390?await session(reviewer,1280):null;
+  try{
+    if(second){
+      await second.goto(origin+'/admin?tab=tasks&task='+id);
+      const old=await openEditor(second);
+      assert.equal(await textField(old).inputValue(),first);
+      await textField(old).fill(alternate);
+    }
+    await operator.bringToFront();
+    const saved=await saveDraft(operator,id,200);
+    assert.equal(saved.revision,0);
+    assert.equal(saved.title,editTitle);
+    assert.deepEqual(saved.sections,[{id:'term',title:editHeading,content:edited},doc.versions[0].sections[1]]);
+    await dialog.getByText(/Сохранено/).first().waitFor();
+    await button(dialog,'Закрыть редактор').click();
+    await dialog.waitFor({state:'hidden'});
+
+    if(second){
+      await second.bringToFront();
+      const stale=editor(second);
+      const failed=await saveDraft(second,id,409);
+      assert.equal(failed.revision,0);
+      await stale.getByText(/На сервере уже есть другая редакция/).first().waitFor();
+      assert.equal(await textField(stale).inputValue(),alternate);
+      assert.ok(await button(stale,'Сохранить правки').isHidden());
+      assert.equal(await textField(stale).getAttribute('readonly'),'');
+      assert.ok(await button(stale,'Скопировать мои правки').isEnabled());
+      await button(stale,'Закрыть редактор').click();
+      await button(stale,'Выйти без сохранения').click();
+      await stale.waitFor({state:'hidden'});
+    }
+  }finally{
+    await second?.context().close();
+  }
+
+  await operator.bringToFront();
+  await operator.reload();
+  await openEditor(operator);
+  assert.equal(await title.inputValue(),editTitle);
+  assert.equal(await text.inputValue(),edited);
+  await fits(operator);
+  await button(dialog,'Закрыть редактор').click();
+  await client.reload();
+  await button(review(client),'Открыть отправленную версию').click();
+  const sent=review(client).getByRole('article',{name:'Отправленная версия'});
+  await sent.getByText(first,{exact:true}).waitFor();
+  assert.ok(!(await sent.innerText()).includes(edited));
+  assert.equal(await editControl(client).count(),0);
+  const source=db.prepare('SELECT body,ai_operations_used AS used FROM documents WHERE id=?').bind(doc.id).first();
+  assert.equal(source.used,0);
+  assert.deepEqual(JSON.parse(source.body),doc);
+}
+
 async function scenario(width,packageId){
   const {id,doc,dueAt}=purchase(packageId);
   const attempts=width===390?[]:undefined;
@@ -200,6 +310,7 @@ async function scenario(width,packageId){
     // Prior to submission the operator sees the deadline but has no document access.
     await task.click();
     await card.locator('[data-review="waiting"]').waitFor();
+    assert.equal(await editControl(operator).count(),0);
     assert.equal(await chat(client).count(),0);
     assert.equal(await chat(operator).count(),0);
     assert.equal(await start.count(),0);
@@ -221,6 +332,7 @@ async function scenario(width,packageId){
     await operator.getByLabel('Этап исполнения').selectOption('submitted');
     await task.click();
     await card.locator('[data-review="submitted"]').waitFor();
+    assert.equal(await editControl(operator).count(),0);
     await card.getByRole('heading',{name:'Версия №1'}).waitFor();
     const excerpt=card.getByRole('region',{name:'Начало переданного договора'});
     await excerpt.getByText(first,{exact:false}).waitFor();
@@ -239,6 +351,7 @@ async function scenario(width,packageId){
     await operator.goto(origin+'/admin?tab=tasks&task='+id);
     await card.locator('[data-review="working"]').waitFor();
     await chat(operator).getByText('Посмотрите приложенные пояснения.',{exact:true}).waitFor();
+    await editContract(client,operator,id,doc,width);
     const row=db.prepare('SELECT * FROM order_reviews WHERE order_id=?').bind(id).first();
     assert.equal(row.reviewer_id,reviewer);
     assert.equal(row.version_number,1);
@@ -262,7 +375,7 @@ try{
   await scenario(1280,'consultation');
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
-  console.log('Review handoff passed: mobile and desktop, version choice, start, two-way chat, lost reply, PDF delivery and mobile layout.');
+  console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, compare and two-device conflict.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

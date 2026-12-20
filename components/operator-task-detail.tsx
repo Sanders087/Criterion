@@ -9,6 +9,7 @@ import { CriterionError } from './criterion-error';
 import { OperatorConsultation } from './operator-consultation';
 import { OrderChat } from './order-chat';
 import { OrderVideoUpload } from './order-video-upload';
+import { ReviewerEditor } from './reviewer-editor';
 import '../app/operator-detail.css';
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Moscow'});
@@ -155,6 +156,7 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
                 <div className="opd-actions">
                   {review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
                     onClick={()=>void startReview()}>Взять в работу</button>}
+                  {review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}/>}
                   <a className="text-button" href="#order-chat">К чату с клиентом</a>
                   <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
                 </div>
