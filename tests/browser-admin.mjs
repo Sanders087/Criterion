@@ -213,7 +213,7 @@ async function testVideoPurchase(admin,customer,fixture) {
   assert.equal(await results.getByRole('link',{name:'Скачать подписанный PDF'}).count(),0);
   assert.equal(await results.getByRole('button',{name:'Исправить мою ошибку'}).count(),0);
   await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
-  await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===64);
+  await customer.waitForFunction(()=>document.querySelector('video')?.currentTime>0 && document.querySelector('video').videoWidth===96);
   const externalVideo='https://video.example.test/review/personal';
   await admin.getByRole('combobox',{name:'Способ выдачи'}).selectOption('link');
   await admin.getByLabel('Ссылка на персональное видео').fill(externalVideo);
@@ -484,7 +484,7 @@ try {
   await person.getByRole('checkbox',{name:'Администратор',checked:false}).waitFor();
   await checkAccountManagement(page);
   await checkPaymentConfirmation(page);
-  await testVideoPurchase(page,customer.page,fixture);
+  await testVideoPurchase(page,customer.page,fileURLToPath(new URL('./fixtures/circle.webm',import.meta.url)));
   await customer.context.close();
   await tab(page,'Шаблоны и качество');
   await page.getByRole('heading',{name:'Шаблоны и качество'}).waitFor();

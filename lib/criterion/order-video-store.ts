@@ -90,11 +90,12 @@ export function cancelVideo(orderId:string,actor:string,id:string){
   const db=env.DB;
   db.writeTransaction(()=>{
     if(!isOrderOperator(actor))throw new HttpError(403,'Недостаточно прав.');
-    const upload=uploadFor(orderId,actor,id);
-    if(upload instanceof HttpError)throw upload;
-    if(upload.current===id||upload.published_at)throw stale();
-    db.prepare('DELETE FROM order_video_uploads WHERE id=? AND order_id=? AND actor=? AND published_at IS NULL')
-      .bind(id,orderId,actor).run();
+    requireReviewOperator(orderId,actor);
+    // A changed order revision invalidates publishing, not the owner's cancellation.
+    const removed=db.prepare(`DELETE FROM order_video_uploads WHERE id=? AND order_id=? AND actor=?
+      AND published_at IS NULL AND EXISTS (SELECT 1 FROM payment_orders p WHERE p.id=? AND p.video_upload_id IS NOT ?)`)
+      .bind(id,orderId,actor,orderId,id).run();
+    if(!removed.meta.changes)throw unavailable();
   });
 }
 

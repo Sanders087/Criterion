@@ -229,6 +229,8 @@ try{
   assert.ok(issued.complete&&issued.signatureReady&&issued.videoFileReady);
   assert.equal(issued.review.status,'issued');
   await publish(order,obsolete,{status:denied});
+  await cancel(order,obsolete);
+  assert.equal(chunkCount(obsolete),0,'discard a stale upload without affecting any published clip');
   const second=await upload(order,webm,'video/webm');
   await denyReads(order,second,owner);
   assert.equal(hash(Buffer.from(await (await read(order,first)).arrayBuffer())),firstHash);
