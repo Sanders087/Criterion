@@ -12,11 +12,20 @@ FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf22
 COPY services/pii/requirements.lock.txt /tmp/pii-requirements.txt
 RUN python -m venv /opt/pii && /opt/pii/bin/pip install --no-cache-dir -r /tmp/pii-requirements.txt && /opt/pii/bin/pip check
 
+# Package the same offline media decoder in the tests and the deployed image.
+FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df AS media
+RUN printf '%s\n' 'imageio-ffmpeg==0.8.2 --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1' > /tmp/ffmpeg.lock \
+ && python -m pip install --only-binary=:all: --no-cache-dir --no-deps --require-hashes -r /tmp/ffmpeg.lock \
+ && cp "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" /usr/local/bin/ffmpeg \
+ && ffmpeg -hide_banner -h encoder=libx264 2>&1 | grep -q 'Encoder libx264'
+
 FROM site-build AS test
+COPY --from=media /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 RUN --network=none pnpm test && pnpm test:integration
 
 # Keep the Python OS libraries together; copying Python into a Node image loses libssl.
 FROM python-deps AS runtime
+COPY --from=media /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=site-build /usr/local/bin/node /usr/local/bin/node
 RUN groupadd --gid 10001 criterion && useradd --uid 10001 --gid criterion --no-create-home --shell /usr/sbin/nologin criterion && mkdir /data && chown criterion:criterion /data
 WORKDIR /app

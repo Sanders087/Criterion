@@ -46,7 +46,7 @@ function readState(path, hasAdmin = false) {
     if (hasAdmin) {
       state.roles = db.prepare('SELECT * FROM staff_roles').all();
       state.orders = db.prepare('SELECT id, video_upload_id, package_snapshot FROM payment_orders ORDER BY id').all();
-      state.video = db.prepare('SELECT * FROM order_video_uploads').all();
+      state.video = db.prepare('SELECT * FROM order_video_uploads').all().map(row=>({circle:0,published_at:null,duration_ms:null,expires_at:null,...row}));
       state.chunks = db.prepare('SELECT * FROM order_video_chunks').all();
     }
     return state;

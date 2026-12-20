@@ -110,8 +110,9 @@ export function retentionReport(snapshot, backups, now = Date.now()) {
     const orders = one(`SELECT count(*) AS rows, count(signature_file) AS signedFiles,
       coalesce(sum(length(signature_file)),0) AS signedBytes, count(video_url) AS videoLinks
       FROM payment_orders`);
+    const chatVideo=db.prepare("SELECT 1 FROM pragma_table_info('order_video_uploads') WHERE name='published_at'").get();
     const videos = one(`WITH uploads AS (
-        SELECT p.video_upload_id IS v.id AS published, v.created_at,
+        SELECT (p.video_upload_id IS v.id${chatVideo?' OR v.published_at IS NOT NULL':''}) AS published, v.created_at,
           coalesce((SELECT sum(length(c.bytes)) FROM order_video_chunks c WHERE c.upload_id=v.id),0) AS stored
         FROM order_video_uploads v LEFT JOIN payment_orders p ON p.id=v.order_id)
       SELECT count(*) AS uploads, coalesce(sum(stored),0) AS storedBytes,

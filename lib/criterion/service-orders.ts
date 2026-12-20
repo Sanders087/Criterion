@@ -170,9 +170,9 @@ export function updateServiceOrder(id: string, version: number, actor: string, c
     if (update.meta.changes) db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(), id, actor, change.action, now).run();
     if(update.meta.changes)chatEvent(id,change.action,now);
-    // Publishing the link retires both the current file and pending uploads in the same transaction.
+    // A legacy replacement retires unpublished chunks, never earlier chat messages.
     if (update.meta.changes && change.action === 'video') {
-      db.prepare('DELETE FROM order_video_uploads WHERE order_id=?').bind(id).run();
+      db.prepare('DELETE FROM order_video_uploads WHERE order_id=? AND published_at IS NULL').bind(id).run();
     }
     return update.meta.changes;
   });

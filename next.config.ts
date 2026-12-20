@@ -4,7 +4,7 @@ const config: NextConfig = {
   serverExternalPackages: ['pdfkit'],
   outputFileTracingIncludes: {
     '/api/service-orders/*/issue': ['./tests/fixtures/review-test.png'],
-    '/api/admin/health/test': ['./tests/fixtures/order-video.webm'],
+    '/api/admin/health/test': ['./tests/fixtures/circle.webm'],
   },
   poweredByHeader: false,
   experimental: { cpus: 2 },

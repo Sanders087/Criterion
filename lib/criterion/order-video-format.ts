@@ -1,12 +1,12 @@
 import { HttpError } from './app-error';
 
-export type VideoMime = 'video/mp4' | 'video/webm';
+export type VideoMime = 'video/mp4' | 'video/webm' | 'video/quicktime';
 
 // Validate the container signature. Codecs are selected by the recording software and the browser.
 export function checkVideoHeader(bytes: Uint8Array, mime: VideoMime) {
   const block = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const supported = mime === 'video/mp4' ? mp4Header(block) : webmHeader(block);
-  if (!supported) throw new HttpError(415, 'Содержимое файла не соответствует формату MP4 или WebM.');
+  const supported = mime === 'video/webm' ? webmHeader(block) : mp4Header(block);
+  if (!supported) throw new HttpError(415, 'Содержимое файла не соответствует формату MP4, MOV или WebM.');
 }
 
 function mp4Header(block: Buffer) {
@@ -15,7 +15,7 @@ function mp4Header(block: Buffer) {
   if (length < 16 || length > Math.min(4096, block.length) || length % 4 !== 0) return false;
   for (let offset = 8; offset < length; offset += 4) {
     if (offset === 12) continue; // minor version, not a compatible brand
-    if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V |dash|MSNV)$/.test(block.toString('latin1', offset, offset + 4))) return true;
+    if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V |dash|MSNV|qt  |iso1|avc3|M4VH)$/.test(block.toString('latin1', offset, offset + 4))) return true;
   }
   return false;
 }

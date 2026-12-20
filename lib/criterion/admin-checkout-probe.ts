@@ -23,7 +23,7 @@ export async function runCheckoutProbe(actorId:string):Promise<StepResult[]> {
     db.prepare("INSERT INTO staff_roles(account_id,role) VALUES(?,'admin')").bind(actorId).run();
     publishSales(actorId,{version:0,videoEnabled:true,consultationEnabled:false,signatureTerms:'Тестовая подпись',
       videoTerms:'Тестовая выдача видео',consultationTerms:''});
-    const file = await readFile(join(process.cwd(),'tests','fixtures','order-video.webm'));
+    const file = await readFile(join(process.cwd(),'tests','fixtures','circle.webm'));
     let orderId = '', documentId = '';
     const steps:StepResult[] = [];
     async function check(label:string, success:string, work:()=>Promise<void>) {
@@ -58,13 +58,14 @@ export async function runCheckoutProbe(actorId:string):Promise<StepResult[]> {
       checkVideoHeader(file,'video/webm');
       const upload=startVideo(orderId,actorId,order.version,file.length,'video/webm');
       savePart(orderId,actorId,upload,0,file);
-      publishVideo(orderId,actorId,upload);
+      await publishVideo(orderId,actorId,upload);
     });
-    await check('Получение видео клиентом','Владелец заказа получил файл, его содержимое совпало с оригиналом.',async () => {
+    await check('Получение видео клиентом','Владелец заказа получил файл, в MP4 есть видео и звук.',async () => {
       if (!(await clientDocument()).order?.videoFileReady) throw new Error();
       const asset=readableVideo(orderId,customer);
       const received=await new Response(videoStream(asset.id,{start:0,end:asset.size-1})).arrayBuffer();
-      if (asset.mime!=='video/webm' || !file.equals(new Uint8Array(received))) throw new Error();
+      const mp4=Buffer.from(received);
+      if (asset.mime!=='video/mp4'||mp4.length!==asset.size||!mp4.includes('vide')||!mp4.includes('soun')) throw new Error();
     });
     return steps;
   });

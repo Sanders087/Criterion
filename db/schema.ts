@@ -34,6 +34,10 @@ export const paymentOrders = sqliteTable('payment_orders', {
     .where(sql`status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(package_snapshot,'$.signature')=1`)]);
 // Partial uploads are private until the order references their ID.
 export const orderVideoUploads = sqliteTable('order_video_uploads', {
+  circle:integer('circle',{mode:'boolean'}).notNull().default(false),
+  publishedAt:integer('published_at'),
+  durationMs:integer('duration_ms'),
+  expiresAt:integer('expires_at'),
   id: text('id').primaryKey(),
   orderId: text('order_id').notNull().references(() => paymentOrders.id, {onDelete:'cascade'}),
   actor: text('actor').notNull(),
@@ -170,6 +174,7 @@ export const orderReviews = sqliteTable('order_reviews', {
 export const orderMessages = sqliteTable('order_messages',{
   orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
   issueNumber:integer('issue_number'),
+  videoId:text('video_id'),
   seq:integer('seq').notNull(), author:text('author').notNull(),kind:text('kind').notNull(),
   text:text('text').notNull(), createdAt:integer('created_at').notNull(), requestId:text('request_id'),
 },t=>[primaryKey({columns:[t.orderId,t.seq]}),
