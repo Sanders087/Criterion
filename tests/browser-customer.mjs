@@ -81,6 +81,14 @@ async function journey(browser,plan){
         if(box.width&&(box.left< -1||box.right>innerWidth+1||el.scrollWidth>el.clientWidth+1))
           out.push([el.className,el.scrollWidth,el.clientWidth]);
       }
+      const badge=document.querySelector('.workspace-account-id');
+      if(badge){
+        const id=badge.getBoundingClientRect();
+        const chat=document.querySelector('#order-chat');
+        if(id.left< -1||id.right>innerWidth+1||!badge.querySelector('span')?.textContent)
+          out.push('account ID clipped or missing');
+        if(chat&&id.top<chat.getBoundingClientRect().bottom-1)out.push('account ID overlaps chat');
+      }
       return out;
     });
     if(process.env.CUSTOMER_SCREENSHOTS){
@@ -141,6 +149,7 @@ async function journey(browser,plan){
     await page.waitForURL(/\/documents/);
     await button(page,'Разберусь самостоятельно').tap();
     assert.ok(!page.url().includes('token='));
+    await page.locator('.workspace-account-id span').waitFor();
     await checkLayout(page,'cabinet');
     await page.getByText(title,{exact:true}).first().tap();
     await page.waitForURL(/document=/);

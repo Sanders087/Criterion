@@ -319,3 +319,12 @@ button, a, input, textarea { touch-action: manipulation; }
   .steps > div { flex-direction: column; font-size: 10px; }
   .steps > div > div { display: none; }
 }
+
+/* Long account IDs wrap on phones. Reserve their own space below the chat. */
+@media screen and (max-width: 800px), screen and (pointer: coarse) {
+  .shell > main.workspace-has-id {
+    position: relative;
+    padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  }
+  .workspace-account-id { position: absolute; text-align: right; }
+}
