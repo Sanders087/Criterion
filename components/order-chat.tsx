@@ -9,6 +9,7 @@ import {accessKey,resultAccess} from './order-access';
 import {CriterionError} from './criterion-error';
 import {ConsultationBooking} from './consultation-schedule';
 import {VideoCircle} from './video-circle';
+import {expiredVideoText,useVideoExpired} from './video-access';
 import {VideoComposer} from './video-composer';
 import {IssueDownloads} from './review-results';
 import './order-chat.css';
@@ -29,17 +30,26 @@ function combine(current:ChatItem[],added:ChatItem[]){
   return [...all.values()].sort((a,b)=>a.seq-b.seq);
 }
 
+function VideoMessage({item,endpoint,reviewer}:{item:ChatItem;endpoint:string;reviewer:boolean}){
+  const expired=useVideoExpired(item.video?.expiresAt,item.videoExpired);
+  const at=<time dateTime={new Date(item.at).toISOString()}>{dateFormat.format(item.at)}</time>;
+  if(expired||!item.video)return <li className="order-chat-event" data-seq={item.seq} data-video-expired="true">
+    <Video aria-hidden="true" size={18}/><div>{expiredVideoText}{at}</div>
+  </li>;
+  return <li className="circle-message" data-seq={item.seq} data-clip={item.video.id} data-mine={reviewer}>
+    <header><strong>{reviewer?'Вы':'Андрей'} · Видеоразбор</strong>{at}</header>
+    <VideoCircle endpoint={endpoint} clip={item.video}/>
+  </li>;
+}
+
 function Message({item,reviewer,endpoint,filesAllowed,videoAllowed}:{
   item:ChatItem;reviewer:boolean;endpoint:string;filesAllowed:boolean;videoAllowed:boolean;
 }){
   const mine=item.author===(reviewer?'reviewer':'customer');
   const at=<time dateTime={new Date(item.at).toISOString()}>{dateFormat.format(item.at)}</time>;
   if(item.author==='system'){
-    if(item.kind==='video'&&item.video&&videoAllowed){
-      return <li className="circle-message" data-seq={item.seq} data-clip={item.video.id} data-mine={reviewer}>
-        <header><strong>{reviewer?'Вы':'Андрей'} · Видеоразбор</strong>{at}</header>
-        <VideoCircle endpoint={endpoint} clip={item.video}/>
-      </li>;
+    if(item.kind==='video'&&videoAllowed&&(item.video||item.videoExpired)){
+      return <VideoMessage item={item} endpoint={endpoint} reviewer={reviewer}/>;
     }
     if(item.kind==='issue'&&item.issueNumber&&filesAllowed){
       return <li className="order-chat-event" data-seq={item.seq} data-issue={item.issueNumber}>
@@ -50,7 +60,7 @@ function Message({item,reviewer,endpoint,filesAllowed,videoAllowed}:{
         </div>
       </li>;
     }
-    const label=item.kind==='video'&&!videoAllowed?'Видеоразбор недоступен':
+    const label=item.kind==='video'?(videoAllowed?'Видеоразбор выдан':'Видеоразбор недоступен'):
       !filesAllowed&&['issue','signature'].includes(item.kind)?'Файлы проверенного договора недоступны':item.text;
     const Icon=item.kind==='video'?Video:['no_show','manual_review','cancelled'].includes(item.kind)?CalendarX2:
       ['offer','accept','booking_pending','booked','rescheduled'].includes(item.kind)?CalendarDays:

@@ -2,9 +2,9 @@
 import {useEffect,useRef,useState} from 'react';
 import {Download,Pause,Play,RefreshCw,Volume2,VolumeX} from 'lucide-react';
 import type {ChatItem} from '../lib/criterion/chat-types';
+import {VideoExpiry} from './video-access';
 import './video-circle.css';
 
-const expiryDate=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric'});
 const clock=(s:number)=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
 
 export function VideoCircle({clip,endpoint}:{clip:NonNullable<ChatItem['video']>;endpoint:string}){
@@ -15,7 +15,6 @@ export function VideoCircle({clip,endpoint}:{clip:NonNullable<ChatItem['video']>
   const [failed,setFailed]=useState(false);
   const total=clip.durationMs/1000;
   const src=endpoint+'/video?clip='+encodeURIComponent(clip.id);
-  const date=new Date(clip.expiresAt);
   useEffect(()=>{
     const node=media.current;
     if(!node)return;
@@ -70,6 +69,6 @@ export function VideoCircle({clip,endpoint}:{clip:NonNullable<ChatItem['video']>
     <a className="circle-save" href={src+'&download=1'} download referrerPolicy="no-referrer">
       <Download size={16} aria-hidden="true"/>Скачать видео
     </a>
-    <small>Плановый срок хранения до <time dateTime={date.toISOString()}>{expiryDate.format(date)}</time></small>
+    <small><VideoExpiry until={clip.expiresAt}/></small>
   </div>;
 }

@@ -78,7 +78,8 @@ export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
     }
   }
 
-  const issued=Boolean(order.videoFileReady||order.videoUrl);
+  const issued=Boolean(order.videoFileReady||order.videoUrl||order.videoExpired||order.complete||
+    order.deadlines?.some(d=>d.service==='video'&&d.done));
   function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(!busy)void upload();
@@ -90,13 +91,14 @@ export function OrderVideoUpload({order,busy,setBusy,refresh}:Props) {
     </header>
     {issued&&<OrderVideo order={order}/>}
     {order.videoUrl&&<p className="opd-help">Загруженный файл заменит прежнюю ссылку в заказе. Чтобы отозвать скопированный адрес, закройте доступ на внешнем сервисе.</p>}
+    <p className="opd-help">Каждая новая запись доступна 90 дней с момента публикации.</p>
     <form onSubmit={submit}>
         <label>Файл видео · {order.review?'до 90 секунд со звуком, MP4, MOV или WebM':'MP4 или WebM'}, до 128 МБ
           <input ref={picker} type="file" accept={order.review?".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm":".mp4,.webm,video/mp4,video/webm"} disabled={busy} onChange={e=>{
             setError(null);setFile(e.currentTarget.files?.[0]??null);
           }}/>
         </label>
-        {order.review&&<small className="opd-help">Записать видео можно прямо в чате. Предыдущие видеокружки останутся в переписке.</small>}
+        {order.review&&<small className="opd-help">Записать видео можно прямо в чате. У каждого видеокружка свой срок доступа.</small>}
         <button type="submit" className="button primary" disabled={!file||busy}>
           {issued?(order.review?'Выдать новое видео':'Заменить видео'):'Выдать видео'}
         </button>

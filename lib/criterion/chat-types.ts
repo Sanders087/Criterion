@@ -3,6 +3,7 @@ export type ChatEvent='submitted'|'working'|'issue'|'correction'|'signature'|'vi
 export type ChatItem={
   seq:number; author:Participant|'system'; kind:ChatEvent|'text'|'file'; text:string; at:number;
   issueNumber?:number;
+  videoExpired?:boolean;
   video?:{id:string;durationMs:number;expiresAt:number};
   file?:{id:string; name:string; size:number};
 };

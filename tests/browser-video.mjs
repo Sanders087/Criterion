@@ -324,6 +324,7 @@ try{
   const video=purchase('video'),consultation=purchase('consultation');
   const [client,operator]=await Promise.all([session(owner,412),session(reviewer,390)]);
   await operator.clock.install();
+  await client.clock.install();
   await Promise.all([client.goto(origin+'/documents'),openTask(operator,consultation.id)]);
   await assertNoVideoControls(operator);
   await button(client,'Разберусь самостоятельно').click();
@@ -358,6 +359,23 @@ try{
   await chat(client).locator('li[data-clip="'+uploaded+'"]').waitFor();
   assert.equal(await chat(client).locator('li[data-clip]').count(),2);
   await assertNoVideoControls(client);
+  const download=summary.getByRole('link',{name:'Скачать видео',exact:true});
+  await download.waitFor();
+  assert.equal(new URL(await download.getAttribute('href'),origin).searchParams.get('download'),'1');
+  await summary.locator('time.video-expires[datetime]').waitFor();
+  await fits(client);
+  // 90 days exceeds one browser timer. Cross the boundary in the same tab.
+  // Keep each Playwright jump below the signed 32-bit timer limit.
+  for(const days of [23,23,23,20])await client.clock.fastForward(days*86_400_000);
+  assert.equal(await download.count(),1);
+  assert.equal(await chat(client).locator('li[data-clip]').count(),2);
+  await client.clock.fastForward(2*86_400_000);
+  await summary.locator('[data-video-expired="true"]').first().waitFor();
+  await chat(client).locator('li[data-video-expired="true"]').nth(1).waitFor();
+  assert.equal(await summary.locator('video').count(),0);
+  assert.equal(await download.count(),0);
+  assert.equal(await chat(client).locator('li[data-clip],a.circle-save').count(),0);
+  await fits(client);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unexpected,[]);
   console.log('Video messages passed: private mobile capture, permission denial, clock limit, retake, cleanup, file selection, upload interruption, retry, protected playback and downloads.');

@@ -4,6 +4,7 @@ import { Check, ChevronRight, FileText, FolderOpen, Plus, Search, SearchX } from
 import { KINDS, type Contract } from '../lib/criterion/domain';
 import { packageById, rubles, type ServiceOrderSummary } from '../lib/criterion/packages';
 import { activeDeadlines, awaitingVersion, CustomerDeadline } from './customer-deadline';
+import {expiredVideoText,useVideoExpired,VideoExpiry} from './video-access';
 import '../app/customer-documents.css';
 
 export type DocumentSummary = Pick<Contract,'id'|'title'|'kind'|'stage'|'updatedAt'|'revision'|'selectedPackage'> & {
@@ -63,6 +64,12 @@ function documentStage(doc:DocumentSummary) {
   }
 }
 
+function VideoSummary({order}:{order:ServiceOrderSummary}){
+  const expired=useVideoExpired(order.videoExpiresAt,order.videoExpired);
+  if(expired)return <small data-video-expired="true">{expiredVideoText}</small>;
+  return <small>Видеоразбор готов · <VideoExpiry until={order.videoExpiresAt}/></small>;
+}
+
 function Delivery({doc}:{doc:DocumentSummary}) {
   const order=doc.order;
   const access=order?.access;
@@ -79,18 +86,19 @@ function Delivery({doc}:{doc:DocumentSummary}) {
   }
   const handedOff=!access||access.review||access.video||access.consultation;
   const active=activeDeadlines(order);
+  const video=access?.video!==false&&(order.videoReady||order.videoExpired);
   const results=[
     access&&!access.contract?'Доступ к исходному договору закрыт':'',
     !active.length&&needsVersion(doc)?'Выбрать версию для Андрея':'',
     handedOff&&order.review?.number?(access?.review===false?'Андрею отправлена версия ':'На проверку отправлена версия ')+order.review.number:'',
     order.signatureReady&&access?.review!==false?'Подписанный PDF готов':'',
-    order.videoReady&&access?.video!==false?'Видеоразбор готов':'',
     order.consultationStatus&&access?.consultation!==false&&!active.some(d=>d.service==='consultation')?consultLabels[order.consultationStatus]||'':'',
   ].filter(Boolean);
   return <div className="cdoc-delivery"><span className="cdoc-paid"><Check size={13} aria-hidden="true"/>{paidLabel}</span>
     <CustomerDeadline order={order}/>
+    {video&&<VideoSummary order={order}/>}
     {results.length ? results.map(label=><small key={label}>{label}</small>) :
-      !active.length&&!order.complete&&<small>Материалы готовятся</small>}
+      !video&&!active.length&&!order.complete&&<small>Материалы готовятся</small>}
   </div>;
 }
 
@@ -129,7 +137,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
       <label className="cdoc-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label="Поиск документов"
         placeholder="Найти договор" maxLength={200} value={query} onChange={event=>setSelection({query:event.target.value,filter})}/></label>
     </div>
-    {documents.length>=200&&<p className="cdoc-limit">Поиск и фильтры охватывают 200 последних обновлённых договоров и более ранние заказы, по которым Андрей ещё не закончил работу.</p>}
+    {documents.length>=200&&<p className="cdoc-limit">Поиск и фильтры охватывают 200 последних обновлённых договоров, а также более ранние заказы в работе или с доступным видеоразбором.</p>}
     {constrained&&<div className="cdoc-matches"><span role="status">Найдено документов: {matched.length}</span>
       <button type="button" className="text-button" onClick={()=>setSelection({query:'',filter:'all'})}>Сбросить фильтры</button></div>}
     {matched.length ? <div className="cdoc-list">

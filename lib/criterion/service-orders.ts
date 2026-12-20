@@ -1,3 +1,5 @@
+import {currentExpirySql,videoExpired} from './video-access';
+import {isVideoLink} from './video-limits';
 import {legacyVideoPath} from './legacy-video';
 import {calendarEnabled,checkLegacyChange} from './schedule-store';
 import type {ServiceDeadline} from './deadlines';
@@ -30,23 +32,23 @@ export function quotedPackage(id: PackageId, offerKey?: string): OrderSnapshot |
 type Fulfillment = ReviewFields & {
   is_test:number;
   status: string; amount: number; package_snapshot: string; has_signature: number;
-  has_video_file:number; has_video_link:number; consultation_status:string; needs_review:number; needs_video:number; needs_consultation:number;
+  has_video_file:number; video_url:string|null;video_upload_id:string|null;video_expires_at:number|null; consultation_status:string; needs_review:number; needs_video:number; needs_consultation:number;
   consultation_at:string|null;booking_method:ServiceOrder['bookingMethod']|null;
   access_contract:number; access_review:number; access_video:number; access_consultation:number; access_pending:number;
 };
 type OrderRow = Fulfillment & {
   issue_number:number|null;
-  id: string; document_id: string; owner: string; video_url: string | null; video_upload_id: string | null;
+  id: string; document_id: string; owner: string;
   consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
 const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.package_snapshot,${hasSignatureSql} AS has_signature,
-  ${hasVideoFileSql} AS has_video_file,p.video_url IS NOT NULL AS has_video_link,p.consultation_status,
+  ${hasVideoFileSql} AS has_video_file,p.video_url,p.video_upload_id,${currentExpirySql} AS video_expires_at,p.consultation_status,
   ${serviceAccessSql('contract')} AS access_contract,${serviceAccessSql('review')} AS access_review,
   ${serviceAccessSql('video')} AS access_video,${serviceAccessSql('consultation')} AS access_consultation,
   ${pausedSql()} AS access_pending,${needsReviewSql} AS needs_review,${needsVideoSql} AS needs_video,
   ${needsConsultationSql} AS needs_consultation,p.consultation_at,
   (SELECT method FROM consultation_bookings WHERE order_id=p.id AND released_at IS NULL) AS booking_method`;
-const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,p.video_url,p.video_upload_id,
+const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
   (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
@@ -72,15 +74,23 @@ function selfBooking(row:Fulfillment,pack:OrderSnapshot){
     && calendarEnabled() && activeReviewer(row.reviewer_id);
 }
 
+// Entitlement, historical completion and the current recording's time window
+// are independent. An expired file does not create another unpaid task.
+function videoWindow(row:Fulfillment,allowed:boolean){
+  if(!allowed||(!row.has_video_file&&(!row.video_url||row.video_upload_id||!isVideoLink(row.video_url))))return;
+  return {videoExpiresAt:row.video_expires_at,videoExpired:videoExpired(row.video_expires_at)};
+}
+
 export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const result = fulfillment(row);
   const review = summary(row,actor);
-  const canAccess = result.paid && (!review || actor===row.owner || review.canReview);
+  const canAccess = result.paid && (!review || actor===row.owner || review.canReview===true);
   const canReview=canAccess&&result.access.review;
-  const canVideo=canAccess&&result.access.video;
+  const video=videoWindow(row,canAccess&&result.access.video);
+  const canVideo=video&&!video.videoExpired;
   const canMeet=canAccess&&result.access.consultation;
   const bookingEnabled=canMeet && selfBooking(row,result.snapshot);
-  return { ...result, review, id: row.id,
+  return { ...result, ...video, review, id: row.id,
     ...(bookingEnabled?{bookingEnabled:true,...(row.booking_method?{bookingMethod:row.booking_method,
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canReview && row.issue_number?{issueNumber:row.issue_number}:{}),
@@ -116,13 +126,14 @@ export async function latestServiceOrderSummaries(documentIds: string[], owner: 
   for (const row of rows.results as (Fulfillment & { document_id: string; unread:number })[]) {
     const { paid, complete, snapshot, access, deadlines } = fulfillment(row);
     const bookingEnabled=access.consultation&&selfBooking(row,snapshot);
+    const video=videoWindow(row,access.video);
     orders.set(row.document_id, {
       ...(row.is_test ? {isTest:true} : {}),
       ...(deadlines?{deadlines}:{}),
       ...(access.consultation&&row.review_state?{consultationAt:row.consultation_at}:{}),
       ...(bookingEnabled?{bookingEnabled:true,bookingPending:!!row.booking_method&&['pending','cancelled'].includes(row.consultation_status)}:{}),
       paid, complete, access, paymentStatus:row.status, review:summary(row), ...(row.version_number?{unread:row.unread}:{}), snapshot:{name:snapshot.name,amount:snapshot.amount},
-      videoReady:access.video && Boolean(row.has_video_file||row.has_video_link),
+      ...video,videoReady:!!video&&!video.videoExpired,
       signatureReady:access.review && Boolean(row.has_signature),
       consultationStatus:access.consultation ? row.consultation_status : null,
     });

@@ -195,7 +195,11 @@ try {
   assert.equal((await state(videoOrder)).videoFileReady,true);
   const workspace = await (await request('/api/workspace',{role:'buyer'})).json();
   const summary=workspace.documents.find(doc=>doc.id===documentId).order;
-  const {access,...summaryFields}=summary;
+  const {access,videoExpiresAt,videoExpired,...summaryFields}=summary;
+  const publishedAt=db.prepare("SELECT created_at FROM order_service_events WHERE order_id=? AND action='video'").bind(videoOrder).first().created_at;
+  assert.equal(videoExpiresAt,publishedAt+90*86_400_000);
+  assert.equal(videoExpiresAt,completed.videoExpiresAt);
+  assert.equal(videoExpired,false);
   assert.deepEqual(access,{contract:true,review:true,video:true,consultation:false,pending:false});
   assert.deepEqual(summaryFields,{
     paid:true,complete:true,paymentStatus:'CONFIRMED',videoReady:true,signatureReady:true,consultationStatus:null,
@@ -398,6 +402,8 @@ try {
   const linkedSummary=(await (await request('/api/workspace',{role:'buyer'})).json())
     .documents.find(doc=>doc.id===linkDoc).order;
   assert.equal(linkedSummary.videoReady,true);
+  assert.equal(linkedSummary.videoExpiresAt,null);
+  assert.equal(linkedSummary.videoExpired,false);
   await checkLink(linkOrder,linked.videoUrl,link);
   await checkLink(linkOrder,linked.videoUrl,link,'admin');
   for(const role of ['stranger','support',null])await request(linked.videoUrl,{role,expected:[401,403,404]});

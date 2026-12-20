@@ -1,0 +1,18 @@
+.order-video-access {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 16px;
+  margin-top:8px;
+  overflow-wrap:anywhere;
+}
+.order-video-access .text-button {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-height:40px;
+  text-align:left;
+}
+.order-video-access small {color:var(--dim);line-height:1.45}
+.video-expires {font-variant-numeric:tabular-nums}
+.order-chat .circle-player time.video-expires {white-space:normal}

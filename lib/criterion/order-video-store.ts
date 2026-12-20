@@ -1,3 +1,4 @@
+import {videoAccessMs,fileExpirySql,linkExpirySql,videoExpired} from './video-access';
 import {legacyVideoKey} from './legacy-video';
 import {serviceAccessSql} from './refund-access';
 import {transcodeCircle} from './video-transcode';
@@ -151,7 +152,12 @@ export async function publishVideo(orderId:string,actor:string,id:string,reautho
           .bind(id,offset/VIDEO_CHUNK_BYTES,clip.bytes.subarray(offset,offset+VIDEO_CHUNK_BYTES)).run();
       }
       db.prepare(`UPDATE order_video_uploads SET mime='video/mp4',size=?,duration_ms=?,published_at=?,expires_at=?
-        WHERE id=?`).bind(clip.bytes.length,clip.durationMs,now,now+90*86_400_000,id).run();
+        WHERE id=?`).bind(clip.bytes.length,clip.durationMs,now,now+videoAccessMs,id).run();
+    }else{
+      // Files for orders without a review have no chat message. They are
+      // retired on replacement, unlike individually addressable circles.
+      db.prepare('UPDATE order_video_uploads SET published_at=?,expires_at=? WHERE id=?')
+        .bind(now,now+videoAccessMs,id).run();
     }
     db.prepare(`UPDATE payment_orders SET video_upload_id=?,video_url=NULL,fulfillment_revision=fulfillment_revision+1,updated_at=?
       WHERE id=?`).bind(id,now,orderId).run();
@@ -159,16 +165,16 @@ export async function publishVideo(orderId:string,actor:string,id:string,reautho
       .bind(crypto.randomUUID(),orderId,actor,'video',now).run();
     chatEvent(orderId,'video',now,undefined,clip?id:undefined);
     // Keep earlier chat recordings addressable by their original message.
-    if(upload.current)db.prepare('DELETE FROM order_video_uploads WHERE id=? AND order_id=? AND published_at IS NULL')
+    if(upload.current)db.prepare('DELETE FROM order_video_uploads WHERE id=? AND order_id=? AND (published_at IS NULL OR circle=0)')
       .bind(upload.current,orderId).run();
   });
 }
 
 export function legacyVideoDestination(orderId:string,actor:string,key:string){
-  const row=env.DB.prepare(`SELECT p.owner,p.video_url FROM payment_orders p
+  const row=env.DB.prepare(`SELECT p.owner,p.video_url,${linkExpirySql} AS expiresAt FROM payment_orders p
     WHERE p.id=? AND p.video_upload_id IS NULL AND p.video_url IS NOT NULL AND ${paidVideo}`)
-    .bind(orderId).first<{owner:string;video_url:string}>();
-  if(!row||!key||legacyVideoKey(orderId,row.video_url)!==key)throw unavailable();
+    .bind(orderId).first<{owner:string;video_url:string;expiresAt:number|null}>();
+  if(!row||videoExpired(row.expiresAt)||!key||legacyVideoKey(orderId,row.video_url)!==key)throw unavailable();
   if(actor!==row.owner){
     if(!isOrderOperator(actor))throw unavailable();
     requireReviewOperator(orderId,actor);
@@ -179,12 +185,12 @@ export function legacyVideoDestination(orderId:string,actor:string,key:string){
 export function readableVideo(orderId: string, actor: string, clip:string|null=null) {
   if(isOrderOperator(actor) && !env.DB.prepare('SELECT 1 FROM payment_orders WHERE id=? AND owner=?').bind(orderId,actor).first())
     requireReviewOperator(orderId,actor);
-  const file = env.DB.prepare(`SELECT u.id,u.mime,u.size,u.version+1 AS publishedVersion,
+  const file = env.DB.prepare(`SELECT u.id,u.mime,u.size,u.version+1 AS publishedVersion,${fileExpirySql()} AS expiresAt,
     p.fulfillment_revision AS orderVersion FROM payment_orders p
     JOIN order_video_uploads u ON u.order_id=p.id AND ${clip===null?'u.id=p.video_upload_id':'u.id=? AND u.published_at IS NOT NULL AND u.circle=1'}
     WHERE p.id=? AND (p.owner=? OR ?=1) AND ${paidVideo}`)
-    .bind(...(clip===null?[]:[clip]),orderId,actor,Number(isOrderOperator(actor))).first<Asset>();
-  if (!file) throw new HttpError(404, 'Видео пока недоступно.');
+    .bind(...(clip===null?[]:[clip]),orderId,actor,Number(isOrderOperator(actor))).first<Asset & {expiresAt:number|null}>();
+  if (!file||videoExpired(file.expiresAt)) throw new HttpError(404, 'Видео пока недоступно.');
   return file;
 }
 
@@ -198,9 +204,9 @@ export function videoStream(assetId: string, range: ByteRange, verify?:()=>void)
       const index = Math.floor(offset/VIDEO_CHUNK_BYTES);
       const part = db.prepare(`SELECT c.bytes FROM order_video_chunks c
         JOIN order_video_uploads u ON u.id=c.upload_id
-        JOIN payment_orders p ON p.id=u.order_id AND (p.video_upload_id=u.id OR u.published_at IS NOT NULL)
-        WHERE c.upload_id=? AND c.chunk_index=? AND ${paidVideo}`)
-        .bind(assetId,index).first<{bytes:Uint8Array}>();
+        JOIN payment_orders p ON p.id=u.order_id AND (p.video_upload_id=u.id OR (u.circle=1 AND u.published_at IS NOT NULL))
+        WHERE c.upload_id=? AND c.chunk_index=? AND ${paidVideo} AND coalesce(${fileExpirySql()}>?,1)`)
+        .bind(assetId,index,Date.now()).first<{bytes:Uint8Array}>();
       // Replacement can retire a file mid-transfer. End the old transfer without mixing revisions.
       if (!part) {controller.error(new Error('Video is no longer available')); return;}
       const start = offset % VIDEO_CHUNK_BYTES;

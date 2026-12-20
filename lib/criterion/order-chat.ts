@@ -1,3 +1,4 @@
+import {fileExpirySql,videoExpired} from './video-access';
 import {completedSql} from './signature-status';
 import {getServiceOrder,presentOrder} from './service-orders';
 import {env} from '../runtime';
@@ -31,15 +32,21 @@ type Message = Pick<ChatItem,'seq'|'author'|'kind'|'text'|'at'> & {
   issueNumber:number|null; fileId:string|null; name:string|null;size:number|null;digest:string|null;
 };
 const messages=`SELECT m.seq,m.author,m.kind,m.text,m.created_at AS at,m.issue_number AS issueNumber,
-  v.id AS videoId,v.duration_ms AS durationMs,v.expires_at AS expiresAt,
+  v.id AS videoId,v.duration_ms AS durationMs,${fileExpirySql('v')} AS expiresAt,
   f.id AS fileId,f.name,f.size,f.digest FROM order_messages m
   LEFT JOIN order_video_uploads v ON v.id=m.video_id AND v.order_id=m.order_id AND v.published_at IS NOT NULL AND v.circle=1
   LEFT JOIN order_chat_files f ON f.order_id=m.order_id AND f.seq=m.seq WHERE m.order_id=?`;
 function present(row:Message,access:ReturnType<typeof conversation>['access']):ChatItem{
   const {seq,author,kind,at,text}=row;
   const item:ChatItem={seq,author,kind,at,text};
-  if(access.video&&kind==='video'&&row.videoId&&row.durationMs&&row.expiresAt)
-    item.video={id:row.videoId,durationMs:row.durationMs,expiresAt:row.expiresAt};
+  // A past external publication may already be replaced or past its cutoff.
+  if(kind==='video'&&!row.videoId)item.text='Выдача видеоразбора. Текущий статус указан в заказе.';
+  if(access.video&&kind==='video'&&row.videoId&&row.expiresAt!==null){
+    if(videoExpired(row.expiresAt)){
+      item.videoExpired=true;
+      item.text='Срок доступа к видео истёк';
+    }else if(row.durationMs)item.video={id:row.videoId,durationMs:row.durationMs,expiresAt:row.expiresAt};
+  }
   if(access.review&&kind==='issue'&&row.issueNumber)item.issueNumber=row.issueNumber;
   if(access.review&&row.fileId)item.file={id:row.fileId,name:row.name!,size:row.size!};
   return item;
