@@ -19,6 +19,7 @@ const stageLabels:Record<Contract['stage'],string>={
   interview:'Интервью',ready:'Готов к черновику',review:'На проверке',final:'Итоговая версия',
 };
 const consultLabels:Record<string,string>={
+  no_show:'Доступен бесплатный перенос',manual_review:'Обсудите встречу с Андреем',
   cancelled:'Встреча отменена, можно выбрать новое время', pending:'Ожидает записи',offered:'Предложено время встречи',scheduled:'Встреча подтверждена',completed:'Консультация проведена',
 };
 const dates=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/Moscow'});

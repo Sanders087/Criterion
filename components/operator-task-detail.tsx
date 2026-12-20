@@ -20,6 +20,7 @@ const events:Record<string,string> = {
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
   booking_pending:'Время зарезервировано, ожидается подтверждение календаря', booked:'Клиент записался на консультацию',
   rescheduled:'Время консультации изменено', cancelled:'Встреча отменена',
+  no_show:'Первая неявка клиента', manual_review:'Повторная неявка. Нужно обсудить решение с клиентом',
   accept:'Клиент подтвердил время', complete:'Консультация проведена',
 };
 type Props = {id:string; refresh:number; close:()=>void; changed:()=>void};

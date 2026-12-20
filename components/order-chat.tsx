@@ -1,7 +1,7 @@
 'use client';
 
 import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
-import {ArrowDown, CalendarDays, CheckCircle2, Download, FileText, MessageCircle, Paperclip, Send, Video, X} from 'lucide-react';
+import {ArrowDown, CalendarDays, CalendarX2, CheckCircle2, Download, FileText, MessageCircle, Paperclip, Send, Video, X} from 'lucide-react';
 import type {ChatItem, ChatPage} from '../lib/criterion/chat-types';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {ServiceOrder} from '../lib/criterion/packages';
@@ -49,7 +49,8 @@ function Message({item,reviewer,endpoint,filesAllowed}:{
         </div>
       </li>;
     }
-    const Icon=item.kind==='video'?Video:['offer','accept','booking_pending','booked','rescheduled','cancelled'].includes(item.kind)?CalendarDays:
+    const Icon=item.kind==='video'?Video:['no_show','manual_review','cancelled'].includes(item.kind)?CalendarX2:
+      ['offer','accept','booking_pending','booked','rescheduled'].includes(item.kind)?CalendarDays:
       item.kind==='signature'||item.kind==='submitted'?FileText:CheckCircle2;
     return <li className="order-chat-event" data-seq={item.seq}>
       <Icon aria-hidden="true" size={18}/><div>{item.text}{at}</div>

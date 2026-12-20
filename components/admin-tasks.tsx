@@ -19,6 +19,8 @@ const stepLabels: Record<TaskStep, string> = {
   waiting: 'Ждём ответа клиента',
   scheduled: 'Встреча запланирована',
   finish: 'Подтвердить проведение встречи',
+  no_show: 'Неявка · бесплатный перенос',
+  manual_review: 'Повторная неявка · требуется решение',
   done: 'Исполнено',
   refunded: 'Оплата возвращена',
 };
@@ -39,7 +41,7 @@ function requestQueue(stage: TaskFilter, packageId: TaskPackage, sort: TaskSort,
 }
 
 function TaskRow({task,asOf,open}:{task:TaskSummary;asOf:number;open:()=>void}) {
-  const appointment = task.appointment && ['waiting','scheduled','reschedule','finish'].includes(task.step)
+  const appointment = task.appointment && ['waiting','scheduled','reschedule','finish','no_show','manual_review'].includes(task.step)
     ? new Date(task.appointment) : null;
   return <article className="op-queue-row">
     <div className="op-queue-document">

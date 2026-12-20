@@ -259,6 +259,158 @@ async function appointmentChanges(legacy,refunded,foreign){
   assert.equal(eventCount(),events+1);
 }
 
+const absence=order=>({action:'no_show',version:version(order),requestId:randomUUID()});
+const finish=(order,status=200)=>request(path(order),actor,{method:'PATCH',body:{action:'complete',version:version(order)},status});
+
+// The actual publication flow is covered in release-integration. Here we only
+// need both states of the independent signed-document requirement.
+function issuedPair(order){
+  const pdf=Buffer.from('%PDF-fixture'),word=Buffer.from('PK fixture');
+  db.writeTransaction(()=>{
+    db.prepare(`INSERT INTO review_approvals(order_id,number,revision,reviewer_id,recipient,token,request_id,confirmed_at,body)
+      SELECT order_id,1,1,reviewer_id,?,?,?,?,snapshot FROM order_reviews WHERE order_id=?`)
+      .bind(owner+'@example.test',randomUUID(),randomUUID(),Date.now(),order.id).run();
+    db.prepare('INSERT INTO review_issues(order_id,number,docx,pdf,docx_hash,pdf_hash) VALUES(?,1,?,?,?,?)')
+      .bind(order.id,word,pdf,hash(word),hash(pdf)).run();
+    db.prepare("UPDATE order_reviews SET state='issued' WHERE order_id=?").bind(order.id).run();
+    db.prepare('UPDATE payment_orders SET fulfillment_revision=fulfillment_revision+1 WHERE id=?').bind(order.id).run();
+  });
+}
+
+async function missedAppointments(guest,foreign){
+  const order=purchase(),guestOrder=purchase({user:guest});
+  await Promise.all([submit(order),submit(guestOrder)]);
+  const initial=await slotAt(base+9*day),replacement=await slotAt(base+10*day),manual=await slotAt(base+10*day+2*hour);
+  const channel=choice(initial,'telemost');
+  const scheduled=await book(order,channel);
+  const events=eventCount(),paymentCount=count('SELECT count(*) n FROM payment_orders');
+  assert.equal(scheduled.booking.status,'scheduled');
+  assert.equal(scheduled.noShowCount,0);
+  assert.equal(scheduled.canMarkNoShow,false);
+  const mark=absence(order);
+  const clock=Date.now();
+  shiftStart(order,clock-14*minute);
+  assert.equal((await view(order,{who:actor})).canMarkNoShow,false);
+  await patch(order,mark,{who:actor,status:409});
+  assert.equal(version(order),mark.version);
+  assert.equal(cardCount(order,'no_show'),0);
+
+  shiftStart(order,clock-15*minute);
+  const [customer,reviewer]=await Promise.all([view(order),view(order,{who:actor})]);
+  assert.equal(customer.canMarkNoShow,false);
+  assert.equal(reviewer.canMarkNoShow,true);
+  for(const who of [owner,...strangers])await patch(order,mark,{who,status:denied});
+  await patch(order,mark,{who:actor,...foreign});
+  // A retry on another instance must not count as a second absence.
+  const [missed]=await Promise.all([app,peer].map(server=>patch(order,mark,{who:actor,server})));
+  assert.equal(missed.version,mark.version+1);
+  assert.equal(missed.noShowCount,1);
+  assert.equal(missed.booking.status,'no_show');
+  assert.equal(missed.order.consultationStatus,'no_show');
+  assert.equal(missed.order.complete,false);
+  assert.equal(missed.canMarkNoShow,false);
+  assert.equal(missed.canReschedule,true);
+  assert.equal(cardCount(order,'no_show'),1);
+  assert.ok((await request('/api/admin/tasks?stage=no_show',actor)).items.some(item=>item.id===order.id));
+  assert.equal(cardCount(order,'manual_review'),0);
+  await patch(order,{...mark,requestId:randomUUID()},{who:actor,status:409});
+  await patch(order,absence(order),{who:actor,status:409});
+  await patch(order,cancel(order),{status:409});
+  // A missed meeting cannot be closed through the normal completion route,
+  // even when the entire hour has now elapsed.
+  shiftStart(order,clock-65*minute);
+  await finish(order,409);
+  const options=await view(order);
+  assert.equal(options.canCancel,false);
+  assert.ok(options.freeRescheduleAvailable&&options.canReschedule&&has(options,replacement));
+
+  // Failed provider write leaves the one free move intact. A concurrent retry
+  // spends it exactly once and the old mark can never affect the new time.
+  const move=reschedule(order,replacement);
+  db.prepare("CREATE TRIGGER reject_free_move BEFORE UPDATE ON calendar_mock_events BEGIN SELECT RAISE(ABORT,'PRIVATE_MOVE_FAILURE'); END").run();
+  await patch(order,move,{status:503});
+  db.prepare('DROP TRIGGER reject_free_move').run();
+  const afterFailure=await view(order);
+  assert.equal(afterFailure.version,move.version);
+  assert.equal(afterFailure.booking.status,'no_show');
+  assert.equal(afterFailure.freeRescheduleAvailable,true);
+  assert.equal(cardCount(order,'rescheduled'),0);
+  const [moved]=await Promise.all([app,peer].map(server=>patch(order,move,{server})));
+  assert.equal(moved.version,move.version+1);
+  assert.equal(moved.freeRescheduleAvailable,false);
+  assert.equal(moved.noShowCount,1);
+  assert.equal(moved.booking.status,'scheduled');
+  assert.equal(moved.booking.start,replacement.start);
+  assert.equal(moved.booking.method,channel.method);
+  assert.equal(cardCount(order,'rescheduled'),1);
+  await patch(order,mark,{who:actor,server:peer});
+  assert.equal(version(order),moved.version);
+  assert.equal(booking(order).status,'scheduled');
+
+  shiftStart(order,clock-16*minute);
+  const second=absence(order);
+  await patch(order,{...second,requestId:mark.requestId},{who:actor,status:409});
+  const pending=await patch(order,second,{who:actor});
+  assert.equal(pending.booking.status,'manual_review');
+  assert.equal(pending.order.consultationStatus,'manual_review');
+  assert.equal(pending.order.paymentStatus,'CONFIRMED');
+  assert.equal(pending.order.complete,false);
+  assert.equal(pending.noShowCount,2);
+  assert.ok((await request('/api/admin/tasks?stage=manual_review',actor)).items.some(item=>item.id===order.id));
+  assert.ok(pending.canReschedule&&has(pending,manual));
+  assert.equal(pending.freeRescheduleAvailable,false);
+  await patch(order,second,{who:actor,server:peer});
+  const restricted=await view(order);
+  assert.equal(restricted.version,second.version+1);
+  assert.equal(restricted.canReschedule,false);
+  assert.equal(restricted.canCancel,false);
+  assert.equal(restricted.freeRescheduleAvailable,false);
+  assert.equal(restricted.slots.length,0);
+  await patch(order,cancel(order),{status:409});
+  await patch(order,reschedule(order,manual),{status:409});
+  await book(order,choice(manual),{status:409});
+  shiftStart(order,clock-66*minute);
+  await finish(order,409);
+  assert.equal(cardCount(order,'no_show'),1);
+  assert.equal(cardCount(order,'manual_review'),1);
+  assert.equal(count('SELECT count(*) n FROM payment_orders'),paymentCount);
+  assert.equal(eventCount(),events);
+
+  const arranged=await patch(order,reschedule(order,manual),{who:actor});
+  assert.equal(arranged.booking.status,'scheduled');
+  assert.ok(!(await request('/api/admin/tasks?stage=manual_review',actor)).items.some(item=>item.id===order.id));
+  assert.equal(arranged.booking.start,manual.start);
+  assert.equal(arranged.freeRescheduleAvailable,false);
+  assert.equal(cardCount(order,'rescheduled'),2);
+  shiftStart(order,Date.now()-59*minute);
+  await finish(order,409);
+  shiftStart(order,Date.now()-hour);
+  const held=await finish(order);
+  assert.equal(held.consultationStatus,'completed');
+  assert.equal(held.signatureReady,false);
+  assert.equal(held.complete,false);
+  await patch(order,absence(order),{who:actor,status:409});
+  assert.equal((await view(order,{who:actor})).canMarkNoShow,false);
+  issuedPair(order);
+  assert.equal((await request(path(order),owner)).complete,true);
+
+  // The guest owns this paid order and still cannot mark a no-show. The
+  // reviewer may apply the first free move on their behalf after the mark.
+  const guestSlot=await slotAt(base+9*day+2*hour),guestTarget=await slotAt(base+9*day+4*hour);
+  await book(guestOrder,choice(guestSlot));
+  issuedPair(guestOrder);
+  shiftStart(guestOrder,clock-17*minute);
+  await patch(guestOrder,absence(guestOrder),{status:denied});
+  const missedGuest=await patch(guestOrder,absence(guestOrder),{who:actor});
+  assert.equal(missedGuest.order.signatureReady,true);
+  assert.equal(missedGuest.order.complete,false);
+  const rebooked=await patch(guestOrder,reschedule(guestOrder,guestTarget),{who:actor});
+  assert.equal(rebooked.booking.start,guestTarget.start);
+  assert.equal(rebooked.freeRescheduleAvailable,false);
+  shiftStart(guestOrder,clock-3*hour);
+  assert.equal((await finish(guestOrder)).complete,true);
+}
+
 try{
   for(const person of [actor,owner,...strangers.filter(Boolean)])account(person);
   grant();
@@ -451,6 +603,7 @@ try{
   assert.equal(eventCount(),5);
   assert.equal(count('SELECT count(*) n FROM consultation_bookings'),5);
   await appointmentChanges(legacy,guestOrder,foreign);
+  await missedAppointments(guest,foreign);
   // Changing the active reviewer role hides both calendars, including on an open page.
   db.prepare("DELETE FROM staff_roles WHERE account_id=?").bind(actor).run();
   await schedule({status:denied});
@@ -472,7 +625,7 @@ try{
   }finally{await disabled.dispose();}
   assert.deepEqual(outbound,[]);
   for(const server of [app,peer])assert.doesNotMatch(server.logs(),/PRIVATE_|@example\.test|meet\.google|guest:[a-f0-9]+/i);
-  console.log('Schedule passed:',checks,'HTTP checks for access, time windows, concurrency, retries, rescheduling, cancellation, mock calendar, chat and refunds.');
+  console.log('Schedule passed:',checks,'HTTP checks for access, time windows, concurrency, retries, rescheduling, cancellation, missed appointments, mock calendar, chat and refunds.');
 }finally{
   await peer?.dispose();
   await app.dispose();

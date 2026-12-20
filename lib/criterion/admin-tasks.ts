@@ -7,7 +7,7 @@ import { HttpError } from './server';
 import { getServiceOrder, presentOrder } from './service-orders';
 import type { ServiceOrder } from './packages';
 
-export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','done','refunded'] as const;
+export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','done','refunded'] as const;
 export type TaskStep = typeof taskSteps[number];
 export type TaskFilter = 'active' | 'all' | TaskStep;
 export type TaskPackage = 'all' | 'video' | 'consultation';
@@ -47,7 +47,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
   params.push(asOf + dueSoonMs);
   if (match === 'step=?') params.push(filter);
   const sortSql = sort==='activity' ? 'activity DESC' : `dueSoon DESC, CASE WHEN dueSoon THEN dueAt END,
-    CASE WHEN step IN ('finish','reschedule') THEN 0
+    CASE WHEN step IN ('finish','reschedule','manual_review') THEN 0
       WHEN step IN ('submitted','working','signature','video','offer') THEN 1
       WHEN step IN ('version','waiting','scheduled') THEN 2 ELSE 3 END`;
   const rows = env.DB.prepare(`WITH queue AS (
@@ -59,6 +59,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
       max(p.updated_at,coalesce(r.submitted_at,0),coalesce((SELECT m.created_at FROM order_messages m WHERE m.order_id=p.id ORDER BY m.seq DESC LIMIT 1),0),coalesce((SELECT max(e.created_at) FROM order_service_events e WHERE e.order_id=p.id),0)) AS activity,
       CASE
         WHEN p.status='REFUNDED' THEN 'refunded'
+        WHEN p.consultation_status IN ('no_show','manual_review') THEN p.consultation_status
         WHEN r.state='waiting' THEN 'version'
         WHEN r.state='submitted' THEN 'submitted'
         WHEN r.state='working' THEN 'working'

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {changeText,simulateNotice} from '../lib/criterion/consultation-notices.ts';
-import {bookable,changeRights,conflicts,duration,gap,notice,horizon,localCalendar,validZone} from '../lib/criterion/schedule-rules.ts';
+import {appointmentRights,bookable,changeRights,conflicts,duration,gap,notice,horizon,localCalendar,validZone} from '../lib/criterion/schedule-rules.ts';
 
 test('Consultation limits use elapsed UTC time, including the exact first and last minute',()=>{
   const now=Date.parse('2027-03-13T18:00:00Z');
@@ -62,4 +62,23 @@ test('Moving across midnight sends both dates in the original zone with a stable
   assert.equal(mail.attachments,undefined);
   assert.equal(await simulateNotice(job),await simulateNotice(job));
   assert.match(changeText(job.previous,null,job.zone),/отменена/);
+});
+
+test('Only the reviewer can mark a no-show, starting at minute 15, with one successful free move',()=>{
+  const start=Date.parse('2027-01-03T23:50:00Z');
+  const at=(minutes:number,reviewer=true)=>appointmentRights('scheduled',start,start+minutes*60_000,reviewer,0);
+  assert.equal(at(14).canMarkNoShow,false);
+  assert.equal(appointmentRights('scheduled',start,start+899999,true,0).canMarkNoShow,false);
+  assert.equal(at(15).canMarkNoShow,true);
+  assert.equal(at(15,false).canMarkNoShow,false);
+  for(const status of ['completed','pending','cancelled','no_show','manual_review'])
+    assert.equal(appointmentRights(status,start,start+3600000,true,1).canMarkNoShow,false);
+  for(const reviewer of [false,true]){
+    const first=appointmentRights('no_show',start,start+900000,reviewer,1);
+    assert.ok(first.canReschedule&&first.freeRescheduleAvailable&&!first.canCancel);
+    const second=appointmentRights('manual_review',start,start+900000,reviewer,2);
+    assert.equal(second.canReschedule,reviewer);
+    assert.ok(!second.freeRescheduleAvailable&&!second.canCancel);
+    assert.equal(appointmentRights('scheduled',start,start+900000,reviewer,1).freeRescheduleAvailable,false);
+  }
 });

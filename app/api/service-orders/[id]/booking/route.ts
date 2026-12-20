@@ -26,7 +26,7 @@ export const POST=apiRoute(path,async(req:Request,c:Context)=>{
 const mutation={version:z.number().int().nonnegative(),requestId:z.string().uuid()};
 const change=z.discriminatedUnion('action',[
   z.object({...mutation,action:z.literal('reschedule'),slotId:z.string().uuid()}).strict(),
-  z.object({...mutation,action:z.literal('cancel')}).strict(),
+  z.object({...mutation,action:z.enum(['cancel','no_show'])}).strict(),
 ]);
 export const PATCH=apiRoute(path,async(req:Request,c:Context)=>{
   if(!sameOrigin(req)||req.headers.get('sec-fetch-site')==='cross-site')throw new HttpError(403,'Недопустимый источник запроса.');

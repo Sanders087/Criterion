@@ -2,7 +2,7 @@
 import {uncertainPayment} from '../lib/criterion/client-session';
 import {DraftPreview} from './draft-preview';
 import {OrderVideo} from './order-video';
-import {ConsultationTime,consultationMethods} from './consultation-schedule';
+import {ConsultationTime,consultationMethods,missedConsultation} from './consultation-schedule';
 import {ReviewResults,hasReviewResults} from './review-results';
 import {useId,useState} from 'react';
 import {fields,type Contract} from '../lib/criterion/domain';
@@ -87,9 +87,12 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
 }
 function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boolean;onAccept?:()=>void}){
  const {consultationStatus:status,consultationAt:at,bookingEnabled,bookingMethod}=order;
- const zone=bookingEnabled?(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'):order.timezone;
+ const missed=missedConsultation(status);
+ const zone=bookingEnabled||missed?(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'):order.timezone;
  const paid=order.paid&&order.paymentStatus!=='REFUNDED';
  const title=!paid?'Запись недоступна':status==='completed'?'Консультация состоялась':
+   status==='no_show'?'Вы пропустили встречу. Один бесплатный перенос доступен в чате.':
+   status==='manual_review'?'Повторная неявка. Обсудите дальнейшие действия с Андреем в чате.':
    status==='scheduled'?'Вы записаны на консультацию':order.bookingPending?'Проверяем запись':
    bookingEnabled&&status==='cancelled'?'Встреча отменена. Выберите новое время в чате с Андреем.':
    bookingEnabled?'Выберите время в чате с Андреем':status==='offered'?'Предложено время — подтвердите запись':'Ожидается предложение времени';
@@ -97,13 +100,14 @@ function ConsultationResult({order,busy,onAccept}:{order:ServiceOrder;busy:boole
    <h3>Консультация · {order.snapshot.consultationMinutes} минут</h3>
    <p>{title}</p>
    {paid&&at&&zone&&<p>
-     {bookingEnabled?<ConsultationTime start={Date.parse(at)} zone={zone}/>:
+     {missed&&'Пропущенная встреча · '}
+     {bookingEnabled||missed?<ConsultationTime start={Date.parse(at)} zone={zone}/>:
        new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:zone}).format(new Date(at))}
      <br/>Часовой пояс · {zone}
    </p>}
    {paid&&bookingEnabled&&<p>{bookingMethod&&consultationMethods[bookingMethod]+' · '}Учебный календарь</p>}
    {paid&&!bookingEnabled&&status==='offered'&&onAccept&&<button data-guide="consultation-confirm" className="button secondary" disabled={busy} onClick={onAccept}>Подтвердить время</button>}
-   {paid&&!bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}
+   {paid&&!missed&&!bookingEnabled&&order.meetingUrl&&<a className="text-button" href={order.meetingUrl} target="_blank" rel="noopener noreferrer">Ссылка на встречу</a>}
  </div>;
 }
 

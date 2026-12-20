@@ -65,6 +65,13 @@ async function fits(page,panel){
 }
 async function submit(page,path,control,action){
   const method=action?'PATCH':'POST';
+  const covered=await control.evaluate(node=>{
+    if(!node.closest('.consultation-booking'))return false;
+    const rect=node.getBoundingClientRect();
+    const help=document.querySelector('.criterion-guide-controls')?.getBoundingClientRect();
+    return !!help && rect.left<help.right && rect.right>help.left && rect.top<help.bottom && rect.bottom>help.top;
+  });
+  assert.equal(covered,false,'The floating help control covers a consultation confirmation');
   const [response]=await Promise.all([
     page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method),
     control.click(),
@@ -97,6 +104,23 @@ function scheduled(result,iso,method='meet'){
   assert.equal(result.order.consultationStatus,'scheduled');
   assert.equal(Date.parse(result.order.consultationAt),result.booking.start);
   assert.equal(result.order.meetingUrl,null);
+}
+
+// Only the isolated fixture moves in time. Keep millisecond precision so the
+// two different published slots do not collide when run in the same minute.
+function shiftStart(id){
+  const start=Date.now()-16*60000;
+  const iso=new Date(start).toISOString();
+  db.writeTransaction(()=>{
+    const row=db.prepare("SELECT slot_id,event_id FROM consultation_bookings WHERE order_id=? AND status='scheduled'").bind(id).first();
+    assert.ok(row);
+    assert.equal(db.prepare('UPDATE consultation_slots SET start_at=? WHERE id=?').bind(start,row.slot_id).run().meta.changes,1);
+    assert.equal(db.prepare('UPDATE consultation_bookings SET start_at=? WHERE order_id=?').bind(start,id).run().meta.changes,1);
+    assert.equal(db.prepare('UPDATE payment_orders SET consultation_at=? WHERE id=?').bind(iso,id).run().meta.changes,1);
+    assert.equal(db.prepare('UPDATE calendar_mock_events SET start_at=?,end_at=? WHERE id=?')
+      .bind(start,start+3600000,row.event_id).run().meta.changes,1);
+  });
+  return iso;
 }
 
 try{
@@ -242,9 +266,77 @@ try{
   await latest.first().waitFor();
   await booking.getByText('Telegram',{exact:true}).waitFor();
   await fits(client,booking);
+
+  async function markAbsent(status){
+    const started=shiftStart(order.id);
+    await andrey.bringToFront();
+    await andrey.goto(origin+'/admin?tab=tasks&task='+order.id);
+    await andrey.locator('.opd-agenda time[datetime="'+started+'"]').waitFor();
+    const mark=button(panel,'Отметить неявку');
+    await mark.click();
+    await button(panel,'Оставить как есть').click();
+    assert.equal(db.prepare('SELECT consultation_status FROM payment_orders WHERE id=?').bind(order.id).first().consultation_status,'scheduled');
+    await mark.click();
+    await fits(andrey,panel);
+    const result=await submit(andrey,path,button(panel,'Подтвердить неявку'),'no_show');
+    assert.equal(result.order.consultationStatus,status);
+    assert.equal(result.freeRescheduleAvailable,status==='no_show');
+    assert.equal(result.order.paid,true);
+    assert.equal(result.order.complete,false);
+    const stored=db.prepare('SELECT status,consultation_status FROM payment_orders WHERE id=?').bind(order.id).first();
+    assert.equal(stored.status,'CONFIRMED');
+    assert.equal(stored.consultation_status,status);
+    await andrey.locator('.calendar-reviewer[data-booking-status="'+status+'"]').waitFor();
+    assert.equal(await mark.count(),0);
+    await andrey.clock.fastForward(6000);
+    await checkEvent(operatorChat,order.id,status);
+    await client.bringToFront();
+    await client.clock.fastForward(31000);
+    await checkEvent(chat,order.id,status);
+    await booking.locator('.calendar-confirmed[data-booking-status="'+status+'"]').waitFor();
+    assert.equal(await button(booking,'Отметить неявку').count(),0);
+    await fits(client,booking);
+  }
+
+  // The first absence allows one free move to the originally published hour.
+  await markAbsent('no_show');
+  const free=button(booking,'Перенести бесплатно');
+  await free.click();
+  await slot.click();
+  await button(booking,'Оставить как есть').click();
+  await free.click();
+  await slot.click();
+  await fits(client,booking);
+  const replacement=await submit(client,path,button(booking,'Подтвердить перенос'),'reschedule');
+  scheduled(replacement,iso,'telegram');
+  assert.equal(replacement.freeRescheduleAvailable,false);
+  await confirmed.first().waitFor();
+  assert.equal(await free.count(),0);
+
+  // A second absence requires a human decision. The order and chat stay open.
+  await markAbsent('manual_review');
+  await client.reload();
+  const manual=booking.locator('.calendar-confirmed[data-booking-status="manual_review"]');
+  await manual.waitFor();
+  await booking.getByText('Напишите Андрею в чат. Он решит с вами, как поступить дальше.').waitFor();
+  assert.equal(await free.count(),0);
+  assert.equal(await move.count(),0);
+  assert.equal(await button(booking,'Отменить встречу').count(),0);
+  assert.equal(await booking.locator('button[data-slot-at]').count(),0);
+  const message='Андрей, как договориться о новом времени консультации?';
+  await chat.getByRole('textbox',{name:'Сообщение',exact:true}).fill(message);
+  await submit(client,'/api/service-orders/'+order.id+'/messages',button(chat,'Отправить сообщение'));
+  await chat.getByText(message,{exact:true}).waitFor();
+  await andrey.bringToFront();
+  await andrey.clock.fastForward(6000);
+  await operatorChat.getByText(message,{exact:true}).waitFor();
+  await button(panel,'Перенести встречу').waitFor();
+  await fits(andrey,panel);
+  assert.equal(db.prepare('SELECT count(*) n FROM payment_orders WHERE document_id=(SELECT document_id FROM payment_orders WHERE id=?)')
+    .bind(order.id).first().n,1);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unexpected,[]);
-  console.log('Mobile consultation passed: manual publication, Bangkok to Moscow conversion, live booking, both rescheduling flows, chat notifications, cancellation and rebooking with local calendar mock.');
+  console.log('Mobile consultation passed: publication, time zones, live booking, rescheduling, cancellation, rebooking, one free move after absence and chat-based review after a second absence with local calendar mock.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

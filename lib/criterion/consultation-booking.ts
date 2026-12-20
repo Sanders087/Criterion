@@ -7,7 +7,7 @@ import {chatEvent} from './chat-events';
 import {reviewAccess} from './order-review';
 import type {BookingMethod} from './packages';
 import {getServiceOrder,presentOrder} from './service-orders';
-import {bookable,changeRights,conflicts,duration,gap} from './schedule-rules';
+import {appointmentRights,bookable,conflicts,duration,gap} from './schedule-rules';
 import {occupied,requireCalendar,schedule} from './schedule-store';
 
 type Choice={version?:number;slotId:string;zone:string;method:BookingMethod;requestId:string};
@@ -20,11 +20,13 @@ function access(id:string,actor:string,write=false){
   const scope=reviewAccess(id,actor);
   if((write&&actor!==scope.owner)||!scope.reviewer_id||!activeReviewer(scope.reviewer_id)
     ||scope.review_state==='waiting')throw unavailable();
-  const paid=env.DB.prepare(`SELECT p.fulfillment_revision AS version,p.consultation_status AS status FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
+  const paid=env.DB.prepare(`SELECT p.fulfillment_revision AS version,p.consultation_status AS status,
+      (SELECT count(*) FROM consultation_changes h WHERE h.order_id=p.id AND h.action='no_show') AS missed
+    FROM payment_orders p JOIN documents d ON d.id=p.document_id AND d.owner=p.owner
     WHERE p.id=? AND d.billing_state='paid' AND json_extract(p.package_snapshot,'$.id')='consultation'
     AND json_extract(p.package_snapshot,'$.consultationMinutes')=60
     AND (p.consultation_status IN ('pending','cancelled') OR EXISTS(SELECT 1 FROM consultation_bookings WHERE order_id=p.id))`)
-    .bind(id).first<{version:number;status:string}>();
+    .bind(id).first<{version:number;status:string;missed:number}>();
   if(!paid)throw unavailable();
   return {...paid,reviewer:scope.reviewer_id};
 }
@@ -35,17 +37,20 @@ function reservation(id:string){
 }
 
 export function availability(id:string,actor:string){
-  const {reviewer,version,status}=access(id,actor);
+  const {reviewer,version,status,missed}=access(id,actor);
   const current=reservation(id);
   const now=Date.now();
-  const rights=changeRights(status,current?.start??0,now,reviewer===actor);
+  const rights=appointmentRights(status,current?.start??0,now,reviewer===actor,missed);
   const notification=reviewer===actor&&current?env.DB.prepare(`SELECT n.state FROM consultation_notifications n
     JOIN consultation_changes h USING(order_id,request_id)
     WHERE n.order_id=? AND h.booking_request=? ORDER BY h.version DESC LIMIT 1`)
     .bind(id,current.requestId).first<{state:string}>()?.state:undefined;
   const slots=!current||rights.canReschedule?schedule(reviewer,id,current?.eventId).slots
     .filter(s=>s.state==='free').map(({id,start})=>({id,start})):[];
-  const booking=current?{start:current.start,zone:current.zone,method:current.method,status:current.status,
+  // Attendance belongs to the order. The calendar entry stays scheduled
+  // until a replacement is confirmed, retaining its original event id.
+  const booking=current?{start:current.start,zone:current.zone,method:current.method,
+    status:status==='no_show'||status==='manual_review'?status:current.status,
     ...(current.status==='pending'&&actor!==reviewer?{slotId:current.slotId,requestId:current.requestId}:{})}:null;
   return {now,slots,booking,version,...rights,cancelled:status==='cancelled'&&!current,notification};
 }
@@ -138,7 +143,7 @@ export async function bookConsultation(id:string,actor:string,choice:Choice){
   return {...availability(id,actor),order:presentOrder(getServiceOrder(id,actor),actor)};
 }
 
-type Change={version:number;requestId:string}&({action:'reschedule';slotId:string}|{action:'cancel'});
+type Change={version:number;requestId:string}&({action:'reschedule';slotId:string}|{action:'cancel'|'no_show'});
 const stale=()=>new HttpError(409,'Запись изменилась. Обновите расписание и проверьте время встречи.');
 
 // This operation only mutates the local calendar table. Never call a remote
@@ -177,10 +182,18 @@ export function changeConsultation(id:string,actor:string,input:Change){
     const current=reservation(id);
     if(scope.version!==version||current?.status!=='scheduled')throw stale();
     const now=Date.now();
-    const rights=changeRights(scope.status,current.start,now,reviewer);
-    if(action==='cancel'&&reviewer)throw new HttpError(403,'Отменить запись может только клиент.');
-    if(action==='cancel'?!rights.canCancel:!rights.canReschedule)
-      throw new HttpError(409,'Изменить встречу самостоятельно можно за 24 часа до начала. Напишите Андрею в чат.');
+    const rights=appointmentRights(scope.status,current.start,now,reviewer,scope.missed);
+    if(action==='no_show'){
+      if(!reviewer)throw new HttpError(403,'Только Андрей может отметить неявку.');
+      if(scope.status!=='scheduled')throw stale();
+      if(!rights.canMarkNoShow)throw new HttpError(409,'Неявку можно отметить через 15 минут после начала встречи.');
+    }else{
+      if(action==='cancel'&&reviewer)throw new HttpError(403,'Отменить запись может только клиент.');
+      if(scope.status==='manual_review'&&!reviewer)
+        throw new HttpError(409,'Обсудите дальнейшие действия с Андреем в чате.');
+      if(action==='cancel'?!rights.canCancel:!rights.canReschedule)
+        throw new HttpError(409,'Изменить встречу самостоятельно можно за 24 часа до начала. Напишите Андрею в чат.');
+    }
     let next:number|null=null;
     if(slotId){
       const slot=db.prepare(`SELECT start_at AS start FROM consultation_slots
@@ -189,23 +202,27 @@ export function changeConsultation(id:string,actor:string,input:Change){
           ||conflicts(slot.start,occupied(slot.start,slot.start,id,current.eventId)))throw conflict();
       next=slot.start;
     }
-    changeLocalEvent(current,next);
-    if(next===null)db.prepare('DELETE FROM consultation_bookings WHERE order_id=?').bind(id).run();
-    else db.prepare('UPDATE consultation_bookings SET slot_id=?,start_at=?,updated_at=? WHERE order_id=?')
-      .bind(slotId,next,now,id).run();
+    if(action!=='no_show'){
+      changeLocalEvent(current,next);
+      if(next===null)db.prepare('DELETE FROM consultation_bookings WHERE order_id=?').bind(id).run();
+      else db.prepare('UPDATE consultation_bookings SET slot_id=?,start_at=?,updated_at=? WHERE order_id=?')
+        .bind(slotId,next,now,id).run();
+    }
+    const kind=action==='no_show'?(scope.missed===0?'no_show':'manual_review'):next===null?'cancelled':'rescheduled';
+    const newStart=action==='no_show'?current.start:next;
     const updated=db.prepare(`UPDATE payment_orders SET consultation_at=?,consultation_timezone=?,meeting_url=NULL,
       consultation_status=?,fulfillment_revision=fulfillment_revision+1,updated_at=?
-      WHERE id=? AND fulfillment_revision=? AND consultation_status='scheduled'`)
-      .bind(next===null?null:new Date(next).toISOString(),next===null?null:current.zone,
-        next===null?'cancelled':'scheduled',now,id,version).run();
+      WHERE id=? AND fulfillment_revision=? AND consultation_status=?`)
+      .bind(newStart===null?null:new Date(newStart).toISOString(),newStart===null?null:current.zone,
+        kind==='rescheduled'?'scheduled':kind,now,id,version,scope.status).run();
     if(!updated.meta.changes)throw stale();
     db.prepare(`INSERT INTO consultation_changes(order_id,request_id,version,actor,action,slot_id,booking_request,
         previous_start,next_start,zone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(id,requestId,version,side,action,slotId,current.requestId,current.start,next,current.zone,now).run();
-    const kind=next===null?'cancelled':'rescheduled';
     db.prepare('INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,?,?)')
       .bind(crypto.randomUUID(),id,actor.startsWith('guest:')?'guest':actor,kind,now).run();
-    chatEvent(id,kind,now,undefined,undefined,changeText(current.start,next,current.zone));
+    if(action==='no_show')chatEvent(id,kind,now);
+    else chatEvent(id,kind,now,undefined,undefined,changeText(current.start,next,current.zone));
     recordNotice(id,requestId,next!==null,now);
   });
   kickConsultationMail();

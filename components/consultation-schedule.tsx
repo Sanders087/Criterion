@@ -20,7 +20,7 @@ type Slot = {id:string; start:number};
 type Schedule = {slots:(Slot & {state:keyof typeof states})[]; now:number};
 type Choice = {slotId:string; method:Method; zone:string; requestId:string};
 type Booking = {start:number; method:Method; zone:string} & (
-  {status:'scheduled'|'completed'} | {status:'pending'; slotId:string; requestId:string}
+  {status:'scheduled'|'completed'|'no_show'|'manual_review'} | {status:'pending'; slotId:string; requestId:string}
 );
 const notifications = {
   pending:'Письмо о переносе в очереди.',
@@ -32,12 +32,17 @@ const notifications = {
 type Availability = {
   slots:Slot[]; now:number; booking:Booking|null; version:number;
   canReschedule:boolean; canCancel:boolean; cancelled:boolean;
+  canMarkNoShow:boolean; noShowCount:number; freeRescheduleAvailable:boolean;
   notification?:keyof typeof notifications;
 };
 type BookingResult = Availability & {order:ServiceOrder};
 type Change = {version:number; requestId:string} & (
-  {action:'cancel'} | {action:'reschedule';slotId:string}
+  {action:'cancel'|'no_show'} | {action:'reschedule';slotId:string}
 );
+
+export function missedConsultation(status:string) {
+  return status==='no_show'||status==='manual_review';
+}
 
 function dateTime(start:number, zone:string) {
   return new Intl.DateTimeFormat('ru-RU', {
@@ -251,41 +256,66 @@ function useBooking(order:ServiceOrder) {
   return calendar;
 }
 
+// Keep newly mounted confirmation buttons above the floating help control.
+function revealConfirmation(button:HTMLButtonElement|null){
+  if(button && window.matchMedia('(max-width: 600px)').matches)
+    button.scrollIntoView({block:'nearest',behavior:'instant'});
+}
+
 function MeetingActions({data,zone,reviewer=false,disabled,confirm}:{
   data:Availability; zone:string; reviewer?:boolean; disabled:boolean; confirm:(change:Change)=>void;
 }) {
   const [change,setChange]=useState<Change|null>(null);
-  const {booking,version,canReschedule}=data;
-  const canCancel=!reviewer&&data.canCancel;
-  if (booking?.status!=='scheduled') return null;
-  if (!canReschedule&&!canCancel) {
-    if (reviewer) return null;
+  const {booking,version}=data;
+  if (!booking) return null;
+  const missed=missedConsultation(booking.status);
+  if (!missed&&booking.status!=='scheduled') return null;
+  const free=booking.status==='no_show'&&data.freeRescheduleAvailable;
+  const canReschedule=data.canReschedule&&(!missed||reviewer||free);
+  const canCancel=!reviewer&&!missed&&data.canCancel;
+  const canMark=reviewer&&!missed&&data.canMarkNoShow;
+  if (!canReschedule&&!canCancel&&!canMark) {
+    if (missed||reviewer) return null;
     return <p className="calendar-hint">{booking.start>data.now&&booking.start-data.now<day?
       'До начала меньше 24 часов. Чтобы изменить запись, напишите Андрею в чат.':
       'Если нужно изменить запись, напишите Андрею в чат.'}</p>;
   }
   const moving=canReschedule&&change?.action==='reschedule';
   const cancelling=canCancel&&change?.action==='cancel';
+  const marking=canMark&&change?.action==='no_show';
   const chosen=moving?data.slots.find(slot=>slot.id===change.slotId):undefined;
-  if (!moving&&!cancelling) return <div className="calendar-changes">
-    {!reviewer&&<p className="calendar-hint">Перенос и отмена доступны за 24 часа до встречи или раньше. Позже можно написать Андрею в чат.</p>}
+  if (!moving&&!cancelling&&!marking) return <div className="calendar-changes">
+    {!reviewer&&!missed&&<p className="calendar-hint">Перенос и отмена доступны за 24 часа до встречи или раньше. Позже можно написать Андрею в чат.</p>}
+    {reviewer&&missed&&<p>{booking.status==='manual_review'?
+      'Повторная неявка. Обсудите решение с клиентом в чате. Если согласовали новую встречу, перенесите её вручную.':
+      'Клиент может один раз перенести встречу бесплатно. Вы также можете выбрать новый час по договорённости с клиентом.'}</p>}
     <div className="calendar-actions">
       {canReschedule&&<button type="button" className="button secondary" disabled={disabled}
-        onClick={()=>setChange({action:'reschedule',version,slotId:'',requestId:crypto.randomUUID()})}>Перенести встречу</button>}
+        onClick={()=>setChange({action:'reschedule',version,slotId:'',requestId:crypto.randomUUID()})}>
+        {free&&!reviewer?'Перенести бесплатно':'Перенести встречу'}
+      </button>}
       {canCancel&&<button type="button" className="button secondary" disabled={disabled}
         onClick={()=>setChange({action:'cancel',version,requestId:crypto.randomUUID()})}>Отменить встречу</button>}
+      {canMark&&<button type="button" className="button secondary" disabled={disabled}
+        onClick={()=>setChange({action:'no_show',version,requestId:crypto.randomUUID()})}>Отметить неявку</button>}
     </div>
   </div>;
 
   return <div className="calendar-changes">
-    {moving?<><strong>Выберите новое время · {zone}</strong>
-      <p className="calendar-hint">До подтверждения прежняя запись сохранится.</p>
+    {marking?<div className="calendar-comparison">
+      <strong>Клиент пропустил встречу <LocalTime start={booking.start} zone={zone}/>?</strong>
+      <p>{data.noShowCount===0?
+        'Клиент получит один бесплатный перенос. Он сможет выбрать новый час в чате.':
+        'Это повторная неявка. Обсудите дальнейшие действия с клиентом в чате. Заказ останется открытым.'}</p>
+    </div>:moving?<><strong>Выберите новое время · {zone}</strong>
+      <p className="calendar-hint">{free?'Бесплатный перенос учитывается только после успешной записи.':
+        missed?'Подтвердите время, согласованное с клиентом.':'До подтверждения прежняя запись сохранится.'}</p>
       {data.slots.length>0?<SlotPicker slots={data.slots} zone={zone} active={chosen?.id} disabled={disabled}
         pick={slot=>setChange({action:'reschedule',version,slotId:slot.id,requestId:crypto.randomUUID()})}/>:
         <p role="status">{reviewer?'Опубликуйте другой час в разделе «Мои задачи».':'Других часов пока нет. Напишите Андрею в чат или проверьте позже.'}</p>}
       {change.slotId&&!chosen&&<p role="status">Этот час уже недоступен. Выберите другой.</p>}
       {chosen&&<div className="calendar-comparison">
-        <p>Сейчас · <LocalTime start={booking.start} zone={zone}/></p>
+        <p>{missed?'Пропущенная встреча':'Сейчас'} · <LocalTime start={booking.start} zone={zone}/></p>
         <p>После переноса · <strong><LocalTime start={chosen.start} zone={zone}/></strong></p>
         {reviewer&&<p className="calendar-hint">Клиент увидит перенос в чате. Отправка письма имитируется.</p>}
       </div>}
@@ -295,8 +325,8 @@ function MeetingActions({data,zone,reviewer=false,disabled,confirm}:{
     </>}
     <div className="calendar-actions">
       <button type="button" className="button secondary" disabled={disabled} onClick={()=>setChange(null)}>Оставить как есть</button>
-      {change&&(cancelling||chosen)&&<button type="button" className="button primary" disabled={disabled}
-        onClick={()=>confirm(change)}>{cancelling?'Подтвердить отмену':'Подтвердить перенос'}</button>}
+      {change&&(cancelling||marking||chosen)&&<button ref={revealConfirmation} type="button" className="button primary" disabled={disabled}
+        onClick={()=>confirm(change)}>{marking?'Подтвердить неявку':cancelling?'Подтвердить отмену':'Подтвердить перенос'}</button>}
     </div>
   </div>;
 }
@@ -313,15 +343,15 @@ export function ReviewerBooking({order,busy,refreshOrder}:{
     }
   });
   useEffect(()=>sync(),[data,busy]);
-  async function move(change:Change) {
-    if (change.action!=='reschedule') return;
+  async function applyChange(change:Change) {
+    if (change.action==='cancel') return;
     const result=await save<BookingResult>(change,'PATCH');
     if (result) {
       reported.current=result.version;
-      refreshOrder('Встреча перенесена. В чат добавлено новое время.');
+      refreshOrder(change.action==='no_show'?'Неявка отмечена. В чат добавлено сообщение.':'Встреча перенесена. В чат добавлено новое время.');
     }
   }
-  return <div className="calendar-reviewer">
+  return <div className="calendar-reviewer" data-booking-status={data?.booking?.status}>
     <div className="calendar-row">
       <p className="calendar-hint">Учебный календарь. Настоящие письма не отправляются.</p>
       <Refresh disabled={busy||saving} refresh={refresh}/>
@@ -329,12 +359,13 @@ export function ReviewerBooking({order,busy,refreshOrder}:{
     <CriterionError error={problem}/>
     {data?.notification&&<p data-notification={data.notification} role="status">{notifications[data.notification]}</p>}
     {data&&data.version===order.version&&<MeetingActions key={data.version} data={data} zone={bangkok}
-      reviewer disabled={busy||saving||problem?.operation==='open'} confirm={move}/>}
+      reviewer disabled={busy||saving||problem?.operation==='open'} confirm={applyChange}/>}
   </div>;
 }
 
 export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooked:(order:ServiceOrder)=>void}) {
-  const {data,problem,saving,save,refresh}=useBooking(order);
+  const {data:loaded,problem,saving,save,refresh}=useBooking(order);
+  const data=loaded&&loaded.version>=order.version?loaded:null;
   const [draft,setSelection]=useState<(Choice&{version:number})|null>(null);
   const selection=draft&&draft.version===data?.version?draft:null;
   const booked=data?.booking;
@@ -345,6 +376,7 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
     if (result) {setSelection(null);onBooked(result.order);}
   }
   async function changeBooking(change:Change) {
+    if (change.action==='no_show') return;
     const result=await save<BookingResult>(change,'PATCH');
     if (result) onBooked(result.order);
   }
@@ -358,12 +390,16 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
     <CriterionError error={problem}/>
     {data?.cancelled&&!booked&&<p role="status">Встреча отменена. Вы можете выбрать новое время.</p>}
-    {booked?<><div className="calendar-confirmed" role="status">
+    {booked?<><div className="calendar-confirmed" role="status" data-booking-status={booked.status}>
       <strong>{booked.status==='pending'?'Проверяем запись':
         booked.status==='completed'?'Консультация проведена':
+        booked.status==='no_show'?'Вы пропустили встречу':
+        booked.status==='manual_review'?'Повторная неявка':
         <><CheckCircle2 size={18} aria-hidden="true"/>Вы записаны на консультацию</>}</strong>
       <Summary start={booked.start} zone={zone}/>
       <p>{methods[booked.method]}</p>
+      {booked.status==='no_show'&&data.freeRescheduleAvailable&&<p>Вы можете один раз бесплатно выбрать новое время консультации.</p>}
+      {booked.status==='manual_review'&&<p>Напишите Андрею в чат. Он решит с вами, как поступить дальше.</p>}
       {booked.status==='pending'&&<>
         <p className="calendar-hint">Время зарезервировано. Проверьте подтверждение ещё раз.</p>
         <button type="button" className="button secondary" disabled={saving}
@@ -389,7 +425,7 @@ export function ConsultationBooking({order,onBooked}:{order:ServiceOrder;onBooke
             {Object.entries(methods).map(([id,name])=><option key={id} value={id}>{name}</option>)}
           </select>
         </label>
-        <button type="button" className="button primary" disabled={saving}
+        <button ref={revealConfirmation} type="button" className="button primary" disabled={saving}
           onClick={()=>void book(selection)}>{saving?'Подтверждаем…':'Подтвердить запись'}</button>
       </div>}
     </>}

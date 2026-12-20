@@ -161,6 +161,13 @@
 .calendar-summary {grid-column: 1/-1}
 .calendar-summary strong {font-weight: 600}
 .calendar-confirmed {gap: 6px}
+.calendar-confirmed:is([data-booking-status="no_show"],[data-booking-status="manual_review"]) > strong {
+  color: var(--ink);
+}
+.calendar-confirmed:is([data-booking-status="no_show"],[data-booking-status="manual_review"]) .calendar-summary strong {
+  color: var(--muted);
+  font-weight: 400;
+}
 .calendar-reviewer,
 .calendar-changes,
 .calendar-comparison {
@@ -191,4 +198,11 @@
   .calendar-form .button,
   .calendar-actions .button,
   .calendar-choice .button {white-space: normal; width: 100%}
+}
+
+@media (max-width: 600px) {
+  .consultation-booking,
+  .consultation-booking .button {
+    scroll-margin-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
 }

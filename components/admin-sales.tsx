@@ -21,11 +21,13 @@ const statusNames:Record<string,string> = {
 const fulfillmentNames:Record<string,string> = {
   unpaid:'Ожидает оплаты', refunded:'Закрыт после возврата', check_access:'Проверить выдачу доступа',
   signature:'Ожидает подписанного PDF', video:'Ожидает видео', pending:'Предложить время',
+  no_show:'Неявка · доступен бесплатный перенос', manual_review:'Повторная неявка · требуется решение Андрея',
   cancelled:'Встреча отменена', offered:'Ожидает ответа клиента', scheduled:'Консультация назначена', completed:'Консультация проведена',complete:'Исполнен',
 };
 const actionNames:Record<string,string> = {
   created:'Заказ создан', signature:'Выдан подписанный PDF', video:'Выдано видео',
   'test_order.created':'Создан тестовый заказ','test_order.confirmed':'Подтверждена тестовая оплата','test_order.canceled':'Отменена тестовая оплата',
+  no_show:'Отмечена неявка', manual_review:'Повторная неявка передана Андрею',
   booked:'Клиент записался на консультацию', rescheduled:'Консультация перенесена', cancelled:'Консультация отменена',
   offer:'Предложено время консультации', accept:'Клиент подтвердил время', complete:'Консультация проведена',
   'payment.reconcile_requested':'Запрошена сверка с банком','payment.reconcile_checked':'Сверка с банком завершена',

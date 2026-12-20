@@ -29,3 +29,13 @@ export function changeRights(status:string,start:number,now:number,reviewer:bool
   const selfService=scheduled && start-now>=notice;
   return {canReschedule:reviewer?scheduled:selfService,canCancel:!reviewer&&selfService};
 }
+
+// A missed appointment keeps its calendar entry. Only committing a new time
+// consumes the first free move. Subsequent absences need a reviewer decision.
+export function appointmentRights(status:string,start:number,now:number,reviewer:boolean,noShowCount:number){
+  const basic=changeRights(status,start,now,reviewer);
+  const freeRescheduleAvailable=status==='no_show' && noShowCount===1;
+  return {...basic,noShowCount,freeRescheduleAvailable,
+    canMarkNoShow:reviewer && status==='scheduled' && now>=start+15*minute,
+    canReschedule:basic.canReschedule || freeRescheduleAvailable || (reviewer && status==='manual_review')};
+}
