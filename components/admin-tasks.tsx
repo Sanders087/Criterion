@@ -187,7 +187,7 @@ export function AdminTasks({initialTask}:{initialTask?:string}={}) {
       <span hidden id="awaiting-client-count">Заказов без версии после срока — {data?.awaitingClientCount??'…'}</span>
     </div>
 
-    {result?.data?.canPublishSlots && <ScheduleManager/>}
+    {(result?.data?.canViewSlots || result?.data?.canPublishSlots) && <ScheduleManager/>}
 
     <form className="op-queue-filters" role="search" aria-label="Поиск по очереди" onSubmit={event=>{
       event.preventDefault();setSearch(input.trim());setPage(1);

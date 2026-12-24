@@ -5,7 +5,7 @@ import {completedSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './
 import {pausedSql,serviceAccessSql} from './refund-access';
 import {unreadSql} from './chat-events';
 import {changesRequestedSql} from './review-handoffs';
-import {activeReviewer} from './admin-access';
+import {activeReviewer,adminRoles} from './admin-access';
 import { env } from '../runtime';
 import { HttpError } from './server';
 import { getServiceOrder, presentOrder } from './service-orders';
@@ -23,7 +23,7 @@ export type TaskSummary = {
   id: string; title: string; email: string; packageName: string; step: TaskStep;
   unread:number; paidAt: number; appointment: string | null; isTest:boolean; dueAt:number|null; dueSoon:boolean;
 };
-export type TaskPage = { awaitingClientCount:number; canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
+export type TaskPage = { awaitingClientCount:number; canViewSlots?:boolean; canPublishSlots?:boolean; items: TaskSummary[]; asOf: number; page: number; hasMore: boolean };
 export type TaskHistoryEvent = { id: string; action: string; actorName: string; at: number };
 export type TaskDetail = {
   handoff?:HandoffStatus;
@@ -48,7 +48,8 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
     filter==='soon' ? 'dueSoon AND dueAt>?' : filter==='overdue' ? 'dueSoon AND dueAt<=? AND NOT awaitingClient' :
     filter === 'all' ? '1' : filter === 'active' ? "step NOT IN ('done','refunded') AND NOT awaitingClient" : 'step=?';
   const asOf = Date.now();
-  const params: (number|string)[] = [actor&&activeReviewer(actor)?actor:'',asOf/1000, asOf/1000];
+  const reviewer=actor&&activeReviewer(actor)?actor:'';
+  const params: (number|string)[] = [reviewer,asOf/1000, asOf/1000];
   const packageSql = packageId==='all' ? '' : "AND json_extract(p.package_snapshot,'$.id')=?";
   if (packageSql) params.push(packageId);
   const searchSql = search ? "AND (instr(lower(p.id),?)>0 OR instr(criterion_lower(coalesce(a.email,c.email,'')),?)>0 OR instr(criterion_lower(d.title),?)>0)" : '';
@@ -98,9 +99,11 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
   // The left join retains the count even on an empty page.
   type Row=Omit<TaskSummary,'isTest'|'dueSoon'> & {isTest:number;dueSoon:number;reviewerId:string|null;awaitingClientCount:number};
   const items=(rows.results as Row[]).filter(row=>row.id!=null);
-  const canPublish=calendarEnabled()&&actor&&activeReviewer(actor);
+  const enabled=calendarEnabled();
+  const canPublish=enabled&&!!reviewer;
+  const canView=canPublish||(enabled&&actor&&adminRoles(actor).admin);
   const awaitingClientCount=Number(rows.results[0]?.awaitingClientCount??0);
-  return { awaitingClientCount,...(canPublish?{canPublishSlots:true}:{}),
+  return { awaitingClientCount,...(canView?{canViewSlots:true}:{}),...(canPublish?{canPublishSlots:true}:{}),
     items:items.slice(0,pageSize).map(row=>({
       id:row.id,title:row.title,email:row.email,packageName:row.packageName,step:row.step,
       paidAt:row.paidAt,dueAt:row.dueAt,appointment:row.appointment,unread:row.unread,

@@ -84,7 +84,7 @@ try{
   db.prepare("INSERT INTO staff_roles(account_id,role) VALUES(?,'operator')").bind(actor).run();
   purchase();
   const outsiders=['admin','operator','other',null];
-  for(const who of [owner,...outsiders])await request(admin,who,{status:denied});
+  for(const who of [owner,'operator','other',null])await request(admin,who,{status:denied});
   for(const who of [owner,actor,...outsiders])await request(booking,who,{status:denied});
   await book(choose({id:randomUUID()}),denied);
   await request(order+'/review',owner,{method:'POST',body:{number:1,revision:1,requestId:randomUUID()}});
@@ -104,11 +104,16 @@ try{
   const filtered=await request(booking);
   assert.deepEqual(filtered.slots.map(s=>s.id),[target.id]);
   assert.equal((await request(admin,actor)).slots.find(s=>s.id===first.id).state,'busy');
+  const overview=await request(admin,'admin');
+  assert.equal(overview.readOnly,true);
+  assert.deepEqual(overview.google,{unavailable:false});
+  assert.deepEqual(overview.slots,[{start:first.start,state:'busy'},{start:target.start,state:'free'}]);
   google.offline=true;
   const offline=await request(booking);
   assert.equal(offline.google.unavailable,true);
   assert.deepEqual(offline.slots,[]);
   assert.equal((await request(admin,actor)).google.unavailable,true);
+  assert.deepEqual((await request(admin,'admin')).google,{unavailable:true});
   google.offline=false;
   google.busy=[];
   assert.equal((await request(booking)).slots.length,2);

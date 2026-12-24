@@ -7,7 +7,7 @@ import type {BatchItem,SchedulePlan} from '../lib/criterion/availability';
 import {asClientError, requestJson, type ApiError} from '../lib/criterion/client-session';
 import type {BookingMethod as Method, ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
-import {SchedulePlanner} from './schedule-planner';
+import {SchedulePlanner, ScheduleSummary} from './schedule-planner';
 import './consultation-schedule.css';
 
 const bangkok = 'Asia/Bangkok';
@@ -19,12 +19,21 @@ const methods:Record<Method,string> = {
 };
 const states = {free:'Свободно', busy:'Недоступно', booked:'Забронировано', pending:'Подтверждается'};
 type Slot = {id:string; start:number};
+type PublishedHour = {id?:string; start:number; state:keyof typeof states; weekly?:boolean};
 type Schedule = {
-  slots:(Slot & {state:keyof typeof states;weekly?:boolean})[];
+  readOnly?:false;
+  slots:(Slot & PublishedHour)[];
   plan:SchedulePlan;
   batch?:BatchItem[];
   now:number;
   google?:{unavailable:boolean;pending:number;conflicts:number;meetFailed:number};
+};
+type ScheduleView = {
+  readOnly:true;
+  slots:PublishedHour[];
+  plan:Pick<SchedulePlan,'weekly'|'closedDates'>;
+  now:number;
+  google?:{unavailable:boolean};
 };
 type Choice = {slotId:string; method:Method; zone:string; requestId:string};
 type Booking = {start:number; method:Method; zone:string} & (
@@ -87,7 +96,7 @@ function useCalendar<T extends {google?:unknown}>(url:string) {
       if (controller.signal.aborted) return;
       const error = asClientError(cause,'open');
       // A stale timetable must not present selectable hours or an old Meet link.
-      setData(current=>current?.google||[401,403,404].includes(error.status)?null:current);
+      setData(current=>current?.google||(current&&'readOnly' in current&&current.readOnly)||[401,403,404].includes(error.status)?null:current);
       setProblem(error);
     } finally {
       if (read.current===controller) read.current=null;
@@ -154,8 +163,8 @@ function Refresh({disabled,refresh}:{disabled:boolean;refresh:(clear:boolean)=>v
   </button>;
 }
 
-function GoogleScheduleStatus({google}:{google:NonNullable<Schedule['google']>}) {
-  const {unavailable,pending,conflicts,meetFailed}=google;
+function GoogleScheduleStatus({google}:{google:{unavailable:boolean;pending?:number;conflicts?:number;meetFailed?:number}}) {
+  const {unavailable,pending=0,conflicts=0,meetFailed=0}=google;
   return <div className="calendar-google" role="status" data-unavailable={unavailable}>
     {unavailable?<strong>Google Календарь недоступен. Новые записи временно приостановлены.</strong>:
       <strong>Занятость сверена с Google Календарём</strong>}
@@ -171,7 +180,7 @@ const publicationModes = [
 ] as const;
 
 function Publication() {
-  const {data,problem,saving,save,refresh} = useCalendar<Schedule>('/api/admin/schedule');
+  const {data,problem,saving,save,refresh} = useCalendar<Schedule|ScheduleView>('/api/admin/schedule');
   const [mode,setMode] = useState<typeof publicationModes[number][0]>('single');
   const [wall,setWall] = useState('');
   const [requestId,setRequestId] = useState('');
@@ -184,7 +193,7 @@ function Publication() {
 
   async function publish(at:number) {
     setNotice('');
-    const updated=await save({start:at,requestId});
+    const updated=await save<Schedule>({start:at,requestId});
     if (updated) {
       setWall('');
       const published=updated.slots.find(slot=>slot.start===at);
@@ -193,7 +202,8 @@ function Publication() {
         'Время опубликовано. '+dateTime(at,bangkok)+' по Бангкоку.');
     }
   }
-  async function remove(slot:Slot) {
+  async function remove(slot:PublishedHour) {
+    if(!slot.id||data?.readOnly)return;
     setNotice('');
     if (await save({id:slot.id},'DELETE')) setNotice('Время снято с публикации.');
   }
@@ -205,6 +215,7 @@ function Publication() {
     {data?.google&&<GoogleScheduleStatus google={data.google}/>}
     <p className="calendar-hint">Консультация длится час. Перерыв между встречами — 30 минут. Записаться можно на ближайшие 14 дней, минимум за сутки до встречи.</p>
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
+    {data?.readOnly?<ScheduleSummary plan={data.plan}/>:<>
     {data&&!data.google?.unavailable&&<div className="calendar-modes" role="group" aria-label="Как открыть запись">
       {publicationModes.map(([key,label])=><button type="button" key={key} aria-pressed={mode===key}
         disabled={saving} onClick={()=>{setMode(key); setNotice('');}}>{label}</button>)}
@@ -223,9 +234,10 @@ function Publication() {
     </form>}
     {mode==='single'&&start!==null&&<p className="calendar-hint"><LocalTime start={start} zone="Europe/Moscow"/> по Москве</p>}
     {mode!=='single'&&<SchedulePlanner key={mode} weekly={mode==='weekly'} data={data} saving={saving}
-      save={body=>save(body)} onNotice={setNotice}/>}
+      save={body=>save<Schedule>(body)} onNotice={setNotice}/>}
+    </>}
     <CriterionError error={problem}/>
-    {notice&&data&&!data.google?.unavailable&&<p className="calendar-success" role="status">{notice}</p>}
+    {notice&&data&&!data.readOnly&&!data.google?.unavailable&&<p className="calendar-success" role="status">{notice}</p>}
     {data&&!data.google?.unavailable&&data.slots.length===0&&<p className="calendar-empty">Опубликованных часов пока нет.</p>}
     {!data?.google?.unavailable&&!!data?.slots.length&&<>
     <div className="calendar-row">
@@ -233,10 +245,10 @@ function Publication() {
       <span className="calendar-hint">Свободно {data.slots.filter(slot=>slot.state==='free').length} из {data.slots.length}</span>
     </div>
     <ul className="calendar-published" aria-label="Опубликованное время">
-      {data.slots.map(slot=><li key={slot.id} data-slot-at={new Date(slot.start).toISOString()} data-state={slot.state}>
+      {data.slots.map(slot=><li key={slot.start} data-slot-at={new Date(slot.start).toISOString()} data-state={slot.state}>
         <LocalTime start={slot.start} zone={bangkok}/>
         <span>{states[slot.state]}{slot.weekly&&' · каждую неделю'}</span>
-        {(slot.state==='free'||slot.state==='busy')&&<button type="button"
+        {!data.readOnly&&slot.id&&(slot.state==='free'||slot.state==='busy')&&<button type="button"
           disabled={saving} onClick={()=>void remove(slot)}
           aria-label={'Снять с публикации '+dateTime(slot.start,bangkok)}>Снять с публикации</button>}
       </li>)}

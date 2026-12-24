@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {bangkokDate,recurringStarts,validException,weeklyValid,type BatchItem,type SchedulePlan} from './availability';
 import {googleMode,googleHours} from './calendar-client';
 import {env} from '../runtime';
-import {activeReviewer} from './admin-access';
+import {activeReviewer,adminRoles,configuredReviewer} from './admin-access';
 import {HttpError} from './app-error';
 import {bookable,conflicts,duration,gap,horizon,localCalendar,type Interval} from './schedule-rules';
 
@@ -180,6 +180,28 @@ export async function visibleSchedule(reviewer:string){
   requireReviewer(reviewer);
   const hours=googleMode()?await googleHours():[];
   return withGoogle(reviewer,schedule(reviewer),hours);
+}
+
+// Only GET can read on behalf of the assigned reviewer. Mutations always
+// authenticate the actor as that reviewer, including preview and withdrawal.
+export async function readSchedule(actor:string){
+  requireCalendar();
+  if(activeReviewer(actor))return visibleSchedule(actor);
+  const requireAdmin=()=>{
+    if(!adminRoles(actor).admin)throw new HttpError(403,'Нет доступа к расписанию консультаций.');
+  };
+  requireAdmin();
+  const reviewer=configuredReviewer();
+  if(!reviewer||!activeReviewer(reviewer))
+    throw new HttpError(503,'Расписание недоступно. Проверьте назначение исполнителя, его права и подтверждение почты.');
+  const view=await visibleSchedule(reviewer);
+  requireAdmin(); // Permissions may have changed during the Google request.
+  return {
+    readOnly:true, now:view.now,
+    plan:{weekly:view.plan.weekly,closedDates:view.plan.closedDates},
+    slots:view.slots.map(({start,state,weekly})=>({start,state,...(weekly?{weekly:true}:{})})),
+    ...('google' in view?{google:{unavailable:view.google.unavailable}}:{}),
+  };
 }
 
 type ScheduleRequest={action:'preview';starts:number[]}|{action:'publish';starts:number[];requestId:string}|

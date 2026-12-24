@@ -71,6 +71,18 @@ async function request(url,who,{server=app,method='GET',body,status=200,headers=
   return {...JSON.parse(raw),http:res.status};
 }
 const schedule=(options={})=>request(admin,actor,options);
+async function assertAdminView(server,who,source){
+  const result=await request(admin,who,{server});
+  assert.ok(Number.isFinite(result.now));
+  // Only public times and their state are needed for this view. In particular
+  // it must not expose slot IDs, client details, meeting links or job counters.
+  assert.deepEqual(result,{
+    http:200,now:result.now,readOnly:true,
+    plan:{weekly:source.plan.weekly,closedDates:source.plan.closedDates},
+    slots:source.slots.map(({start,state,weekly})=>({start,state,...(weekly?{weekly}:{})})),
+    ...(source.google?{google:{unavailable:source.google.unavailable}}:{}),
+  });
+}
 const publish=(start,options={})=>schedule({method:'POST',body:{start,requestId:randomUUID()},...options});
 const unpublish=(id,options={})=>schedule({method:'DELETE',body:{id},...options});
 const submit=order=>request(path(order)+'/review',order.user,{method:'POST',body:{number:1,revision:1,requestId:randomUUID()}});
@@ -468,6 +480,42 @@ async function plannerCases() {
     assert.deepEqual((await get()).slots,[manual]);
     const active=await post(plan);
     assert.equal(active.plan.version,1);
+    // Both configured and delegated administrators see the reviewer's actual
+    // schedule, including busy hours, but cannot prepare or apply changes.
+    db.prepare("INSERT INTO staff_roles(account_id,role) VALUES('operator2','admin')").run();
+    google.busy=[{start:base,end:base+hour}];
+    const occupied=await get();
+    assert.equal(occupied.slots.find(s=>s.start===base).state,'busy');
+    for(const who of ['admin2','operator2']){
+      const tasks=await request('/api/admin/tasks',who,{server});
+      assert.equal(tasks.canViewSlots,true);
+      assert.ok(!tasks.canPublishSlots);
+      await assertAdminView(server,who,occupied);
+      for(const body of [preview,publishHours,{...plan,action:'previewWeekly'},plan,
+        {start:base+day,requestId:randomUUID()}]){
+        await request(admin,who,{server,method:'POST',body,status:403});
+      }
+      await request(admin,who,{server,method:'DELETE',body:{id:manual.id},status:403});
+    }
+    // A grant can be revoked while the request awaits Google's availability.
+    const dispatch=google.dispatch;
+    let revoked=false;
+    google.dispatch=req=>{
+      const result=dispatch(req);
+      if(new URL(req.url).pathname==='/calendar/v3/freeBusy'){
+        db.prepare("DELETE FROM staff_roles WHERE account_id='operator2' AND role='admin'").run();
+        revoked=true;
+      }
+      return result;
+    };
+    try{
+      await request(admin,'operator2',{server,status:403});
+      assert.equal(revoked,true);
+    }finally{google.dispatch=dispatch;}
+    await request(admin,'operator2',{server,status:403});
+    assert.ok(!(await request('/api/admin/tasks','operator2',{server})).canViewSlots);
+    google.busy=[];
+    assert.deepEqual((await get()).slots,active.slots);
     assert.equal((await post(plan)).plan.version,1);
     await post({...plan,weekly:[]},{status:409});
     const [slot,withdraw,move]=active.slots.filter(t=>t.weekly);
@@ -489,7 +537,7 @@ async function plannerCases() {
     const closed={...plan,version:1,closedDates:[date,bangkokDate(manual.start)]};
     const upcoming=await post({...closed,action:'previewWeekly'});
     assert.ok(upcoming.batch.some(item=>item.start===manual.start&&item.state==='withdrawn'));
-    await post(closed);
+    await assertAdminView(server,'admin2',await post(closed));
     assert.ok(!has(await view(order,{server}),manual));
     await book(order,choice(manual),{server,status:409});
     await book(order,choice(slot),{server,status:409});
@@ -503,6 +551,8 @@ async function plannerCases() {
     const current=offers.slots.find(item=>item.start===base);
     const later=offers.slots.find(item=>item.start===move.start);
     await book(order,choice(current),{server});
+    await assertAdminView(server,'admin2',await get());
+    await view(order,{server,who:'admin2',status:denied});
     await remove(current,409);
     assert.equal(google.events.size,1);
     const change=await patch(order,{action:'reschedule',slotId:later.id,version:(await view(order,{server})).version,
@@ -534,11 +584,13 @@ try{
   const first=purchase(),other=purchase({user:'other'});
   const post={method:'POST',body:{start:base,requestId:randomUUID()}};
   for(const who of [owner,...strangers]){
-    await request(admin,who,{status:denied});
+    if(who!=='admin2')await request(admin,who,{status:denied});
     await request(admin,who,{...post,status:denied});
   }
   await publish(base,foreign);
   assert.equal((await schedule()).slots.length,0);
+  assert.equal((await request('/api/admin/tasks',actor)).canPublishSlots,true);
+  await assertAdminView(app,'admin2',await schedule());
   const rounded=Math.floor(now/minute)*minute;
   for(const start of [rounded+day-minute,rounded+14*day+2*minute,base+1])await publish(start,{status:[400,409,422]});
   const drop=await slotAt(rounded+day+5*minute);
@@ -723,6 +775,7 @@ try{
   // Changing the active reviewer role hides both calendars, including on an open page.
   db.prepare("DELETE FROM staff_roles WHERE account_id=?").bind(actor).run();
   await schedule({status:denied});
+  await request(admin,'admin2',{status:503});
   await view(third,{status:denied});
   await book(third,delayed,{status:denied});
   grant();
@@ -731,6 +784,8 @@ try{
   const disabled=await createTestApp({bindings:{...bindings,DATABASE_PATH:file,CRITERION_CALENDAR_MODE:''},fetchMock});
   try{
     await schedule({server:disabled,status:404});
+    await request(admin,'admin2',{server:disabled,status:404});
+    assert.ok(!(await request('/api/admin/tasks','admin2',{server:disabled})).canViewSlots);
     await view(third,{server:disabled,status:404});
     const unchanged=purchase();
     await submit(unchanged);

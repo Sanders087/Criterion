@@ -29,6 +29,25 @@ const reasons:Record<BatchItem['state'],string> = {
   overlap:'Пересечение', added:'Добавлено', closed:'Закрыто', withdrawn:'Снимется с публикации',
 };
 
+export function ScheduleSummary({plan}:{plan:Pick<SchedulePlan,'weekly'|'closedDates'>}) {
+  return <div className="calendar-summary">
+    <p className="calendar-hint"><strong>Только просмотр.</strong> Изменить расписание может назначенный исполнитель.</p>
+    <section>
+      <strong>Недельный график</strong>
+      {plan.weekly.length?<dl>{weekdays.map((day,index)=>{
+        const hours=plan.weekly.filter(row=>row.day===index+1).map(row=>row.from+'–'+row.to).sort();
+        return hours.length?<div key={day}><dt>{day}</dt><dd>{hours.join(', ')}</dd></div>:null;
+      })}</dl>:<p className="calendar-hint">Регулярные часы не заданы.</p>}
+    </section>
+    <section>
+      <strong>Дни без записи</strong>
+      {plan.closedDates.length?<div className="calendar-exceptions">{plan.closedDates.map(date=>
+        <time key={date} dateTime={date}>{closedDay.format(new Date(date+'T00:00:00+07:00'))}</time>
+      )}</div>:<p className="calendar-hint">Исключений нет.</p>}
+    </section>
+  </div>;
+}
+
 function newPeriod():Period {return {from:'10:00',to:'13:00',days:[]};}
 function groupPeriods(ranges:WeeklyRange[]) {
   const groups:Period[]=[];

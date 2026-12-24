@@ -8,9 +8,9 @@ import {createTestApp} from './node-app.mjs';
 
 const moduleName=process.env.PLAYWRIGHT_MODULE||'playwright';
 const {chromium}=await import(isAbsolute(moduleName)||moduleName.startsWith('.')?pathToFileURL(resolve(moduleName)).href:moduleName);
-const owner='client',reviewer='andrey',errors=[],unexpected=[];
+const owner='client',reviewer='andrey',admin='observer',errors=[],unexpected=[];
 const app=await createTestApp({localOrigin:true,
-  bindings:{CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:reviewer,CRITERION_CALENDAR_MODE:'mock'},
+  bindings:{CRITERION_REVIEWER_ID:reviewer,CRITERION_ORDER_OPERATORS:reviewer,CRITERION_ADMIN_IDS:admin,CRITERION_CALENDAR_MODE:'mock'},
   fetchMock:{async dispatch({url}){unexpected.push(new URL(url).origin);throw new Error('No external providers');}},
 });
 const db=app.database(),origin=app.origin;
@@ -174,6 +174,37 @@ async function verifyPlanning(andrey,schedule) {
   assert.deepEqual(saved.plan.closedDates,[closed]);
   await schedule.locator(at(recurring,'10:00')).waitFor();
   assert.equal(await schedule.locator(at(closed,'10:00')).count(),0);
+
+  // Another administrator can inspect the reviewer's schedule from a phone.
+  // Only the reviewer may publish, preview edits or withdraw hours.
+  const viewer=await session(admin,320,'Europe/Moscow');
+  const methods=[];
+  viewer.on('request',req=>{
+    if(new URL(req.url()).pathname===path)methods.push(req.method());
+  });
+  try{
+    await viewer.goto(origin+'/admin?tab=tasks');
+    const panel=viewer.locator('details.consultation-schedule');
+    await panel.locator('summary').filter({hasText:'Время консультаций'}).click();
+    const list=panel.getByRole('list',{name:'Опубликованное время'});
+    await list.locator(at(recurring,'10:00')+'[data-state="free"]').waitFor();
+    const text=await panel.innerText();
+    assert.match(text,/Только просмотр/);
+    assert.match(text,/Недельный график[\s\S]*10:00–13:00/);
+    assert.match(text,/Дни без записи/);
+    assert.ok(await panel.locator('time[datetime="'+closed+'"]').isVisible());
+    assert.equal(await list.locator(at(closed,'10:00')).count(),0);
+    assert.match(await list.locator(at(first,'14:30')).innerText(),/14:30.*15:30/);
+    assert.equal(await panel.locator('input,select,textarea,form').count(),0);
+    assert.equal(await panel.locator('button').count(),1);
+    await fits(viewer,panel);
+    const [refresh]=await Promise.all([
+      viewer.waitForResponse(r=>new URL(r.url()).pathname===path),
+      button(panel,'Обновить расписание').click(),
+    ]);
+    assert.equal((await refresh.json()).readOnly,true);
+    assert.ok(methods.length>=2&&methods.every(method=>method==='GET'));
+  }finally{await viewer.context().close();}
 
   await andrey.setViewportSize({width:1280,height:840});
   await open();
@@ -417,7 +448,7 @@ try{
   await verifyPlanning(andrey,schedule);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unexpected,[]);
-  console.log('Mobile consultation passed: publication, time zones, live booking, rescheduling, cancellation, rebooking, one free move after absence and chat-based review after a second absence with local calendar mock.');
+  console.log('Mobile consultation passed: publication, read-only admin schedule, time zones, live booking, rescheduling, cancellation, rebooking, one free move after absence and chat-based review after a second absence with local calendar mock.');
 }finally{
   try{await browser?.close();}finally{await app.dispose();}
 }

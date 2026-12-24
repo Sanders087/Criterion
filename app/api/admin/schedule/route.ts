@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {apiDefaults,apiRoute,HttpError,json,readBody} from '../../../../lib/criterion/server';
 import {sameOrigin} from '../../../../lib/criterion/request-security';
 import {requireStaff} from '../../../../lib/criterion/admin-access';
-import {changeSchedule,planSchedule,visibleSchedule} from '../../../../lib/criterion/schedule-store';
+import {changeSchedule,planSchedule,readSchedule,visibleSchedule} from '../../../../lib/criterion/schedule-store';
 
 const path='/api/admin/schedule';
 const publish=z.object({start:z.number().int().positive(),requestId:z.string().uuid()}).strict();
@@ -19,7 +19,7 @@ const post=z.union([publish,planning]);
 
 export const GET=apiRoute(path,async()=>{
   const actor=await requireStaff('operator');
-  return json(await visibleSchedule(actor.userId));
+  return json(await readSchedule(actor.userId));
 });
 async function update(req:Request){
   if(!sameOrigin(req)||req.headers.get('sec-fetch-site')==='cross-site')throw new HttpError(403,'Недопустимый источник запроса.');

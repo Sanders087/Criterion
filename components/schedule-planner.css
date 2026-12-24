@@ -2,6 +2,28 @@
   min-height: 52px;
   padding: 12px clamp(12px, 3cqi, 20px);
 }
+.calendar-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 12px;
+  font: 14px/1.5 var(--sans);
+}
+.calendar-summary > p {grid-column: 1 / -1}
+.calendar-summary section {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.calendar-summary dl, .calendar-summary section p, .calendar-exceptions {margin: 8px 0 0}
+.calendar-summary dl > div, .calendar-exceptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.calendar-summary dl > div {justify-content: space-between; padding-block: 4px}
+.calendar-summary dd {margin: 0; font-variant-numeric: tabular-nums}
+.calendar-exceptions {max-height: 180px; overflow: auto}
+.calendar-exceptions time {background: var(--field); padding: 3px 8px; border-radius: 6px}
 .calendar-modes,
 .planner-dates,
 .planner-week {
