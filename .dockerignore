@@ -49,3 +49,4 @@
 **/*.pem
 
 **/client_secret_*.json
+sign/

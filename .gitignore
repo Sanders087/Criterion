@@ -63,3 +63,6 @@ __pycache__/
 
 # Google OAuth Desktop client downloads
 client_secret_*.json
+
+# Private signature originals and reviewer document samples
+/sign/

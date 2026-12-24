@@ -12,7 +12,9 @@ const styles = {
 type Kind = keyof typeof styles;
 const maxBytes=5*1024*1024, maxPages=80;
 const margin=62, top=57, footer=68, labelWidth=148, cellPadding=7;
-const markWidth=205, markHeight=100, markSpace=markHeight+18;
+// Reserve the same space before and after confirmation, without reading a
+// private mark during preview. The full row in the template is 38.6 mm high.
+const markGap=18, rowHeight=112, markSpace=rowHeight+markGap;
 const graphemes=new Intl.Segmenter('ru',{granularity:'grapheme'});
 
 function limit():never {throw new Error('REVIEW_PDF_LIMIT');}
@@ -164,8 +166,13 @@ function draw(pdf:PDFKit.PDFDocument,doc:DocumentText,mark?:Uint8Array) {
     }
     if(mark && index===pages.length-1) {
       const last=page[page.length-1];
-      pdf.image(Buffer.from(mark),margin+width-markWidth,last.y+last.block.height+18,
-        {fit:[markWidth,markHeight],align:'right',valign:'center'});
+      const png=Buffer.from(mark);
+      // The validated IHDR contains the original width and height in pixels.
+      // A wide PNG includes the logo, printed details and stamp as one unit.
+      const fullRow=png.readUInt32BE(16)>=4*png.readUInt32BE(20);
+      const boxWidth=fullRow?width:205;
+      pdf.image(png,margin+width-boxWidth,last.y+last.block.height+markGap,
+        {fit:[boxWidth,fullRow?rowHeight:100],align:fullRow?'center':'right',valign:'center'});
     }
     pdf.lineWidth(0.55).strokeColor('#BBBBBB').moveTo(margin,foot).lineTo(margin+width,foot).stroke();
     pdf.font('regular').fontSize(9).fillColor('#555555');
