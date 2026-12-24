@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
 import {packageById,packageContents} from '../lib/criterion/packages.ts';
@@ -26,8 +27,7 @@ mock.get('https://api.resend.com').intercept({method:'POST',path:'/emails'}).rep
 const app=await createTestApp({
   bindings:{CRITERION_REVIEWER_ID:actor,CRITERION_ADMIN_IDS:'admin2',
     CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator2',
-    AUTH_PUBLIC_URL:origin,RESEND_API_KEY:'synthetic-mail',EMAIL_FROM:'Criterion <mail@example.test>',
-    CRITERION_REVIEW_MARK_BASE64:stamp.toString('base64')},
+    AUTH_PUBLIC_URL:origin,RESEND_API_KEY:'synthetic-mail',EMAIL_FROM:'Criterion <mail@example.test>'},
   fetchMock:{dispatch(req){
     if(req.url!=='https://api.resend.com/emails'||req.method!=='POST')unexpected.push(new URL(req.url).origin);
     return mock.dispatch(req);
@@ -171,6 +171,8 @@ async function denyFiles(order,who,number){
 }
 
 try{
+  const markFile=join(dirname(db.prepare('PRAGMA database_list').first().file),'review-mark.png');
+  writeFileSync(markFile,stamp,{mode:0o600,flag:'wx'});
   for(const id of [owner,actor,...strangers])account(id);
   grant();
   const order=purchase(),docBefore=documentRow(order);
@@ -272,6 +274,7 @@ try{
 
   // A fresh server using a snapshot, without the original stamp or mail settings,
   // must serve the identical archive even after subsequent customer edits.
+  unlinkSync(markFile);
   db.prepare("UPDATE documents SET body=json_set(body,'$.title','PRIVATE_LATER_EDITS') WHERE id=?").bind(order.doc.id).run();
   const snapshotFile=db.prepare('PRAGMA database_list').first().file+'.restored';
   db.prepare('VACUUM INTO ?').bind(snapshotFile).run();

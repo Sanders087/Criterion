@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import {readFileSync,statSync} from 'node:fs';
-import {join} from 'node:path';
+import {closeSync,constants,fstatSync,lstatSync,openSync,readFileSync,readSync,statSync} from 'node:fs';
+import {dirname,isAbsolute,join} from 'node:path';
 import {crc32,inflateSync} from 'node:zlib';
 
 const pngHeader=Buffer.from('89504e470d0a1a0a','hex');
@@ -12,19 +12,59 @@ function requireValid(value:unknown):asserts value {
   if(!value)throw new Error('REVIEW_MARK_INVALID');
 }
 
+// One fixed, private filename next to the database. Only absence permits
+// the legacy environment secret, never a broken or unreadable upload.
+function fileSource() {
+  const database=process.env.DATABASE_PATH;
+  if(!database||!isAbsolute(database))return;
+  const folder=dirname(database),file=join(folder,'review-mark.png');
+  const info=lstatSync(file,{throwIfNoEntry:false});
+  if(!info)return;
+  requireValid(lstatSync(folder).isDirectory()&&info.isFile()&&info.nlink===1);
+  requireValid(info.size>0&&info.size<=maxBytes);
+  if(process.platform!=='win32') {
+    requireValid(info.uid===process.getuid?.()&&(info.mode&0o077)===0&&(info.mode&0o400)!==0);
+  }
+  const key=[file,info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs].join(':');
+  return {key,read:()=>{
+    const fd=openSync(file,constants.O_RDONLY|(constants.O_NONBLOCK??0)|(constants.O_NOFOLLOW??0));
+    try {
+      const check=()=>{
+        const current=fstatSync(fd);
+        requireValid(current.isFile()&&current.nlink===1&&current.dev===info.dev&&current.ino===info.ino&&
+          current.size===info.size&&current.mtimeMs===info.mtimeMs&&current.ctimeMs===info.ctimeMs);
+      };
+      check();
+      const bytes=Buffer.alloc(info.size);
+      for(let offset=0;offset<bytes.length;){
+        const count=readSync(fd,bytes,offset,bytes.length-offset,null);
+        requireValid(count>0);
+        offset+=count;
+      }
+      check();
+      return bytes;
+    } finally {closeSync(fd);}
+  }};
+}
+
 function source(isTest:boolean) {
   if(isTest===true) {
     const file=join(process.cwd(),'tests','fixtures','review-test.png');
     requireValid(statSync(file).size<=maxBytes);
-    return readFileSync(file);
+    return {key:'',read:()=>readFileSync(file)};
   }
   requireValid(isTest===false);
+  const upload=fileSource();
+  if(upload)return upload;
   const encoded=process.env.CRITERION_REVIEW_MARK_BASE64;
-  requireValid(encoded && encoded.length<=4*Math.ceil(maxBytes/3));
-  const png=Buffer.from(encoded,'base64');
-  // Node's Base64 decoder otherwise tolerates bad padding and stray characters.
-  requireValid(png.toString('base64')===encoded);
-  return png;
+  if(!encoded)return;
+  requireValid(encoded.length<=4*Math.ceil(maxBytes/3));
+  return {key:createHash('sha256').update(encoded).digest('hex'),read:()=>{
+    const png=Buffer.from(encoded,'base64');
+    // Node's Base64 decoder otherwise tolerates bad padding and stray characters.
+    requireValid(png.toString('base64')===encoded);
+    return png;
+  }};
 }
 
 function paeth(left:number,up:number,diagonal:number) {
@@ -110,27 +150,24 @@ export type ReviewMarkStatus='ready'|'missing'|'invalid';
 
 // Availability is requested on every workspace load. Decode a given PNG once,
 // but revalidate the actual source on every issue and after secret rotation.
-// Only a digest and the result are retained. The test file never uses this cache.
-let cached:{digest:string;status:ReviewMarkStatus}|undefined;
+// Cache only successful validation and metadata, never image bytes or I/O errors.
+let readyKey:string|undefined;
 export function reviewMarkStatus(isTest:boolean):ReviewMarkStatus {
-  const encoded=isTest?undefined:process.env.CRITERION_REVIEW_MARK_BASE64;
-  let digest:string|undefined;
-  if(!isTest){
-    if(!encoded)return 'missing';
-    if(encoded.length>4*Math.ceil(maxBytes/3))return 'invalid';
-    digest=createHash('sha256').update(encoded).digest('hex');
-    if(cached?.digest===digest)return cached.status;
-  }
-  let status:ReviewMarkStatus;
-  try {reviewMark(isTest);status='ready';}
-  catch {status='invalid';}
-  if(digest)cached={digest,status};
-  return status;
+  try {
+    const input=source(isTest);
+    if(!input)return 'missing';
+    if(!isTest&&input.key===readyKey)return 'ready';
+    validate(input.read());
+    if(!isTest)readyKey=input.key;
+    return 'ready';
+  } catch {return 'invalid';}
 }
 
 export function reviewMark(isTest:boolean):Uint8Array {
   try {
-    return validate(source(isTest));
+    const input=source(isTest);
+    requireValid(input);
+    return validate(input.read());
   } catch {
     // Never expose the secret, filesystem details or decompressor diagnostics.
     throw new Error('REVIEW_MARK_INVALID');

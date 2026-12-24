@@ -132,7 +132,7 @@ export function AdminSettings() {
       {state&&draft&&<><p>{draft.version?'Опубликована версия '+draft.version:'Действуют настройки из переменных запуска'}. Изменения применяются к новым заказам.</p>
         <div role="status">
           <p><strong>Печать и подпись</strong> · {markReady?'PNG проверен':state.config.markStatus==='missing'?'изображение не настроено':'ошибка проверки PNG'}</p>
-          {!markReady&&<p>Продажа видеоразбора и консультации приостановлена. Добавьте прозрачный PNG в секрет запуска <code>CRITERION_<wbr/>REVIEW_<wbr/>MARK_<wbr/>BASE64</code> и перезапустите приложение. Для тестовых заказов используется образец.</p>}
+          {!markReady&&<p>Продажа видеоразбора и консультации приостановлена. Загрузите прозрачный PNG в <code>/data/review-mark.png</code> и перезапустите приложение. Для тестовых заказов используется образец.</p>}
         </div>
         {!markReady&&<button type="button" className="text-button" disabled={busy} onClick={refreshReadiness}>Проверить ещё раз</button>}
         <fieldset disabled={busy}><legend>Дополнительные пакеты</legend>

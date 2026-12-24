@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,linkSync,mkdtempSync,mkdirSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {crc32,deflateSync} from 'node:zlib';
@@ -53,6 +53,65 @@ test('sale readiness tracks mark changes, validates the PNG and keeps the test f
     delete process.env.CRITERION_REVIEW_MARK_BASE64;
     assert.equal(reviewMarkStatus(false),'missing');
   } finally {process.env=env;}
+});
+
+test('private upload overrides Base64, tracks replacements and never signs test orders',t=>{
+  const root=mkdtempSync(join(tmpdir(),'criterion-mark-')),file=join(root,'review-mark.png');
+  const env=process.env;
+  t.after(()=>{process.env=env;rmSync(root,{force:true,recursive:true});});
+  process.env={NODE_ENV:'test',DATABASE_PATH:join(root,'criterion.sqlite')};
+  const demo=reviewMark(true);
+  assert.equal(reviewMarkStatus(false),'missing');
+  writeFileSync(file,valid,{mode:0o600});
+  assert.equal(reviewMarkStatus(false),'ready');
+  assert.deepEqual(reviewMark(false),valid);
+  assert.notDeepEqual(demo,valid);
+  assert.deepEqual(reviewMark(true),demo);
+  process.env.CRITERION_REVIEW_MARK_BASE64='broken';
+  assert.equal(reviewMarkStatus(false),'ready');
+  assert.deepEqual(reviewMark(false),valid);
+  process.env.CRITERION_REVIEW_MARK_BASE64=valid.toString('base64');
+  for(const bad of [Buffer.alloc(0),Buffer.from('bad'),Buffer.alloc(2*1024*1024+1)]){
+    writeFileSync(file,bad);
+    assert.equal(reviewMarkStatus(false),'invalid');
+    assert.throws(()=>reviewMark(false),error);
+    assert.deepEqual(reviewMark(true),demo);
+  }
+  unlinkSync(file);
+  assert.equal(reviewMarkStatus(false),'ready');
+  assert.deepEqual(reviewMark(false),valid);
+  delete process.env.CRITERION_REVIEW_MARK_BASE64;
+  assert.equal(reviewMarkStatus(false),'missing');
+});
+
+test('unsafe file types and permissions block signing even with a valid legacy mark',t=>{
+  const root=mkdtempSync(join(tmpdir(),'criterion-mark-')),file=join(root,'review-mark.png');
+  const env=process.env,target=join(root,'other.png');
+  t.after(()=>{process.env=env;rmSync(root,{force:true,recursive:true});});
+  process.env={NODE_ENV:'test',DATABASE_PATH:join(root,'test.sqlite'),CRITERION_REVIEW_MARK_BASE64:valid.toString('base64')};
+  const invalid=()=>{
+    assert.equal(reviewMarkStatus(false),'invalid');
+    assert.throws(()=>reviewMark(false),error);
+  };
+  writeFileSync(target,valid,{mode:0o600});
+  linkSync(target,file);
+  invalid();
+  unlinkSync(file);
+  if(process.platform!=='win32'){
+    symlinkSync(target,file);
+    invalid();
+    unlinkSync(target);
+    invalid();
+    unlinkSync(file);
+    writeFileSync(file,valid);
+    chmodSync(file,0o644);
+    invalid();
+    chmodSync(file,0o600);
+    assert.equal(reviewMarkStatus(false),'ready');
+    unlinkSync(file);
+  }
+  mkdirSync(file);
+  invalid();
 });
 
 test('the test fixture never falls back to a real mark, production never falls back to the fixture',t=>{

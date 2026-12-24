@@ -1,4 +1,4 @@
-"""Prepare only the SQLite mount, then run both services without root privileges."""
+"""Prepare private storage, then run both services without root privileges."""
 import os
 import sys
 import json
@@ -6,6 +6,37 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
+
+def prepare_review_mark(root):
+    # An Amvera Data upload may belong to root. Never follow a link or
+    # change permissions by pathname after inspecting the uploaded file.
+    try:
+        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            name = "review-mark.png"
+            original = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
+                return
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            try:
+                current = os.fstat(fd)
+                if not os.path.samestat(original, current) or current.st_nlink != 1:
+                    return
+                # Full PNG validation remains in the site, before issuance.
+                if not 33 <= current.st_size <= 2 * 1024 * 1024:
+                    return
+                if os.read(fd, 16) != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+                    return
+                os.fchmod(fd, 0o600)
+                os.fchown(fd, 10001, 10001)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+    except OSError:
+        # A missing or unreadable mark must not block unrelated services.
+        return
+
 
 def permissions(path):
     try:
@@ -79,6 +110,7 @@ try:
             if path.exists():
                 os.chown(path, 10001, 10001)
                 os.chmod(path, 0o600)
+        prepare_review_mark(root)
         os.setgroups([])
         os.setgid(10001)
         os.setuid(10001)

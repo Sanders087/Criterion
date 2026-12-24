@@ -46,6 +46,7 @@ try {
     throw new Error('Container not ready: ' + docker(['logs', name], false).stderr);
   }
   await ready();
+  docker(['exec', name, 'test', '!', '-e', '/data/review-mark.png']);
   const rawLogs=docker(['logs',name]);
   const events=(rawLogs.stdout+'\n'+rawLogs.stderr).split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
   const bootstrap = events.find(e => e.event === 'storage.entrypoint' && e.phase === 'before_permissions');
@@ -90,9 +91,22 @@ try {
   const original = docker(['logs',name]);
   docker(['rm',name]);
   created = false;
+  // Simulate a root-owned upload to the persistent volume between deployments.
+  const fixture = fileURLToPath(new URL('./fixtures/review-test.png', import.meta.url));
+  assert.equal(docker(['run', '--rm', '--network', 'none', '--read-only', '--user', '0:0',
+    '--mount', 'type=volume,source=' + volume + ',target=/data',
+    '--mount', 'type=bind,source=' + fixture + ',target=/fixture.png,readonly',
+    '--entrypoint', '/bin/sh', image, '-ec',
+    'cp /fixture.png /data/review-mark.png && chmod 640 /data/review-mark.png && stat -c %u:%g:%a /data/review-mark.png'
+  ]).stdout.trim(), '0:0:640');
   launch();
   created = true;
   await ready();
+  assert.equal(docker(['exec', name, 'stat', '-c', '%u:%g:%a', '/data/review-mark.png']).stdout.trim(), '10001:10001:600');
+  docker(['exec', name, 'node', '-e', `
+    const read = require('node:fs').readFileSync;
+    require('node:assert/strict').ok(read('/data/review-mark.png').equals(read('/app/tests/fixtures/review-test.png')));
+  `]);
   console.log(docker(['exec', name, 'node', '/app/tests/container-client.mjs', '--persisted']).stdout.trim());
   docker(['stop', '--time', '15', name]);
   assert.equal(docker(['inspect', '--format', '{{.State.ExitCode}}', name]).stdout.trim(), '0');

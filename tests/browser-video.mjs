@@ -315,7 +315,9 @@ async function receive(client,order,clip){
   }finally{await file.delete();}
   await fits(client);
   assert.equal(client.url(),startURL);
-  assert.equal(client.context().pages().length,1);
+  // Edge exposes its built-in download hub as a Playwright page.
+  const tabs=client.context().pages().filter(page=>page.url()!=='edge://downloads-hub/');
+  assert.ok(tabs.length===1&&tabs[0]===client,'Downloading a video must not open another tab');
 }
 
 try{
