@@ -340,6 +340,30 @@ export const reviewCorrections=sqliteTable('review_corrections',{
   uniqueIndex('review_correction_request').on(t.orderId,t.requestId),
   foreignKey({columns:[t.orderId,t.number],foreignColumns:[reviewIssues.orderId,reviewIssues.number]}).onDelete('cascade')]);
 
+export const calendarProbes=sqliteTable('calendar_probes',{
+  id:integer('id').primaryKey(),
+  calendarHash:text('calendar_hash').notNull(),
+  eventId:text('event_id').notNull(),
+  startAt:integer('start_at').notNull(),
+  targetAt:integer('target_at').notNull(),
+  lease:text('lease').notNull(),
+  leaseUntil:integer('lease_until').notNull(),
+});
+
+export const consultationPlans=sqliteTable('consultation_plans',{
+  reviewerId:text('reviewer_id').primaryKey(),
+  version:integer('version').notNull(),
+  weekly:text('weekly').notNull(),
+  closedDates:text('closed_dates').notNull(),
+});
+
+export const consultationBatches=sqliteTable('consultation_batches',{
+  reviewerId:text('reviewer_id').notNull(),
+  requestId:text('request_id').notNull(),
+  result:text('result').notNull(),
+  createdAt:integer('created_at').notNull(),
+},t=>[primaryKey({columns:[t.reviewerId,t.requestId]})]);
+
 // Instants use UTC milliseconds. A withdrawn publication retains its retry key.
 export const consultationSlots=sqliteTable('consultation_slots',{
   id:text('id').primaryKey(),

@@ -5,9 +5,10 @@ export const systemNames = {
   resend: 'Почта',
   bank: 'Т-Банк',
   paymentGateway: 'Платёжный шлюз',
+  googleCalendar: 'Google Calendar и Meet',
   all: 'Весь цикл',
 } as const;
 
 export type SystemTest = keyof typeof systemNames;
 export type CheckStep = { label: string; status: 'passed' | 'failed' | 'skipped'; detail: string };
-export type CheckReport = { target: SystemTest; checkedAt: string; steps: CheckStep[] };
+export type CheckReport = { target: SystemTest; checkedAt: string; steps: CheckStep[]; reviewerReady?:boolean };

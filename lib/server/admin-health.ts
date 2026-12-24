@@ -1,5 +1,7 @@
 import { systemNames, type CheckReport, type CheckStep, type SystemTest } from '../criterion/admin-health-types';
 import { runCheckoutProbe } from '../criterion/admin-checkout-probe';
+import {runGoogleProbe} from '../criterion/google-probe';
+import {hasFulfillmentOperator} from '../criterion/admin-access';
 import { mailReady, type MailConfig } from '../criterion/mail';
 import { testPrivacySample } from '../criterion/privacy-sample';
 import type { PrivacyEnv } from '../criterion/privacy-detector';
@@ -8,7 +10,7 @@ import { env } from '../runtime';
 import { aiContentEnabled, approvedModel } from '../criterion/ai-policy';
 import { sqliteHealth, readProbeJson } from './health';
 
-type Service = Exclude<SystemTest,'all'>;
+type Service = Exclude<SystemTest,'all'|'googleCalendar'>;
 type Result = Pick<CheckStep,'status'|'detail'>;
 const passed = (detail:string):Result => ({status:'passed',detail});
 const failed = (detail:string):Result => ({status:'failed',detail});
@@ -96,11 +98,18 @@ async function checkStep(service: Service): Promise<CheckStep> {
 }
 
 export async function runSystemTest(target: SystemTest, actorId: string): Promise<CheckReport> {
-  const services = target==='all' ? Object.keys(systemNames).filter((key): key is Service=>key!=='all') : [target];
+  const services = Object.keys(systemNames).filter((key): key is Service=>
+    key!=='all' && key!=='googleCalendar' && (target==='all'||target===key));
   const steps = await Promise.all(services.map(checkStep));
+  const calendar=target==='googleCalendar'||target==='all';
+  if(calendar){
+    try { steps.push(...await runGoogleProbe()); }
+    catch { steps.push({label:systemNames.googleCalendar,...failed('Проверка календаря прервалась. Проверьте подключение и повторите тест.')}); }
+  }
   if (target==='all') {
     try { steps.push(...await runCheckoutProbe(actorId)); }
     catch { steps.push({label:'Цикл тестового заказа',...failed('Не удалось завершить проверку заказа и выдачи видео.')}); }
   }
-  return {target, checkedAt:new Date().toISOString(), steps};
+  return {target, checkedAt:new Date().toISOString(), steps,
+    ...(calendar?{reviewerReady:hasFulfillmentOperator()}:{})};
 }

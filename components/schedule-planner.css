@@ -1,0 +1,180 @@
+.staff-main details.consultation-schedule > summary {
+  min-height: 52px;
+  padding: 12px clamp(12px, 3cqi, 20px);
+}
+.calendar-modes,
+.planner-dates,
+.planner-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.calendar-modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--field);
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 12px;
+}
+.calendar-modes button,
+.planner-week button,
+.planner-dates button {
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 500 14px/1.35 var(--sans);
+  color: var(--muted);
+  background: var(--field);
+}
+.calendar-modes button {background: none; border-color: transparent}
+.calendar-modes button[aria-pressed=true],
+.planner-week button[aria-pressed=true],
+.planner-dates button[aria-pressed=true] {
+  border-color: var(--accent);
+  background: var(--panel-raised);
+  color: var(--accent-light);
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+.calendar-modes button:hover:not(:disabled),
+.planner-week button:hover:not(:disabled),
+.planner-dates button:hover:not(:disabled) {
+  border-color: var(--accent-light);
+  color: var(--ink);
+}
+.planner-dates button {
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  padding: 8px 0;
+  font-size: 12px;
+}
+.planner-dates button strong {color: var(--ink); font-size: 13px; font-weight: 500}
+.planner-dates button[aria-pressed=true] strong {color: var(--accent-light)}
+.planner-dates button[disabled] {text-decoration: line-through}
+.planner-fields,
+.planner-period,
+.planner-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 10px;
+}
+fieldset.planner-fields {margin: 0; border: 0; padding: 0; gap: 18px}
+.planner-period, .planner-preview {
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 10px;
+}
+.planner-heading,
+.planner-actions,
+.planner-chips,
+.planner-chip,
+.planner-link,
+.planner-preview > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.planner-heading,
+.planner-chips {flex-wrap: wrap; row-gap: 4px}
+.planner-heading strong {margin-right: auto}
+.planner-fields strong {font-weight: 500}
+.planner-link {
+  min-height: 44px;
+  padding: 0 4px;
+  gap: 5px;
+  color: var(--accent-light);
+  font-size: 13px;
+}
+.planner-link:hover {text-decoration: underline}
+.planner-times,
+.planner-add-date {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px;
+}
+.planner-times label {min-width: 0}
+.planner-add-date {grid-template-columns: minmax(0, 1fr) auto}
+.staff-main .schedule-planner input:is([type=time],[type=date]),
+.staff-main .consultation-schedule input[type=datetime-local] {
+  min-width: 0;
+  font-size: 16px;
+  min-height: 44px;
+  padding-inline: 8px;
+}
+.planner-times .calendar-refresh {
+  color: var(--accent-light);
+  align-self: end;
+}
+.planner-preview > strong {color: var(--accent-light)}
+.planner-preview ul {
+  max-height: 264px;
+  overflow: auto;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.planner-preview li {
+  display: grid;
+  grid-template-columns: minmax(130px, .34fr) minmax(0, 1fr);
+  align-items: baseline;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  gap: 8px;
+}
+.planner-preview li strong::first-letter {text-transform: uppercase}
+.planner-chip {
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+}
+.planner-chip time {font-weight: 500; font-variant-numeric: tabular-nums}
+button.planner-chip {min-height: 44px; color: var(--accent-light)}
+.planner-chip:is([data-result=available],[data-result=added]) {color: var(--green)}
+.planner-chip:is([data-result=withdrawn],[data-result=overlap]) {color: #f1c991}
+.planner-actions {justify-content: flex-end}
+.op-queue .schedule-planner .button {white-space: normal; min-height: 44px}
+@container (min-width: 720px) {
+  .planner-period {
+    grid-template-columns: minmax(320px, .85fr) minmax(320px, 1.15fr);
+    gap: 12px 24px;
+    align-items: end;
+  }
+  .planner-period:has(.planner-week) .calendar-hint {grid-column: 1 / -1}
+  .planner-period:not(:has(.planner-week)) .calendar-hint {align-self: center}
+  .planner-add-date {justify-self: start}
+}
+@container (max-width: 480px) {
+  .planner-preview li,
+  .planner-add-date {grid-template-columns: minmax(0, 1fr)}
+  .planner-actions .button {width: 100%}
+  .calendar-modes {gap: 2px}
+  .calendar-modes button {font-size: 13px}
+  .planner-dates, .planner-week {gap: 4px}
+  .planner-times {gap: 5px}
+  .planner-period {padding: 8px}
+  .planner-heading {gap: 2px 6px}
+}
+@container (max-width: 390px) {
+  .planner-dates, .planner-week {grid-template-columns: repeat(4, minmax(0, 1fr))}
+  .planner-dates button {padding: 5px 0}
+  .planner-heading strong {flex-basis: 100%}
+  .staff-main .schedule-planner input[type=time] {padding-inline: 4px}
+}
+@container (max-width: 350px) {
+  .planner-times {grid-template-columns: minmax(0, 1fr) auto}
+  .planner-times label {
+    display: grid;
+    grid-template-columns: 2em minmax(0, 1fr);
+    align-items: center;
+    grid-column: 1;
+  }
+  .planner-times .calendar-refresh {grid-row: 1 / 3; grid-column: 2; align-self: center}
+}

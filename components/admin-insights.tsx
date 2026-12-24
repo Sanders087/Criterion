@@ -24,7 +24,7 @@ export async function ServiceHealth() {
   const health=await integrationHealth(), gauges=monitoringGauges();
   const names:Record<string,string>=systemNames;
   const direct=process.env.TBANK_TRANSPORT==='direct';
-  return <section><header className="admin-head"><div><h1>Состояние сервисов</h1><p>Внешние интеграции показывают результат последних рабочих запросов. Время московское.</p></div><a className="button secondary" href="/admin?tab=health">Обновить</a></header>
+  return <section><header className="admin-head"><div><h1>Состояние систем</h1><p>Внешние интеграции показывают результат последних рабочих запросов. Время московское.</p></div><a className="button secondary" href="/admin?tab=health">Обновить</a></header>
     <AdminHealthTest />
     <div className="admin-card admin-table-wrap"><table className="admin-table"><thead><tr><th>Сервис</th><th>Состояние</th><th>Последняя проверка</th></tr></thead><tbody>{Object.entries(health).map(([key,s])=><tr key={key}><th>{names[key]}</th>
     <td>{key==='paymentGateway'&&direct?'Используется прямое соединение':!s.configured?'Не настроен':s.functional===true?'Работает':s.functional===false||s.reachable===false?'Ошибка':'Нет свежих данных'}</td><td>{s.lastCheckedAt?date(s.lastCheckedAt):'—'}</td></tr>)}</tbody></table></div>

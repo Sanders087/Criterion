@@ -11,7 +11,7 @@ import {reviewAccess} from './order-review';
 import type {BookingMethod} from './packages';
 import {getServiceOrder,presentOrder} from './service-orders';
 import {appointmentRights,bookable,conflicts,duration,gap} from './schedule-rules';
-import {occupied,requireCalendar,schedule} from './schedule-store';
+import {occupied,requireCalendar,resolveSlot,schedule} from './schedule-store';
 
 type Choice={version?:number;slotId:string;zone:string;method:BookingMethod;requestId:string};
 type Reservation=Omit<Choice,'version'> & {start:number;eventId:string;status:'pending'|'scheduled'|'completed'};
@@ -94,8 +94,7 @@ function reserve(id:string,actor:string,choice:Choice){
     if(db.prepare('SELECT 1 FROM consultation_changes WHERE order_id=? AND booking_request=?')
       .bind(id,choice.requestId).first())throw conflict();
     const now=Date.now();
-    const slot=db.prepare(`SELECT start_at AS start FROM consultation_slots
-      WHERE id=? AND reviewer_id=? AND removed_at IS NULL`).bind(choice.slotId,reviewer).first<{start:number}>();
+    const slot=resolveSlot(reviewer,choice.slotId,now);
     if(!slot||!bookable(slot.start,now)||conflicts(slot.start,occupied(slot.start,slot.start)))throw conflict();
     db.prepare(`INSERT INTO consultation_bookings(order_id,slot_id,start_at,zone,method,request_id,event_id,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,'pending',?,?)`).bind(id,choice.slotId,slot.start,choice.zone,choice.method,choice.requestId,
@@ -244,8 +243,7 @@ export async function changeConsultation(id:string,actor:string,input:Change){
     }
     let next:number|null=null;
     if(slotId){
-      const slot=db.prepare(`SELECT start_at AS start FROM consultation_slots
-        WHERE id=? AND reviewer_id=? AND removed_at IS NULL`).bind(slotId,scope.reviewer).first<{start:number}>();
+      const slot=resolveSlot(scope.reviewer,slotId,now);
       if(!slot||slot.start===current.start||!bookable(slot.start,now)
           ||conflicts(slot.start,occupied(slot.start,slot.start,id,current.eventId)))throw conflict();
       next=slot.start;

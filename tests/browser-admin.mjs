@@ -5,6 +5,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { demoContract } from '../lib/criterion/domain.ts';
 import { createTestApp } from './node-app.mjs';
+import { bindingsGoogle, calendarFake } from './google-fixture.mjs';
 
 const moduleName=process.env.PLAYWRIGHT_MODULE || 'playwright';
 const {chromium}=await import(isAbsolute(moduleName) || moduleName.startsWith('.') ? pathToFileURL(resolve(moduleName)).href : moduleName);
@@ -276,7 +277,9 @@ async function testVideoPurchase(admin,customer,fixture) {
   assert.deepEqual(bankRequests,[]);
 }
 try {
-  app=await createTestApp({localOrigin:true,bindings:{
+  const google=calendarFake();
+  app=await createTestApp({localOrigin:true,fetchMock:google,bindings:{
+    ...bindingsGoogle,
     CRITERION_REVIEW_MARK_BASE64:readFileSync(new URL('./fixtures/review-test.png',import.meta.url),'base64'),
     CRITERION_REVIEWER_ID:'admin', CRITERION_ADMIN_IDS:'admin', CRITERION_SUPPORT_IDS:'support', CRITERION_ORDER_OPERATORS:'operator',
   }});
@@ -583,15 +586,35 @@ try {
   await page.getByText('Опубликована версия 1.').waitFor();
   await page.reload();
   await page.getByText('1. Предмет тестового договора',{exact:true}).waitFor();
-  await tab(page,'Состояние сервисов');
-  await page.getByRole('heading',{name:'Состояние сервисов'}).waitFor();
-  await page.getByRole('combobox',{name:/Система/}).selectOption({label:'Весь цикл'});
-  await page.getByRole('button',{name:'Тест',exact:true}).click();
+  await tab(page,'Состояние систем');
+  await page.getByRole('heading',{name:'Состояние систем'}).waitFor();
+  const picker=page.getByRole('combobox',{name:/Система/});
+  const run=page.getByRole('button',{name:'Тест',exact:true});
   const outcome=page.getByRole('table',{name:/Результаты проверки/});
+  const insertions=()=>google.requests.filter(r=>r.method==='POST'&&new URL(r.url).pathname.endsWith('/events')).length;
+  await page.setViewportSize({width:360,height:800});
+  await picker.selectOption({label:'Google Calendar и Meet'});
+  await fits(page);
+  assert.equal(insertions(),0,'Selecting the system must not create an appointment');
+  await run.click();
+  for(const name of ['Авторизация Google','Занятость календаря','Создание тестовой встречи','Ссылка Google Meet',
+    'Перенос встречи','Удаление тестовой встречи']){
+    const row=outcome.getByRole('row').filter({has:page.getByRole('rowheader',{name,exact:true})});
+    await row.getByRole('cell',{name:'Пройдено',exact:true}).waitFor();
+  }
+  assert.equal(insertions(),1);
+  assert.equal(google.events.size,0);
+  assert.doesNotMatch(await outcome.innerText(),/FAKE_CALENDAR|meet\.google\.com|@example\.test/);
+  await fits(page);
+  await picker.selectOption({label:'Весь цикл'});
+  await outcome.waitFor({state:'hidden'});
+  await run.click();
   for(const name of ['Создание тестового заказа','Тестовая оплата','Выдача видео','Получение видео клиентом']){
     const row=outcome.getByRole('row').filter({has:page.getByRole('rowheader',{name,exact:true})});
     await row.getByRole('cell',{name:'Пройдено',exact:true}).waitFor();
   }
+  assert.equal(insertions(),2);
+  assert.equal(google.events.size,0);
   await page.setViewportSize({width:390,height:820});
   await fits(page);
   await tab(page,'Журнал действий');

@@ -2,6 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {changeText,simulateNotice} from '../lib/criterion/consultation-notices.ts';
 import {appointmentRights,bookable,changeRights,conflicts,duration,gap,notice,horizon,localCalendar,validZone} from '../lib/criterion/schedule-rules.ts';
+import {bangkokDate,dayMs,intervalStarts,recurringStarts,validException,weeklyValid} from '../lib/criterion/availability.ts';
+
+test('Bangkok intervals yield complete meetings with a 30-minute break and no phantom dates',()=>{
+  const date='2027-01-04';
+  const first=Date.parse('2027-01-04T03:00:00Z');
+  assert.deepEqual(intervalStarts(date,'10:00','12:30'),[first,first+duration+gap]);
+  assert.deepEqual(intervalStarts(date,'10:00','12:29'),[first]);
+  assert.deepEqual(intervalStarts(date,'23:00','24:00'),[Date.parse('2027-01-04T16:00:00Z')]);
+  assert.equal(bangkokDate(first-10*duration),'2027-01-04');
+  assert.equal(bangkokDate(first-10*duration-1),'2027-01-03');
+  for(const [from,to] of [['22:00','00:30'],['25:30','23:30'],['1:00','10:00'],['10:00','10:59']])
+    assert.deepEqual(intervalStarts(date,from,to),[]);
+  for(const bad of ['2027-02-29','2027-04-31','2027-4-1','2027-13-01','2027-01-04T00:00']){
+    assert.deepEqual(intervalStarts(bad,'10:00','11:00'),[]);
+    assert.equal(validException(bad,first),false);
+  }
+  assert.equal(validException(date,first),true);
+  assert.equal(validException(bangkokDate(first+365*dayMs),first),true);
+  assert.equal(validException(bangkokDate(first+366*dayMs),first),false);
+  assert.equal(validException(bangkokDate(first-dayMs),first),false);
+});
+
+test('The weekly window rolls without manual edits and enforces the break even across midnight',()=>{
+  const monday={day:1,from:'10:00',to:'11:00'};
+  const first=Date.parse('2027-01-04T10:00:00+07:00');
+  assert.deepEqual(recurringStarts([monday],first-notice),[first,first+7*dayMs]);
+  assert.deepEqual(recurringStarts([monday],first-notice+1),[first+7*dayMs]);
+  assert.deepEqual(recurringStarts([monday],first),[first+7*dayMs,first+14*dayMs]);
+  assert.equal(weeklyValid([]),true);
+  assert.equal(weeklyValid([monday,monday]),false);
+  assert.equal(weeklyValid([monday,{day:1,from:'11:29',to:'12:30'}]),false);
+  assert.equal(weeklyValid([{day:1,from:'11:30',to:'12:30'},monday]),true);
+  assert.equal(weeklyValid([{day:1,from:'09:00',to:'11:00'},monday]),false);
+  assert.equal(weeklyValid([{day:7,from:'23:00',to:'24:00'},{day:1,from:'00:29',to:'01:29'}]),false);
+  assert.equal(weeklyValid([{day:7,from:'23:00',to:'24:00'},{day:1,from:'00:30',to:'01:30'}]),true);
+});
 
 test('Consultation limits use elapsed UTC time, including the exact first and last minute',()=>{
   const now=Date.parse('2027-03-13T18:00:00Z');

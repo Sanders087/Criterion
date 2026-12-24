@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createTestApp } from './node-app.mjs';
+import { bindingsGoogle, calendarFake } from './google-fixture.mjs';
 
 const origin = 'https://criterion.test';
 const endpoint = origin + '/api/admin/health/test';
@@ -94,6 +95,7 @@ async function report(target,actor='admin',instance=app) {
   assert.equal(response.status,200,JSON.stringify(value));
   assert.match(response.headers.get('cache-control'),/no-store/);
   assert.equal(value.target,target);
+  if(target==='googleCalendar'||target==='all')assert.equal(value.reviewerReady,false);
   assert.ok(Number.isFinite(Date.parse(value.checkedAt)));
   assert.ok(value.steps.length>=1);
   for (const secret of [privateText,modelKey,mailKey,password,piiToken]) assert.ok(!JSON.stringify(value).includes(secret));
@@ -106,7 +108,7 @@ try {
   const page = await request(app,undefined,{url:origin+'/admin?tab=health',method:'GET'});
   const html = await page.text();
   assert.equal(page.status,200);
-  assert.match(html,/<select[^>]*>[\s\S]*?<option value="all">Весь цикл<\/option><\/select>/);
+  assert.match(html,/<option value="googleCalendar">Google Calendar и Meet<\/option>[\s\S]*?<option value="all">Весь цикл<\/option><\/select>/);
   assert.match(html,/>Тест<\/button>/);
   assert.ok(calls.every(call=>call.url==='http://127.0.0.1:8100/health'));
   calls.length=0;
@@ -122,7 +124,7 @@ try {
   assert.equal(calls.length,0);
 
   const all = await report('all');
-  assert.deepEqual(all.map(s=>s.status),['passed','passed','passed','skipped','passed','passed','passed','passed','passed','passed'],JSON.stringify(all));
+  assert.deepEqual(all.map(s=>s.status),['passed','passed','passed','skipped','passed','passed','skipped','passed','passed','passed','passed'],JSON.stringify(all));
   assert.match(all[3].detail,/отправку/);
   assert.deepEqual(calls.map(c=>c.url).sort(),['http://127.0.0.1:8100/analyze',modelUrl,mailUrl,gatewayUrl+'bank/CheckOrder',gatewayUrl+'health'].sort());
   for (const table of ['payment_orders','documents','order_video_uploads','order_video_chunks']) {
@@ -153,8 +155,206 @@ try {
   seed(direct,['admin']);
   const before = calls.length;
   const all = await report('all','admin',direct);
-  assert.deepEqual(all.map(s=>s.status),['passed','skipped','skipped','skipped','skipped','skipped','passed','passed','passed','passed'],JSON.stringify(all));
+  assert.deepEqual(all.map(s=>s.status),['passed','skipped','skipped','skipped','skipped','skipped','skipped','passed','passed','passed','passed'],JSON.stringify(all));
   assert.match(all[5].detail,/напрямую/);
+  assert.equal(all[6].label,'Google Calendar и Meet');
+  assert.deepEqual(await report('googleCalendar','admin',direct),[all[6]]);
   assert.equal(calls.length,before);
 } finally { await direct.dispose(); }
-console.log('Admin health tests passed: roles, origin, provider responses, isolated order and video, skipped dependencies and rate limit.');
+const labels=['Авторизация Google','Занятость календаря','Создание тестовой встречи','Ссылка Google Meet',
+  'Перенос встречи','Удаление тестовой встречи'];
+const success=labels.map(()=>'passed');
+const denied=['failed','skipped','skipped','skipped','skipped','skipped'];
+const incomplete=await createTestApp({fetchMock,bindings:{...staff,CRITERION_CALENDAR_MODE:'google'}});
+try {
+  seed(incomplete,['admin']);
+  const before=calls.length;
+  assert.deepEqual((await report('googleCalendar','admin',incomplete)).map(s=>s.status),denied);
+  assert.equal(calls.length,before);
+} finally { await incomplete.dispose(); }
+
+// The diagnostic must work without a reviewer, a purchase, or a customer record.
+const google=calendarFake();
+let rejectPath, holdInsert, dropProbeMarker=false, loseDelete=false;
+const traffic=[];
+const transport={async dispatch(message){
+  const {method,url,body}=message;
+  const path=new URL(url).pathname;
+  traffic.push(message);
+  if(rejectPath?.(method,path))return reply(403,privateText);
+  if(loseDelete&&method==='DELETE')google.lostWrite=true;
+  const response=google.dispatch(message);
+  if(method==='POST'&&path.endsWith('/events')){
+    if(dropProbeMarker)delete google.events.get(JSON.parse(body).id).extendedProperties.private.criterionProbe;
+    if(holdInsert){
+      holdInsert.entered.resolve();
+      await holdInsert.resume.promise;
+    }
+  }
+  return response;
+}};
+const calendar=await createTestApp({bindings:{...staff,...bindingsGoogle},fetchMock:transport});
+try {
+  seed(calendar,Object.keys(tokens));
+  const db=calendar.database();
+  const pending=()=>db.prepare('SELECT * FROM calendar_probes').all().results;
+  const writes=()=>traffic.filter(r=>r.method!=='GET'&&new URL(r.url).pathname.includes('/events'));
+  const privateData=/FAKE_CALENDAR|SYNTHETIC_PROVIDER_ERROR|SYNTHETIC-PRIVATE-RESPONSE|meet\.google\.com|@example\.test|criterion-fixture\.apps|criterionProbe|criterionEvent/;
+  async function check(actor='admin',target='googleCalendar'){
+    const steps=await report(target,actor,calendar);
+    assert.doesNotMatch(JSON.stringify(steps),privateData);
+    assert.doesNotMatch(calendar.logs(),privateData);
+    const rows=target==='all'?steps.slice(6,-4):steps;
+    assert.deepEqual(rows.map(s=>s.label),labels);
+    assert.ok(rows.every(s=>s.detail?.trim()));
+    return rows.map(s=>s.status);
+  }
+  const selection={target:'googleCalendar'};
+  for(const [actor,status] of [['guest',401],['customer',403],['operator',403],['support',403]])
+    assert.equal((await request(calendar,selection,{actor})).status,status);
+  assert.equal((await request(calendar,selection,{from:'https://other.example.test'})).status,403);
+  assert.equal((await request(calendar,{...selection,eventId:'a'.repeat(32)})).status,400);
+  assert.equal(traffic.length,0);
+
+  assert.deepEqual(await check(),success);
+  const [insert,move,remove]=writes();
+  assert.deepEqual(writes().map(r=>r.method),['POST','PATCH','DELETE']);
+  const event=JSON.parse(insert.body);
+  assert.equal(event.summary,'Проверка Criterion');
+  assert.equal(event.visibility,'private');
+  assert.equal(event.transparency,'transparent');
+  assert.deepEqual(event.reminders,{useDefault:false});
+  assert.ok(!event.attendees&&!event.description);
+  assert.equal(event.extendedProperties.private.criterionEvent,event.id);
+  assert.equal(event.extendedProperties.private.criterionProbe,event.id);
+  assert.ok(event.conferenceData.createRequest.requestId);
+  assert.ok(Date.parse(event.start.dateTime)>Date.now()+14*86400000,'must not occupy a bookable hour');
+  assert.notEqual(JSON.parse(move.body).start.dateTime,event.start.dateTime);
+  for(const r of writes())assert.equal(new URL(r.url).searchParams.get('sendUpdates'),'none');
+  for(const r of [move,remove]){
+    assert.equal(new URL(r.url).pathname,new URL(insert.url).pathname+'/'+event.id);
+    assert.match(r.headers['if-match'],/^".+"$/);
+  }
+  assert.notEqual(move.headers['if-match'],remove.headers['if-match']);
+  assert.ok(traffic.some(r=>new URL(r.url).pathname.endsWith('/freeBusy')));
+  assert.equal(google.events.size,0);
+  assert.deepEqual(pending(),[]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_events WHERE action='health.test' AND target='googleCalendar'").first().n,1);
+
+  traffic.length=0;
+  assert.deepEqual(await check('admin','all'),success);
+  assert.equal(traffic.filter(r=>r.url==='https://oauth2.googleapis.com/token').length,1,'each run checks a fresh grant');
+  assert.notEqual(JSON.parse(writes()[0].body).id,event.id);
+  assert.equal(google.events.size,0);
+
+  traffic.length=0;
+  rejectPath=(_,path)=>path.endsWith('/token');
+  assert.deepEqual(await check(),denied);
+  rejectPath=(_,path)=>path.endsWith('/freeBusy');
+  assert.deepEqual(await check(),['passed','failed','skipped','skipped','skipped','skipped']);
+  assert.equal(writes().length,0);
+  rejectPath=(method,path)=>method==='POST'&&path.endsWith('/events');
+  assert.deepEqual(await check('admin2'),['passed','passed','failed','skipped','skipped','skipped']);
+  assert.deepEqual(writes().map(r=>r.method),['POST']);
+  assert.deepEqual(pending(),[]);
+  assert.equal(google.events.size,0);
+  rejectPath=undefined;
+  google.failMeet=true;
+  const noMeet=await check();
+  assert.equal(noMeet[3],'failed');
+  assert.equal(noMeet[5],'passed');
+  assert.equal(google.events.size,0);
+  google.failMeet=false;
+
+  // A timed-out POST may have succeeded. Find this event by ID instead of inserting a duplicate.
+  traffic.length=0;
+  google.lostWrite=true;
+  assert.deepEqual(await check(),success);
+  assert.equal(writes().filter(r=>r.method==='POST').length,1);
+  assert.equal(google.events.size,0);
+
+  // The first conditional PATCH loses a race. The retry must use the current ETag,
+  // then prove absence after the provider commits a DELETE and loses the reply.
+  traffic.length=0;
+  google.reviseBeforePatch=true;
+  loseDelete=true;
+  assert.deepEqual(await check(),success);
+  loseDelete=false;
+  const retried=writes();
+  assert.deepEqual(retried.map(r=>r.method),['POST','PATCH','PATCH','DELETE']);
+  assert.notEqual(retried[1].headers['if-match'],retried[2].headers['if-match']);
+  assert.equal(google.events.size,0);
+  assert.deepEqual(pending(),[]);
+
+  // While the server awaits an insert response, even another administrator must not start a second test.
+  traffic.length=0;
+  holdInsert={entered:Promise.withResolvers(),resume:Promise.withResolvers()};
+  const first=check();
+  try{
+    await Promise.race([holdInsert.entered.promise,first.then(()=>assert.fail('Probe never attempted an insert'))]);
+    assert.ok(pending()[0].lease_until>Date.now());
+    const parallel=await check('admin2');
+    assert.equal(parallel[2],'failed');
+    assert.equal(google.events.size,1);
+  }finally{holdInsert.resume.resolve();holdInsert=undefined;}
+  assert.deepEqual(await first,success);
+  assert.equal(writes().filter(r=>r.method==='POST').length,1);
+  assert.equal(google.events.size,0);
+
+  // An unconfirmed deletion must survive the request, blocking more inserts until reconciliation.
+  rejectPath=method=>method==='DELETE';
+  assert.equal((await check('admin2'))[5],'failed');
+  const [left]=pending();
+  assert.doesNotMatch(JSON.stringify(left),privateData);
+  assert.equal(left.lease,'');
+  assert.equal(google.events.size,1);
+  assert.ok(google.events.has(left.event_id));
+  traffic.length=0;
+  assert.ok((await check('admin2')).includes('failed'));
+  assert.ok(!writes().some(r=>r.method==='POST'));
+  rejectPath=undefined;
+  assert.deepEqual(await check('admin2'),success);
+  const removed=writes().findIndex(r=>r.method==='DELETE'&&new URL(r.url).pathname.endsWith('/'+left.event_id));
+  assert.ok(removed>=0&&removed<writes().findIndex(r=>r.method==='POST'));
+  assert.equal(google.events.size,0);
+  assert.deepEqual(pending(),[]);
+
+  // Simulate process loss with an expired lease. A new process opening the same DB
+  // must reconcile the previous probe on startup without another administrator click.
+  rejectPath=method=>method==='DELETE';
+  assert.equal((await check('admin2'))[5],'failed');
+  assert.equal(google.events.size,1);
+  rejectPath=undefined;
+  traffic.length=0;
+  db.prepare("UPDATE calendar_probes SET lease='interrupted',lease_until=0").run();
+  const file=db.prepare('PRAGMA database_list').first().file;
+  const restarted=await createTestApp({bindings:{...bindingsGoogle,DATABASE_PATH:file},fetchMock:transport});
+  try{
+    const deadline=Date.now()+5000;
+    while(pending().length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.deepEqual(pending(),[]);
+    assert.equal(google.events.size,0);
+    assert.deepEqual(writes().map(r=>r.method),['DELETE']);
+    assert.doesNotMatch(restarted.logs(),privateData);
+  }finally{await restarted.dispose();}
+
+  // A matching ID alone cannot authorize modifying or deleting an event without the probe marker.
+  traffic.length=0;
+  dropProbeMarker=true;
+  assert.ok((await check('admin2')).includes('failed'));
+  assert.deepEqual(writes().map(r=>r.method),['POST']);
+  assert.equal(google.events.size,1);
+  // Even the original marker is insufficient if someone has repurposed the event.
+  const [changed]=google.events.values();
+  changed.extendedProperties.private.criterionProbe=changed.id;
+  for(const time of [changed.start,changed.end])time.dateTime=new Date(Date.parse(time.dateTime)+86400000).toISOString();
+  traffic.length=0;
+  assert.equal((await check('admin2'))[5],'failed');
+  assert.deepEqual(writes(),[]);
+  assert.equal(google.events.size,1);
+  assert.equal(google.mail.length,0);
+  for(const table of ['payment_orders','documents','consultation_slots','consultation_bookings','calendar_jobs'])
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table).first().n,0);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM admin_events WHERE action='health.test'").all().results),privateData);
+} finally { await calendar.dispose(); }
+console.log('Admin health tests passed: roles, origin, isolated checkout, Google Calendar/Meet lifecycle, recovery, privacy and rate limit.');

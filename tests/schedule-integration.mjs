@@ -3,6 +3,8 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {makeContract,snapshot} from '../lib/criterion/domain.ts';
 import {packageById,packageContents} from '../lib/criterion/packages.ts';
 import {createTestApp} from './node-app.mjs';
+import {bindingsGoogle,calendarFake} from './google-fixture.mjs';
+import {bangkokDate} from '../lib/criterion/availability.ts';
 
 const origin='https://criterion.test',owner='customer',actor='andrey';
 const denied=[401,403,404,409],strangers=['admin2','operator2','support','other',null],outbound=[];
@@ -14,7 +16,7 @@ let peer;
 const db=app.database(),cookies=new Map(),now=Date.now();
 let checks=0;
 const hash=value=>createHash('sha256').update(value).digest('hex');
-function account(id){
+function account(id,db=app.database()){
   const token=randomBytes(32).toString('hex');
   db.prepare('INSERT INTO accounts(id,email,password_hash,salt,recovery_hash,email_verified_at,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind(id,id+'@example.test','fixture','fixture','fixture',now,now).run();
@@ -22,7 +24,7 @@ function account(id){
   cookies.set(id,'__Host-criterion_session='+token);
 }
 const grant=()=>db.prepare("INSERT INTO staff_roles(account_id,role) VALUES(?,'operator')").bind(actor).run();
-function purchase({user=owner,packageId='consultation'}={}){
+function purchase({user=owner,packageId='consultation',db=app.database()}={}){
   const id=randomUUID(),pack=packageById(packageId);
   const doc=makeContract('services','form','PRIVATE_SCHEDULE_TITLE');
   doc.revision=1;
@@ -411,6 +413,120 @@ async function missedAppointments(guest,foreign){
   assert.equal((await finish(guestOrder)).complete,true);
 }
 
+// Exercise the planner in a separate database. A real Google connection is
+// never needed and planning itself cannot create or change Google events.
+async function plannerCases() {
+  const google=calendarFake();
+  const server=await createTestApp({bindings:{...bindings,...bindingsGoogle},fetchMock:google});
+  const db=server.database();
+  const get=()=>schedule({server});
+  const post=(body,options={})=>schedule({server,method:'POST',body,...options});
+  const remove=(slot,status=200)=>unpublish(slot.id,{server,status});
+  const states=result=>result.batch.map(x=>x.state);
+  const date=bangkokDate(base),weekday=new Date(date+'T00:00Z').getUTCDay()||7;
+  const weekly=[{day:weekday,from:'18:00',to:'22:00'}];
+  const plan={action:'weekly',version:0,weekly,closedDates:[]};
+  const preview={action:'preview',starts:[base-day,base-day+hour,base-day+90*minute,base+15*day]};
+  const bad={status:[400,422]};
+  try{
+    for(const user of [owner,actor,'admin2','operator2'])account(user,db);
+    db.prepare("INSERT INTO staff_roles(account_id,role) VALUES(?,'operator')").bind(actor).run();
+    for(const who of [owner,'operator2','admin2',null]){
+      await request(admin,who,{server,method:'POST',body:preview,status:denied});
+      await request(admin,who,{server,method:'POST',body:plan,status:denied});
+    }
+    await post(plan,{headers:{origin:'https://outside.test'},status:403});
+    assert.equal(google.requests.length,0);
+    const empty=await get();
+    assert.deepEqual(empty.plan,{version:0,weekly:[],closedDates:[]});
+    for(const starts of [[],[base,base],[base+1],Array.from({length:241},(_,i)=>base+i*minute)])
+      await post({...preview,starts},bad);
+    for(const ranges of [[...weekly,...weekly],[{day:0,from:'01:00',to:'02:00'}],
+      [{day:2,from:'23:30',to:'24:00'}],Array.from({length:29},()=>weekly[0])])
+      await post({...plan,weekly:ranges},bad);
+    for(const closedDates of [['2027-02-29'],[date,date],[bangkokDate(now-day)],[bangkokDate(now+366*day)]])
+      await post({...plan,closedDates},bad);
+    assert.equal((await get()).plan.version,0);
+    assert.deepEqual(states(await post(preview)),['available','overlap','available','outside']);
+    assert.equal((await get()).slots.length,0);
+    const publishHours={action:'publish',starts:[base-day,base-day+90*minute],requestId:randomUUID()};
+    google.offline=true;
+    await post(publishHours,{status:503});
+    google.offline=false;
+    // A provider event appeared since the preview. Commit only the other hour.
+    google.busy=[{start:base-day,end:base-day+hour}];
+    const publication=await post(publishHours);
+    assert.deepEqual(states(publication),['busy','added']);
+    assert.equal(publication.slots.length,1);
+    const manual=publication.slots[0];
+    google.busy=[];
+    assert.deepEqual((await post(publishHours)).batch,publication.batch);
+    await post({...publishHours,starts:[base]},{status:409});
+    assert.deepEqual(states(await post({...preview,starts:[manual.start]})),['published']);
+    const check=await post({...plan,action:'previewWeekly'});
+    assert.equal(check.batch.filter(t=>t.state==='available').length,6);
+    assert.deepEqual((await get()).slots,[manual]);
+    const active=await post(plan);
+    assert.equal(active.plan.version,1);
+    assert.equal((await post(plan)).plan.version,1);
+    await post({...plan,weekly:[]},{status:409});
+    const [slot,withdraw,move]=active.slots.filter(t=>t.weekly);
+    assert.equal(slot.start,base);
+    assert.equal(move.start,base+3*hour);
+    assert.equal(google.events.size,0);
+    assert.equal(db.prepare('SELECT count(*) n FROM consultation_slots').first().n,1);
+    await remove(withdraw);
+    assert.ok(!has(await get(),withdraw));
+    const order=purchase({db});
+    await request(path(order)+'/review',owner,{server,method:'POST',body:{number:1,revision:1,requestId:randomUUID()}});
+    const visible=await view(order,{server});
+    assert.ok(has(visible,slot));
+    assert.ok(!has(visible,withdraw));
+    assert.equal(visible.plan,undefined);
+    for(const item of visible.slots)assert.deepEqual(Object.keys(item).sort(),['id','start']);
+    // Closing a day hides one-off offers too, including a stale request from
+    // a customer who has kept the earlier timetable open in another tab.
+    const closed={...plan,version:1,closedDates:[date,bangkokDate(manual.start)]};
+    const upcoming=await post({...closed,action:'previewWeekly'});
+    assert.ok(upcoming.batch.some(item=>item.start===manual.start&&item.state==='withdrawn'));
+    await post(closed);
+    assert.ok(!has(await view(order,{server}),manual));
+    await book(order,choice(manual),{server,status:409});
+    await book(order,choice(slot),{server,status:409});
+    await publish(base+hour,{server,status:409});
+    assert.deepEqual(states(await post({...preview,starts:[base]})),['closed']);
+    assert.equal(google.events.size,0);
+    const open=await post({...plan,version:2});
+    assert.ok(has(open,manual));
+    assert.ok(!open.slots.some(item=>item.start===withdraw.start));
+    const offers=await view(order,{server});
+    const current=offers.slots.find(item=>item.start===base);
+    const later=offers.slots.find(item=>item.start===move.start);
+    await book(order,choice(current),{server});
+    await remove(current,409);
+    assert.equal(google.events.size,1);
+    const change=await patch(order,{action:'reschedule',slotId:later.id,version:(await view(order,{server})).version,
+      requestId:randomUUID()},{server});
+    assert.equal(change.booking.start,later.start);
+    const stop=await post({...plan,version:3,weekly:[],closedDates:[date]});
+    assert.equal(stop.slots.find(s=>s.id===later.id)?.state,'booked');
+    assert.equal((await view(order,{server})).booking.start,later.start);
+    await remove(later,409);
+    assert.equal(google.events.size,1);
+    await patch(order,{action:'cancel',version:(await view(order,{server})).version,requestId:randomUUID()},{server});
+    assert.equal(google.events.size,0);
+    assert.deepEqual((await get()).slots,[manual]);
+    await post({...plan,version:4,weekly:[]});
+    // A cancelled weekly booking leaves an FK history but not a phantom hour.
+    const explicit=await publish(later.start,{server});
+    assert.equal(explicit.slots.find(s=>s.start===later.start)?.weekly,undefined);
+    await remove(manual);
+    await post(publishHours);
+    assert.ok(!(await get()).slots.some(s=>s.start===manual.start));
+    assert.equal(db.prepare('PRAGMA foreign_key_check').all().results.length,0);
+  }finally{await server.dispose();}
+}
+
 try{
   for(const person of [actor,owner,...strangers.filter(Boolean)])account(person);
   grant();
@@ -625,6 +741,7 @@ try{
   }finally{await disabled.dispose();}
   assert.deepEqual(outbound,[]);
   for(const server of [app,peer])assert.doesNotMatch(server.logs(),/PRIVATE_|@example\.test|meet\.google|guest:[a-f0-9]+/i);
+  await plannerCases();
   console.log('Schedule passed:',checks,'HTTP checks for access, time windows, concurrency, retries, rescheduling, cancellation, missed appointments, mock calendar, chat and refunds.');
 }finally{
   await peer?.dispose();

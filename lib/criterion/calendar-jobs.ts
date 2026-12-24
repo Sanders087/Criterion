@@ -9,6 +9,7 @@ import {persistChange} from './consultation-change';
 import {kickConsultationMail} from './consultation-mail';
 import {serviceAccessSql} from './refund-access';
 import {syncGoogleEvent,type CalendarTask,type CalendarResult} from './google-sync';
+import {recoverCalendarProbe} from './google-probe';
 import {duration,minute} from './schedule-rules';
 
 type Job={
@@ -241,5 +242,9 @@ export function startCalendarSync(){
   const run=()=>void sweep().catch(()=>{});
   timer=setInterval(run,15_000);
   timer.unref();
+  // Recover probes independently so cleanup cannot delay a customer's booking.
+  const clean=()=>void recoverCalendarProbe().catch(()=>{});
+  setInterval(clean,60_000).unref();
+  clean();
   run();
 }

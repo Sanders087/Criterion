@@ -123,6 +123,79 @@ function shiftStart(id){
   return iso;
 }
 
+async function verifyPlanning(andrey,schedule) {
+  const path='/api/admin/schedule';
+  const dateAt=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+  const instant=(date,time)=>Date.parse(date+'T'+time+':00+07:00');
+  const at=(date,time)=>slotAt(new Date(instant(date,time)).toISOString());
+  const press=name=>button(schedule,name).click();
+  const send=name=>submit(andrey,path,button(schedule,name));
+  const open=async()=>{
+    await andrey.goto(origin+'/admin?tab=tasks');
+    await schedule.locator('summary').click();
+    await button(schedule,'Один час').waitFor();
+  };
+  await andrey.setViewportSize({width:320,height:780});
+  await open();
+  await press('По датам');
+  await press('Предпросмотр');
+  await schedule.getByText('Выберите хотя бы одну дату.').waitFor();
+  const first=dateAt(6),second=dateAt(7);
+  for(const date of [first,second])await schedule.locator('button[data-date="'+date+'"]').click();
+  await press('Добавить интервал');
+  await schedule.getByLabel('Начало интервала 2').fill('15:00');
+  await schedule.getByLabel('Конец интервала 2').fill('16:00');
+  const preview=await send('Предпросмотр');
+  assert.deepEqual(preview.batch.map(row=>row.start),[first,second].flatMap(d=>['10:00','11:30','15:00'].map(t=>instant(d,t))));
+  assert.ok(preview.batch.every(row=>row.state==='available'));
+  assert.equal(await schedule.locator(at(first,'10:00')).count(),0);
+  await button(schedule,'Опубликовать часы (6)').waitFor();
+  await fits(andrey,schedule);
+  await schedule.getByLabel('Начало интервала 2').fill('14:30');
+  assert.equal(await button(schedule,'Опубликовать часы (6)').count(),0,'edited times require a fresh preview');
+  await send('Предпросмотр');
+  const published=await send('Опубликовать часы (6)');
+  assert.equal(published.batch.filter(row=>row.state==='added').length,6);
+  await schedule.locator(at(second,'14:30')).waitFor();
+
+  await press('По неделям');
+  const recurring=dateAt(5),closed=dateAt(12);
+  const weekday=new Date(recurring+'T00:00Z').getUTCDay()||7;
+  await schedule.getByRole('group',{name:'Дни недели'}).getByRole('button').nth(weekday-1).click();
+  await schedule.getByLabel('День без записи').fill(closed);
+  await press('Добавить дату');
+  const week=await send('Предпросмотр');
+  assert.equal(week.batch.find(row=>row.start===instant(recurring,'10:00')).state,'available');
+  assert.equal(week.batch.find(row=>row.start===instant(closed,'10:00')).state,'closed');
+  await button(schedule,'Сохранить график').waitFor();
+  await fits(andrey,schedule);
+  const saved=await send('Сохранить график');
+  assert.deepEqual(saved.plan.weekly,[{day:weekday,from:'10:00',to:'13:00'}]);
+  assert.deepEqual(saved.plan.closedDates,[closed]);
+  await schedule.locator(at(recurring,'10:00')).waitFor();
+  assert.equal(await schedule.locator(at(closed,'10:00')).count(),0);
+
+  await andrey.setViewportSize({width:1280,height:840});
+  await open();
+  await press('По датам');
+  assert.ok(await schedule.locator('button[data-date="'+closed+'"]').isDisabled());
+  await press('По неделям');
+  await press('Убрать выходной '+closed);
+  await send('Предпросмотр');
+  await send('Сохранить график');
+  await schedule.locator(at(closed,'10:00')).waitFor();
+  await press('Убрать интервал 1');
+  const changes=await send('Предпросмотр');
+  assert.equal(changes.batch.filter(item=>item.state==='withdrawn').length,4);
+  await fits(andrey,schedule);
+  const stopped=await send('Сохранить без регулярных часов');
+  assert.deepEqual(stopped.plan.weekly,[]);
+  await schedule.locator(at(closed,'10:00')).waitFor({state:'detached'});
+  await schedule.locator(at(first,'10:00')).waitFor();
+  await press('Один час');
+  await fits(andrey,schedule);
+}
+
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE||undefined});
   const order=purchase();
@@ -341,6 +414,7 @@ try{
   await fits(andrey,panel);
   assert.equal(db.prepare('SELECT count(*) n FROM payment_orders WHERE document_id=(SELECT document_id FROM payment_orders WHERE id=?)')
     .bind(order.id).first().n,1);
+  await verifyPlanning(andrey,schedule);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unexpected,[]);
   console.log('Mobile consultation passed: publication, time zones, live booking, rescheduling, cancellation, rebooking, one free move after absence and chat-based review after a second absence with local calendar mock.');

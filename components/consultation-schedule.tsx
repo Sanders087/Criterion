@@ -3,9 +3,11 @@
 import {useCallback, useEffect, useEffectEvent, useRef, useState} from 'react';
 import {CalendarDays, CheckCircle2, ChevronDown, RefreshCw, Video} from 'lucide-react';
 import {appointmentInstant, appointmentWallTime} from '../lib/criterion/appointment-time';
+import type {BatchItem,SchedulePlan} from '../lib/criterion/availability';
 import {asClientError, requestJson, type ApiError} from '../lib/criterion/client-session';
 import type {BookingMethod as Method, ServiceOrder} from '../lib/criterion/packages';
 import {CriterionError} from './criterion-error';
+import {SchedulePlanner} from './schedule-planner';
 import './consultation-schedule.css';
 
 const bangkok = 'Asia/Bangkok';
@@ -18,7 +20,9 @@ const methods:Record<Method,string> = {
 const states = {free:'Свободно', busy:'Недоступно', booked:'Забронировано', pending:'Подтверждается'};
 type Slot = {id:string; start:number};
 type Schedule = {
-  slots:(Slot & {state:keyof typeof states})[];
+  slots:(Slot & {state:keyof typeof states;weekly?:boolean})[];
+  plan:SchedulePlan;
+  batch?:BatchItem[];
   now:number;
   google?:{unavailable:boolean;pending:number;conflicts:number;meetFailed:number};
 };
@@ -162,8 +166,13 @@ function GoogleScheduleStatus({google}:{google:NonNullable<Schedule['google']>})
   </div>;
 }
 
+const publicationModes = [
+  ['single','Один час'],['dates','По датам'],['weekly','По неделям'],
+] as const;
+
 function Publication() {
   const {data,problem,saving,save,refresh} = useCalendar<Schedule>('/api/admin/schedule');
+  const [mode,setMode] = useState<typeof publicationModes[number][0]>('single');
   const [wall,setWall] = useState('');
   const [requestId,setRequestId] = useState('');
   const [notice,setNotice] = useState('');
@@ -194,9 +203,13 @@ function Publication() {
       <Refresh disabled={saving} refresh={refresh}/>
     </div>
     {data?.google&&<GoogleScheduleStatus google={data.google}/>}
-    <p className="calendar-hint">Публикуйте по одному часу на ближайшие 14 дней. До начала должно оставаться хотя бы 24 часа, между встречами — 30 минут.</p>
+    <p className="calendar-hint">Консультация длится час. Перерыв между встречами — 30 минут. Записаться можно на ближайшие 14 дней, минимум за сутки до встречи.</p>
     {!data&&!problem&&<p role="status">Загружаем расписание…</p>}
-    {data&&!data.google?.unavailable&&<form className="calendar-form" onSubmit={event=>{
+    {data&&!data.google?.unavailable&&<div className="calendar-modes" role="group" aria-label="Как открыть запись">
+      {publicationModes.map(([key,label])=><button type="button" key={key} aria-pressed={mode===key}
+        disabled={saving} onClick={()=>{setMode(key); setNotice('');}}>{label}</button>)}
+    </div>}
+    {mode==='single'&&data&&!data.google?.unavailable&&<form className="calendar-form" onSubmit={event=>{
       event.preventDefault();
       if (start!==null) void publish(start);
     }}>
@@ -208,19 +221,26 @@ function Publication() {
       </label>
       <button type="submit" className="button primary" disabled={saving||start===null}>Опубликовать время</button>
     </form>}
-    {start!==null&&<p className="calendar-hint"><LocalTime start={start} zone="Europe/Moscow"/> по Москве</p>}
+    {mode==='single'&&start!==null&&<p className="calendar-hint"><LocalTime start={start} zone="Europe/Moscow"/> по Москве</p>}
+    {mode!=='single'&&<SchedulePlanner key={mode} weekly={mode==='weekly'} data={data} saving={saving}
+      save={body=>save(body)} onNotice={setNotice}/>}
     <CriterionError error={problem}/>
     {notice&&data&&!data.google?.unavailable&&<p className="calendar-success" role="status">{notice}</p>}
     {data&&!data.google?.unavailable&&data.slots.length===0&&<p className="calendar-empty">Опубликованных часов пока нет.</p>}
-    {!data?.google?.unavailable&&!!data?.slots.length&&<ul className="calendar-published" aria-label="Опубликованное время">
+    {!data?.google?.unavailable&&!!data?.slots.length&&<>
+    <div className="calendar-row">
+      <strong>Расписание</strong>
+      <span className="calendar-hint">Свободно {data.slots.filter(slot=>slot.state==='free').length} из {data.slots.length}</span>
+    </div>
+    <ul className="calendar-published" aria-label="Опубликованное время">
       {data.slots.map(slot=><li key={slot.id} data-slot-at={new Date(slot.start).toISOString()} data-state={slot.state}>
         <LocalTime start={slot.start} zone={bangkok}/>
-        <span>{states[slot.state]}</span>
+        <span>{states[slot.state]}{slot.weekly&&' · каждую неделю'}</span>
         {(slot.state==='free'||slot.state==='busy')&&<button type="button"
           disabled={saving} onClick={()=>void remove(slot)}
           aria-label={'Снять с публикации '+dateTime(slot.start,bangkok)}>Снять с публикации</button>}
       </li>)}
-    </ul>}
+    </ul></>}
   </div>;
 }
 

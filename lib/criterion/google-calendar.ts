@@ -117,7 +117,26 @@ async function readJson(response:Response,limit:number):Promise<unknown>{
   }finally{reader.releaseLock();}
 }
 
-export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig>>,transport:typeof fetch=fetch){
+type GoogleConfig=NonNullable<ReturnType<typeof googleConfig>>;
+const probeTitle='Проверка Criterion';
+const probeMetadata=z.object({
+  summary:z.literal(probeTitle),visibility:z.literal('private'),transparency:z.literal('transparent'),
+  extendedProperties:z.object({private:z.object({criterionProbe:z.string(),criterionEvent:z.string()})}),
+  attendees:z.array(z.unknown()).max(0).optional(),attendeesOmitted:z.literal(false).optional(),
+  recurringEventId:z.never().optional(),recurrence:z.never().optional(),
+});
+
+export function googleCalendar(config:GoogleConfig,transport:typeof fetch=fetch){
+  return makeCalendar(config,transport,false).api;
+}
+
+// A probe gets its own OAuth refresh and can only see, move and remove
+// its marked synthetic event. It never uses the production token cache.
+export function googleProbeCalendar(config:GoogleConfig,transport:typeof fetch=fetch){
+  return makeCalendar(config,transport,true);
+}
+
+function makeCalendar(config:GoogleConfig,transport:typeof fetch,probe:boolean){
   const {clientId,clientSecret,refreshToken,calendarId,busyIds}=config;
   if(!validCalendar(calendarId))throw unavailable();
   const events='/calendars/'+encodeURIComponent(calendarId)+'/events';
@@ -158,6 +177,10 @@ export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig
       if(response.status===401&&token?.value===value)token=undefined;
       await response.body?.cancel();
       if(method==='GET'&&(response.status===404||response.status===410))return null;
+      // Only a definitive rejection can release a probe without reconciliation.
+      // Lost replies, conflicts and server errors still require a lookup by ID.
+      if(probe&&method==='POST'&&path===events+write&&[400,401,403,404,422].includes(response.status))
+        return 'rejected';
       throw unavailable();
     }
     if(method==='GET'||path==='/freeBusy'){
@@ -170,8 +193,9 @@ export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig
   }
 
   const write='?sendUpdates=none&conferenceDataVersion=1&fields=id';
-  const fields='id,status,etag,start,end,extendedProperties/private,hangoutLink,conferenceData';
-  return {
+  const fields='id,status,etag,start,end,extendedProperties/private,hangoutLink,conferenceData'+
+    (probe?',summary,transparency,visibility,attendees(id),attendeesOmitted,recurrence,recurringEventId':'');
+  const api={
     busy:(from:number,to:number)=>safe(async():Promise<Interval[]>=>{
       if(!(from<to))throw unavailable();
       const ids=[calendarId,...busyIds];
@@ -189,14 +213,21 @@ export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig
     }),
     get:(id:string)=>safe(async()=>{
       const data=await request(eventPath(id)+'?fields='+encodeURIComponent(fields),'GET');
+      if(probe && data!==null && (data as {status?:string}).status!=='cancelled'){
+        const meta=probeMetadata.parse(data).extendedProperties.private;
+        if(meta.criterionProbe!==id||meta.criterionEvent!==id)throw unavailable();
+      }
       return data===null?null:readEvent(id,data);
     }),
     insert:(id:string,start:number,meetRequest:string|null)=>safe(async()=>{
       eventPath(id);
-      await request(events+write,'POST',{
-        id,summary:'Консультация',visibility:'private',...eventTime(start),
-        extendedProperties:{private:{criterionEvent:id}},...(meetRequest===null?{}:conference(meetRequest)),
+      const result=await request(events+write,'POST',{
+        id,summary:probe?probeTitle:'Консультация',visibility:'private',...eventTime(start),
+        ...(probe?{transparency:'transparent',reminders:{useDefault:false}}:{}),
+        extendedProperties:{private:{criterionEvent:id,...(probe?{criterionProbe:id}:{})}},
+        ...(meetRequest===null?{}:conference(meetRequest)),
       });
+      if(result==='rejected')return 'rejected' as const;
     }),
     move:(id:string,etag:string,start:number)=>safe(async()=>{
       await request(eventPath(id)+write,'PATCH',eventTime(start),etag);
@@ -208,4 +239,5 @@ export function googleCalendar(config:NonNullable<ReturnType<typeof googleConfig
       await request(eventPath(id)+write,'PATCH',conference(meetRequest),etag);
     }),
   };
+  return {api,authorize:()=>safe(async()=>{await accessToken();})};
 }

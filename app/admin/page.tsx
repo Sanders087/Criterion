@@ -18,7 +18,7 @@ const tabs=[
   ['tasks','Мои задачи','operator',ListChecks],['orders','Заказы','support',ClipboardList],
   ['payments','Платежи','support',CreditCard],['users','Пользователи','support',UsersRound],
   ['overview','Обзор продаж','admin',LayoutDashboard],['settings','Пакеты и команда','admin',Settings2],
-  ['templates','Шаблоны и качество','admin',Files],['health','Состояние сервисов','admin',Activity],
+  ['templates','Шаблоны и качество','admin',Files],['health','Состояние систем','admin',Activity],
   ['retention','Хранение','admin',Database],['history','Журнал действий','admin',History],
 ] as const;
 export default async function AdminPage({searchParams}:{searchParams:Promise<{tab?:string;days?:string;page?:string;task?:string}>}) {
