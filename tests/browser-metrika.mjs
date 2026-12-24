@@ -10,6 +10,7 @@ const {chromium}=await import(isAbsolute(moduleName) || moduleName.startsWith('.
 const production='https://criterion.andreyvitko.com';
 const stage='https://criterion-stage-matveygu.msk1.amvera.tech';
 const counterId=114907959;
+const clarityTag='https://www.clarity.ms/tag/zvy6mfkhnv';
 const marker='PRIVATE_METRIKA_TEST';
 const testReferrer=production+'/documents?source='+marker;
 const app=await createTestApp({bindings:{AUTH_PUBLIC_URL:production,CRITERION_ADMIN_IDS:'metric-staff'}});
@@ -39,13 +40,17 @@ try {
     let releaseTag;
     const tagDelay=new Promise(resolve=>{releaseTag=resolve;});
     try {
-      const otherHosts=[],tags=[];
+      const otherHosts=[],tags=[],clarityReferrers=[];
       let privateObservations=0;
       await context.exposeBinding('privateFieldsObserved',()=>{privateObservations++;});
       context.setDefaultTimeout(10_000);
       if(signedIn) await context.addCookies([{name:'__Host-criterion_session',value:session,url:production,secure:true,httpOnly:true}]);
       await context.route('**/*',async route=>{
         const url=new URL(route.request().url());
+        if(url.href===clarityTag){
+          clarityReferrers.push(await route.request().headerValue('referer'));
+          return route.fulfill({contentType:'application/javascript',body:'/* offline Clarity test */'});
+        }
         if (url.origin==='https://mc.yandex.ru' && url.pathname==='/metrika/tag.js') {
           tags.push(url.href);
           if(slowTag)await tagDelay;
@@ -78,6 +83,7 @@ try {
       if(signedIn || ['/auth','/admin','/documents'].includes(new URL(page.url()).pathname) || new URL(address).searchParams.has('screen')){
         assert.match(policy,/script-src 'self' 'nonce-/);
         assert.ok(!policy.includes('yandex'));
+        assert.ok(!policy.includes('clarity.ms'));
         assert.match(policy,/connect-src 'self'/);
       }
       if(admin) await page.getByRole('navigation',{name:'Разделы управления'}).waitFor();
@@ -122,6 +128,7 @@ try {
         await page.waitForLoadState('networkidle');
         assert.equal(await page.evaluate(()=>window.wasTheLanding),undefined,'handoff must replace the document');
         assert.equal(await page.evaluate(()=>typeof window.ym),'undefined','no provider in the private document');
+        assert.equal(await page.evaluate(()=>typeof window.clarity),'undefined','no Clarity in the private document');
         assert.equal(await page.locator('script[src*="mc.yandex"]').count(),0);
         if(handoff==='auth'){
           await page.locator(selector).first().fill(marker);
@@ -131,6 +138,7 @@ try {
         assert.equal(tags.length,1,'only the public document may load the SDK');
       }
       assert.equal(privateObservations,0,'a recorder observed a form');
+      assert.deepEqual(clarityReferrers,expectedHit&&address===production+'/'?[null]:[],address);
       assert.deepEqual(otherHosts,[],address);
     } finally {
       releaseTag();
@@ -152,7 +160,7 @@ try {
   for(const path of ['/','/documents','/admin']) await visit(production+path,false,{signedIn:true});
   await visit(stage+'/',false);
   await visit(app.origin+'/',false);
-  console.log('Metrika browser checks passed: public replay, canonical hits, independent private documents, delayed SDK, no third-party SDK on private pages, staging excluded. Yandex was mocked.');
+  console.log('Analytics checks passed: public replay, canonical hits, Clarity only on a clean landing, independent private documents, delayed SDK, no third-party SDK on private pages, staging excluded. Both SDKs were mocked.');
 } finally {
   await browser?.close();
   await app.dispose();

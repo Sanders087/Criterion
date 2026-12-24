@@ -12,6 +12,7 @@ export function proxy(request: NextRequest) {
   const scripts = ["'self'", "'nonce-"+nonce+"'"];
   if (process.env.NODE_ENV === 'development') scripts.push("'unsafe-eval'");
   if (guest) scripts.push('https://mc.yandex.ru');
+  if (guest && !url.search) scripts.push('https://www.clarity.ms/tag/zvy6mfkhnv', 'https://scripts.clarity.ms');
   const policy = [
     "script-src "+scripts.join(' '), "object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'",
     ...guest ? [] : ["connect-src 'self'", "img-src 'self' data: blob:", "frame-src 'none'",
