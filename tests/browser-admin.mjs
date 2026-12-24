@@ -256,8 +256,17 @@ async function testVideoPurchase(admin,customer,fixture) {
   }
   assert.equal(await results.getByRole('link',{name:'Скачать подписанный PDF'}).count(),0);
   assert.equal(await results.getByRole('button',{name:'Исправить мою ошибку'}).count(),0);
-  await results.locator('video[controls]').evaluate(async video=>{video.muted=true;await video.play();});
-  await customer.waitForFunction(()=>document.querySelector('video[controls]')?.currentTime>0 && document.querySelector('video[controls]').videoWidth===96);
+  assert.equal(await results.locator('video').count(),0);
+  await customer.bringToFront();
+  await results.getByRole('button',{name:'Перейти к видео',exact:true}).click();
+  const circle=customer.locator('#order-chat li[data-clip]');
+  await customer.waitForFunction(()=>document.activeElement?.classList.contains('circle-toggle'));
+  assert.equal(await customer.locator('video').count(),1);
+  await circle.getByRole('button',{name:'Воспроизвести',exact:true}).click();
+  await customer.waitForFunction(()=>{
+    const node=document.querySelector('#order-chat li[data-clip] video');
+    return node?.currentTime>0 && node.videoWidth===96;
+  });
   // Operator controls no longer offer an external link, even when replacing a video.
   await customer.locator('#order-chat li[data-clip] video').waitFor();
   assert.equal(await admin.getByRole('combobox',{name:'Способ выдачи'}).count(),0);

@@ -4,7 +4,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, History, Mail
 import { ApiError, asClientError, requestJson } from '../lib/criterion/client-session';
 import type { TaskDetail } from '../lib/criterion/admin-tasks';
 import { deadlineState, type ServiceDeadline } from '../lib/criterion/deadlines';
-import type { ReviewSnapshot } from '../lib/criterion/order-review';
+import {PriorDraft,ReviewHistory,type ReviewRecord} from './review-changes';
+import type { ReviewDetails } from '../lib/criterion/order-review';
 import { rubles,type ServiceOrder } from '../lib/criterion/packages';
 import {accessKey,resultAccess} from './order-access';
 import { AdminConfirmation } from './admin-confirmation';
@@ -20,6 +21,8 @@ const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle
 const events:Record<string,string> = {
   refund_review:'Права приостановлены до сверки',refund_allocated:'Права обновлены после сверки',refund:'Оплата возвращена',
   handoff_reminder:'Напоминание о выборе версии поставлено в очередь',
+  review_replaced:'Клиент заменил версию до начала проверки',
+  review_changes_requested:'Андрей запросил доработку',review_resubmitted:'Клиент отправил исправленную версию',
   review_submitted:'Клиент передал договор на проверку', review_started:'Договор взят в работу',review_confirmed:'Выдача подтверждена',
   issue:'Выдан комплект документов', correction:'Начато исправление',
   signature:'Выдан подписанный PDF', video:'Выдано видео', offer:'Предложено время встречи',
@@ -159,29 +162,71 @@ function HandoffReminder({info,disabled,busy,send}:{
   </section>;
 }
 
-function ReviewPreview({endpoint}:{endpoint:string}) {
-  const [preview,setPreview]=useState<{title:string;text:string}|ApiError>();
+function RequestChanges({order,disabled,send}:{
+  order:ServiceOrder;disabled:boolean;send:(data:object)=>Promise<boolean>;
+}){
+  const [open,setOpen]=useState(false);
+  const [reason,setReason]=useState('');
+  const attempt=useRef<string|null>(null);
+  const sending=useRef(false);
+  const review=order.review!;
+  const valid=reason.trim().length>=5&&reason.length<=1000;
+  if(!open)return <button className="button secondary" type="button" disabled={disabled}
+    onClick={()=>setOpen(true)}>Отправить на доработку</button>;
+  return <form className="version-request ym-hide-content" onSubmit={async event=>{
+    event.preventDefault();
+    if(disabled||!valid||sending.current)return;
+    sending.current=true;
+    attempt.current??=crypto.randomUUID();
+    try{
+      const ok=await send({action:'request_changes',reason:reason.trim(),requestId:attempt.current,
+        expectedHandoff:review.handoff,revision:review.draftRevision});
+      if(ok){setReason('');setOpen(false);}
+    }finally{sending.current=false;}
+  }}>
+    <label>Что нужно исправить?
+      <textarea required minLength={5} maxLength={1000} rows={3} value={reason} disabled={disabled}
+        placeholder="Например, уточните срок передачи товара в пункте 2.1."
+        onChange={event=>{attempt.current=null;setReason(event.target.value)}}/>
+    </label>
+    <small>От 5 до 1 000 знаков · {reason.length} / 1 000</small>
+    <p>Клиент увидит комментарий в чате. До его ответа выдача приостановится. После ответа редактор откроет новую версию клиента. Ваш сохранённый текст останется в истории. Срок заказа прежний.</p>
+    <div className="version-actions">
+      <button type="submit" className="button primary" disabled={!valid||disabled}>Запросить правки</button>
+      <button type="button" className="text-button" disabled={disabled} onClick={()=>setOpen(false)}>Отмена</button>
+    </div>
+  </form>;
+}
+
+function ReviewPreview({endpoint,handoff,requested}:{endpoint:string;handoff?:number;requested?:boolean}) {
+  const [preview,setPreview]=useState<ReviewRecord|ApiError>();
   const [retry,setRetry]=useState(0);
   useEffect(()=>{
     const request=new AbortController();
-    requestJson<{snapshot?:ReviewSnapshot}>(endpoint+'/review',{cache:'no-store',signal:request.signal},'open')
-      .then(({snapshot})=>{
+    requestJson<ReviewDetails>(endpoint+'/review',{cache:'no-store',signal:request.signal},'open')
+      .then(data=>{
         if(request.signal.aborted)return;
-        if(!snapshot)throw new ApiError(404,'Переданная версия недоступна.','NOT_FOUND','open');
-        const text=snapshot.sections.map(section=>[section.title,section.content].join('\n')).join('\n\n').trim();
-        setPreview({title:snapshot.title,text:text.length>600?text.slice(0,600)+'…':text});
+        if(!data.snapshot||data.review.handoff!==handoff||!!data.review.changesRequested!==!!requested)
+          throw new ApiError(409,'Переданная версия изменилась. Обновите карточку.','CONFLICT','open');
+        setPreview({...data,snapshot:data.snapshot});
       })
       .catch(cause=>{if(!request.signal.aborted)setPreview(asClientError(cause,'open'));});
     return ()=>request.abort();
-  },[endpoint,retry]);
+  },[endpoint,retry,handoff,requested]);
   if(!preview)return <p role="status">Загружаем переданную версию…</p>;
   if(preview instanceof ApiError)return <div className="opd-error">
     <CriterionError error={preview}/>
     <button className="button secondary" type="button" onClick={()=>{setPreview(undefined);setRetry(n=>n+1);}}>Повторить загрузку</button>
   </div>;
-  return <div className="opd-preview" role="region" aria-label="Начало переданного договора">
-    <strong>{preview.title}</strong><p>{preview.text}</p>
-  </div>;
+  const text=preview.snapshot.sections.map(section=>[section.title,section.content].join('\n')).join('\n\n').trim();
+  return <>
+    <div className="opd-preview" role="region" aria-label="Начало переданного договора">
+      <strong>{preview.snapshot.title}</strong><p>{text.length>600?text.slice(0,600)+'…':text}</p>
+    </div>
+    {preview.reason&&<p className="version-reason"><strong>Ваш запрос клиенту</strong>{preview.reason}</p>}
+    {preview.draft&&<PriorDraft draft={preview.draft}/>}
+    <ReviewHistory data={preview} endpoint={endpoint} reviewer/>
+  </>;
 }
 
 export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
@@ -244,14 +289,16 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
     setActionError(null);setNotice(message);setPage(1);changed();
   }
   function updated(next:ServiceOrder){
-    if(!order||next.id!==order.id||next.version<=order.version)return;
+    if(!order||next.id!==order.id||next.version<order.version)return;
+    const started=order.review?.status==='submitted'&&next.review?.status==='working';
+    if(next.version===order.version&&!started)return;
     const restricted=accessKey(next)!==accessKey(order);
     // Keep an open editor through ordinary updates. A change of rights must
     // remove controls and cached previews before the detail refresh resolves.
     if(restricted)setBusy(false);
-    setResult(previous=>previous?.data&&previous.data.order.version<next.version
+    setResult(previous=>previous?.data&&(previous.data.order.version<next.version||(started&&previous.data.order.version===next.version&&previous.data.order.review?.status==='submitted'))
       ?{...previous,data:{...previous.data,order:next}}:previous);
-    if(restricted)refreshOrder();
+    if(restricted||next.review?.handoff!==review?.handoff||next.review?.changesRequested!==review?.changesRequested)refreshOrder();
   }
   async function run(action:()=>Promise<unknown>,message:string) {
     if (disabled) return false;
@@ -283,7 +330,11 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
   }
   function startReview() {
     return run(()=>requestJson(endpoint+'/review',{method:'PATCH',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({action:'start'})},'save'),'Договор взят в работу.');
+      body:JSON.stringify({action:'start',...((review?.handoff??1)>1?{expectedHandoff:review?.handoff}:{})})},'save'),'Договор взят в работу.');
+  }
+  function requestChanges(data:object){
+    return run(()=>requestJson(endpoint+'/review',{method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(data),signal:AbortSignal.timeout(15000)},'save'),'Запрос отправлен в чат. Ждём исправленную версию клиента.');
   }
   function sign(file:File,version:number) {
     return run(async()=>{
@@ -315,8 +366,8 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
               <div><h2>{review.number?'Версия №'+review.number:access.review?'Проверка договора':'Версия для исполнения заказа'}</h2>
                 {review.submittedAt&&<p>Передана {dateFormat.format(review.submittedAt)} МСК</p>}
               </div>
-              <span className={'opd-state'+(review.status==='issued'?' opd-state-done':'')} data-review={review.status}>
-                {!access.review&&review.status!=='waiting'?'Передан для исполнения':{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
+              <span className={'opd-state'+(review.status==='issued'?' opd-state-done':'')} data-review={review.changesRequested?'rework':review.status}>
+                {!access.review&&review.status!=='waiting'?'Передан для исполнения':review.changesRequested?'Ждём правок клиента':{waiting:'Ожидает выбора версии',submitted:'Передан на проверку',working:'На проверке',issued:'Проверен'}[review.status]}
               </span>
             </header>
             {review.submittedAt!=null&&review.submittedAt>=review.dueAt&&<div className="opd-late-handoff">
@@ -332,15 +383,18 @@ export function OperatorTaskDetail({id,refresh,close,changed}:Props) {
               : !review.canReview?<p>Текст и результаты доступны только клиенту и назначенному проверяющему.</p>
               : !data.documentAvailable?<p>Переданная версия недоступна.</p>
               : <>
-                <ReviewPreview key={id+':'+review.submittedAt} endpoint={endpoint}/>
+                <ReviewPreview key={[accessKey(order),review.handoff,review.changesRequested].join(':')} endpoint={endpoint} handoff={review.handoff} requested={review.changesRequested}/>
+                {review.changesRequested&&<p role="status">Редактирование и выдача возобновятся, когда клиент отправит исправленную версию. Срок заказа не меняется.</p>}
                 <div className="opd-actions">
                   {access.review&&review.status==='submitted'&&<button className="button primary" type="button" disabled={disabled}
                     onClick={()=>void startReview()}>Взять в работу</button>}
-                  {access.review&&review.status==='working'&&<ReviewerEditor key={order.id} endpoint={endpoint+'/editor'} disabled={disabled}
+                  {access.review&&review.status==='working'&&!review.changesRequested&&<ReviewerEditor key={order.id+':'+review.handoff} onClosed={()=>refreshOrder()} endpoint={endpoint+'/editor'} disabled={disabled}
                     onIssued={()=>refreshOrder('Выдача подтверждена. Комплект доступен клиенту.')}/>}
                   <a className="text-button" href="#order-chat">К чату с клиентом</a>
                   <a className="button secondary" href={endpoint+'/document'}><Download size={16}/>Скачать договор Word</a>
                 </div>
+                {access.contract&&access.review&&review.canRequestChanges&&!order.issueNumber&&
+                  <RequestChanges key={[id,review.handoff,review.draftRevision].join(':')} order={order} disabled={disabled} send={requestChanges}/>}
               </>}
           </section>}
           <ReviewResults order={order} reviewer={{busy:disabled,setBusy,refresh:refreshOrder}}/>

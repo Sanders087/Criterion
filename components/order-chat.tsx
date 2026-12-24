@@ -182,6 +182,7 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
   const [problem,setProblem]=useState<ApiError|null>(null);
   const [historyError,setHistoryError]=useState<ApiError|null>(null);
   const [earlier,setEarlier]=useState(false);
+  const [videoTarget,setVideoTarget]=useState<number|null>(null);
   const [away,setAway]=useState(false);
   const [visible,setVisible]=useState(false);
   const [retry,setRetry]=useState(0);
@@ -199,7 +200,8 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
   const latest=page?.items.at(-1)?.seq??0;
   const knownVersion=useEffectEvent(()=>onOrder?order.version:undefined);
   const notifyOrder=useEffectEvent((next:ServiceOrder)=>{
-    if(next.id===order.id&&next.version>order.version)onOrder?.(next);
+    if(next.id===order.id&&(next.version>order.version||(next.version===order.version&&
+      order.review?.status==='submitted'&&next.review?.status==='working')))onOrder?.(next);
   });
 
   useEffect(()=>{
@@ -261,6 +263,15 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
     };
   },[endpoint,onDenied,retry]);
 
+  useEffect(()=>{
+    const chat=feed.current?.closest('#order-chat');
+    const seq=order.videoMessageSeq;
+    if(!chat||!seq||!videoAllowed)return;
+    const jump=()=>{setHistoryError(null);setVideoTarget(seq);};
+    chat.addEventListener('criterion:show-video',jump);
+    return ()=>chat.removeEventListener('criterion:show-video',jump);
+  },[order.videoMessageSeq,videoAllowed]);
+
   async function loadPrevious(){
     const first=page?.items[0]?.seq;
     const signal=session.current?.signal;
@@ -300,6 +311,27 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
     document.addEventListener('visibilitychange',observe);
     return ()=>{observer.disconnect();document.removeEventListener('visibilitychange',observe)};
   },[]);
+  // Page backwards without skipping the messages between the clip and the live cursor.
+  const seekVideo=useEffectEvent(()=>{
+    if(!videoTarget||!page||earlier||problem||historyError)return;
+    const player=feed.current?.querySelector<HTMLButtonElement>(`[data-seq="${videoTarget}"] .circle-toggle`);
+    if(player){
+      follow.current=false;
+      player.focus({preventScroll:true});
+      player.scrollIntoView({block:'center'});
+      setVideoTarget(null);
+    }else if(page.hasMore&&page.items[0]?.seq>videoTarget){
+      void loadPrevious();
+    }else if(latest>=videoTarget||!videoAllowed){
+      setVideoTarget(null);
+    }
+  });
+  useEffect(()=>{
+    if(!videoTarget)return;
+    const frame=requestAnimationFrame(seekVideo);
+    return ()=>cancelAnimationFrame(frame);
+  },[videoTarget,page,earlier,problem,historyError,videoAllowed]);
+
   const readThrough=page?.readThrough??0;
   const unread=page?.unread??0;
   useEffect(()=>{
@@ -340,7 +372,7 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
       <MessageCircle size={23} aria-hidden="true"/>
       <div>
         <h2>{reviewer?'Чат с клиентом':'Чат с Андреем'}</h2>
-        <span role="status">{refunded?statuses.refunded:access.pending?'Сверка частичного возврата':page?statuses[page.status]:'Подключаемся…'}</span>
+        <span role="status">{refunded?statuses.refunded:access.pending?'Сверка частичного возврата':order.review?.changesRequested&&access.review&&access.contract?(reviewer?'Ждём правок клиента':'Андрей просит внести правки'):page?statuses[page.status]:'Подключаемся…'}</span>
       </div>
       {!refunded&&documentAllowed&&<button type="button" className="text-button" onClick={jumpToDocument}>
         <FileText size={16} aria-hidden="true"/>К договору
@@ -353,7 +385,7 @@ function Conversation({order,reviewer=false,onDenied,videoControls,onOrder}:Prop
     <div className="order-chat-body">
       <div ref={feed} className="order-chat-feed" tabIndex={0} role="group" aria-label="История сообщений" onScroll={trackPosition}>
         {page?.hasMore&&<button type="button" className="text-button" disabled={earlier} onClick={loadPrevious}>
-          {earlier?'Загружаем…':'Показать предыдущие сообщения'}
+          {earlier?(videoTarget?'Ищем видео…':'Загружаем…'):'Показать предыдущие сообщения'}
         </button>}
         <CriterionError error={historyError}/>
         {page&&!page.items.length&&<p className="order-chat-empty">Здесь можно обсудить договор и уточнить детали заказа.</p>}

@@ -351,15 +351,30 @@ try{
   await receive(client,video,recorded);
   await receive(client,video,uploaded);
   const summary=client.getByRole('region',{name:'Ваш заказ',exact:true});
-  await summary.locator('video[controls]').waitFor();
+  const jump=button(summary,'Перейти к видео');
+  const latestPlayer=chat(client).locator('li[data-clip="'+uploaded+'"] .circle-toggle');
+  await jump.waitFor();
+  assert.equal(await summary.locator('video,a[href*="/video"]').count(),0);
   assert.equal(await summary.getByText('Ожидает подготовки видео',{exact:true}).count(),0);
-  assert.equal(new URL(await summary.locator('video[controls]').getAttribute('src'),origin).searchParams.get('v'),'2');
   assert.equal(await chat(client).locator('li[data-clip]').count(),2);
+  await jump.click();
+  await client.waitForFunction(id=>document.activeElement?.closest('[data-clip]')?.dataset.clip===id,uploaded);
+  // A new conversation starts at the latest page. The jump must also find an older clip.
+  const append=db.prepare("INSERT INTO order_messages(order_id,seq,author,kind,text,created_at) VALUES(?,?,'reviewer','text',?,?)");
+  const last=db.prepare('SELECT max(seq) n FROM order_messages WHERE order_id=?').bind(video.id).first().n;
+  for(let i=1;i<=63;i++)append.bind(video.id,last+i,'Комментарий '+i,Date.now()).run();
   await client.reload();
-  await chat(client).locator('li[data-clip="'+uploaded+'"]').waitFor();
+  await chat(client).getByText('Комментарий 63',{exact:true}).waitFor();
+  assert.equal(await latestPlayer.count(),0);
+  await jump.click();
+  await client.waitForFunction(id=>document.activeElement?.closest('[data-clip]')?.dataset.clip===id,uploaded);
+  assert.ok(await latestPlayer.evaluate(el=>{
+    const rect=el.getBoundingClientRect(), feed=el.closest('.order-chat-feed').getBoundingClientRect();
+    return rect.top>=Math.max(feed.top,0)&&rect.bottom<=Math.min(feed.bottom,window.innerHeight);
+  }));
   assert.equal(await chat(client).locator('li[data-clip]').count(),2);
   await assertNoVideoControls(client);
-  const download=summary.getByRole('link',{name:'Скачать видео',exact:true});
+  const download=chat(client).locator('li[data-clip="'+uploaded+'"] a.circle-save');
   await download.waitFor();
   assert.equal(new URL(await download.getAttribute('href'),origin).searchParams.get('download'),'1');
   await summary.locator('time.video-expires[datetime]').waitFor();
@@ -374,6 +389,7 @@ try{
   await chat(client).locator('li[data-video-expired="true"]').nth(1).waitFor();
   assert.equal(await summary.locator('video').count(),0);
   assert.equal(await download.count(),0);
+  assert.equal(await jump.count(),0);
   assert.equal(await chat(client).locator('li[data-clip],a.circle-save').count(),0);
   await fits(client);
   assert.deepEqual(errors,[]);

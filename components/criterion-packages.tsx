@@ -152,7 +152,7 @@ export function OrderResults({order,busy,onAccept,onRefresh,children}:{order:Ser
    <div><h3>Договор</h3><p>{access.contract?'Доступен ниже. Можно редактировать и скачать.':closed}</p></div>
    {p.signature&&!hasReviewResults(order)&&<div><h3>Подпись Андрея Витько</h3>
      {!access.review?<p>{closed}</p>:order.signatureReady?<a className="text-button" href={`/api/service-orders/${order.id}/signature`}>Скачать подписанный PDF</a>:<p>Ожидает подготовки подписанного документа</p>}</div>}
-   {p.video&&<div className={order.videoFileReady&&access.video?'order-video-result':undefined}><h3>Видеоразбор</h3>
+   {p.video&&<div className={order.videoFileReady&&!order.videoMessageSeq&&access.video?'order-video-result':undefined}><h3>Видеоразбор</h3>
      {access.video?<OrderVideo order={order}/>:<p>{closed}</p>}</div>}
    {p.consultationMinutes>0&&(access.consultation?<ConsultationResult order={order} busy={busy} onAccept={onAccept}/>:
      <div><h3>Консультация</h3><p>{closed}</p></div>)}

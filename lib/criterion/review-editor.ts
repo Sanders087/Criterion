@@ -24,6 +24,7 @@ export function editAccess(id:string,actor:string){
   const row=reviewAccess(id,actor);
   if(row.reviewer_id!==actor || row.owner===actor)throw new HttpError(404,'Договор недоступен.');
   if(row.review_state!=='working')throw new HttpError(409,'Редактирование доступно только во время проверки.');
+  if(row.changes_requested)throw new HttpError(409,'Договор на доработке у клиента. Дождитесь новой версии.');
   const paid=env.DB.prepare("SELECT 1 FROM documents WHERE owner=? AND id=? AND billing_state='paid'")
     .bind(row.owner,row.document_id).first();
   if(!paid)throw new HttpError(404,'Договор недоступен.');

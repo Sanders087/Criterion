@@ -8,6 +8,7 @@ import {kickIssueMail} from './issue-mail';
 import {kickConsultationMail} from './consultation-mail';
 import {services,ruleVersion,type Service} from './refund-access';
 import {includedServices,withdrawServices} from './refund-ledger';
+import {continuePaidReview} from './review-handoffs';
 
 const list=z.array(z.enum(services)).max(services.length).refine(items=>new Set(items).size===items.length);
 export const decisionInput=z.object({version:z.number().int().nonnegative(),requestId:z.string().uuid(),
@@ -61,9 +62,12 @@ export function assignRefund(id:string,actor:string,input:Decision){
     db.prepare('UPDATE payment_orders SET fulfillment_revision=fulfillment_revision+1,updated_at=? WHERE id=?')
       .bind(now,id).run();
     recordAdminAction(actor,'payment.refund_access',id);
+    const resumed=revoked.includes('contract')&&!current.revoked.includes('contract')&&
+      !revoked.includes('review')&&continuePaidReview(id,now);
     const remaining=current.included.filter(s=>!revoked.includes(s)).map(s=>labels[s]);
     chatEvent(id,'refund_allocated',now,undefined,undefined,
-      'Сверка завершена. В заказе остаются '+remaining.join(', ')+'.');
+      'Сверка завершена. В заказе остаются '+remaining.join(', ')+'.'+
+      (resumed?' Проверка продолжается по последней переданной версии. Доработка от клиента больше не требуется.':''));
     return refundSummary(id);
   });
   kickContractMail();kickIssueMail();kickConsultationMail();

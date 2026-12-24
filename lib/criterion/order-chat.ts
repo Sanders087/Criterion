@@ -65,7 +65,10 @@ export function readChat(id:string,actor:string,cursor:{before?:number;after?:nu
     .bind(scope.side,id).first<{version:number;readThrough:number;unread:number}>()!;
   const {version,...receipt}=counts;
   const page:ChatPage={items,hasMore:rows.length>pageSize,...receipt,status:currentStatus(id,scope)};
-  if(cursor.version!==undefined&&cursor.version<version){
+  // Starting a review predates the fulfillment counter. Refresh the order on
+  // its chat event as well, even when both participants still see version 0.
+  const started=cursor.before===undefined&&items.some(item=>item.kind==='working');
+  if(cursor.version!==undefined&&(cursor.version<version||started&&cursor.version===version)){
     page.updatedOrder=presentOrder(getServiceOrder(id,actor,scope.side==='reviewer'),actor);
   }
   return page;

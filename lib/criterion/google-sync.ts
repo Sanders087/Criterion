@@ -9,6 +9,7 @@ export type CalendarTask={
   target:number|null;
   meetRequest:string|null;
   sent:boolean;
+  previouslyVerified?:(url:string)=>boolean;
 };
 export type CalendarResult=
   | {status:'confirmed';meet:GoogleEvent['meet'];url:string|null}
@@ -20,6 +21,12 @@ const exact=(event:GoogleEvent,start:number)=>event.start===start&&event.end===s
 
 function confirmed(task:CalendarTask,event:GoogleEvent):CalendarResult{
   if(!task.meetRequest)return {status:'confirmed',meet:'none',url:null};
+  // The caller already checked event ownership, ID and exact times. Never learn
+  // a new room without a matching request, even on a previously verified event.
+  if((task.action==='move'||task.action==='check')&&event.meetRequest===null&&
+      event.unverifiedRoom&&task.previouslyVerified?.(event.unverifiedRoom)){
+    return {status:'confirmed',meet:'ready',url:event.unverifiedRoom};
+  }
   // A copied conference or a response to an earlier request must never
   // become a private meeting link for this reservation.
   if(event.meetRequest!==task.meetRequest||event.meet==='none'||(event.meet==='ready'&&!event.url))

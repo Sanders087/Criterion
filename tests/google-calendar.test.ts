@@ -157,6 +157,22 @@ test('Reads distinguish missing, foreign, pending, valid and failed Google confe
     await assert.rejects(read(data),failed);
 });
 
+test('Time updates can leave an unverified Meet room but never authorize it from the URL alone',async()=>{
+  const {createRequest,...room}=conference;
+  const read=(data:unknown,hangoutLink=link)=>harness(()=>Response.json({...event,conferenceData:data,hangoutLink})).calendar.get(id);
+  const retained=await read(room);
+  assert.equal(retained?.unverifiedRoom,link);
+  assert.equal(retained?.url,null);
+  assert.equal(retained?.meetRequest,null);
+  assert.equal(retained?.meet,'failed');
+  for(const invalid of [
+    {...room,createRequest:{...createRequest,requestId:'malformed'}},
+    {...room,conferenceSolution:{key:{type:'other'}}},
+    {...room,entryPoints:[...room.entryPoints,{entryPointType:'video',uri:link}]},
+  ])assert.equal((await read(invalid))?.unverifiedRoom,undefined);
+  assert.equal((await read(room,'https://meet.google.com/zzz-zzzz-zzz'))?.unverifiedRoom,undefined);
+});
+
 test('Foreign IDs and invalid conditional writes are rejected before any OAuth or calendar request',async()=>{
   const {calendar,calls}=harness();
   await assert.rejects(calendar.get('../events/other'),failed);

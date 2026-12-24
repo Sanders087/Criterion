@@ -40,7 +40,7 @@ type Fulfillment = ReviewFields & {
   access_contract:number; access_review:number; access_video:number; access_consultation:number; access_pending:number;
 };
 type OrderRow = Fulfillment & {
-  issue_number:number|null;
+  issue_number:number|null; video_message_seq:number|null;
   id: string; document_id: string; owner: string;
   consultation_timezone: string | null; meeting_url: string | null; fulfillment_revision: number;
 };
@@ -56,6 +56,9 @@ const fulfillmentColumns = `${reviewColumns},p.status,p.amount,p.is_test,p.packa
   (SELECT method FROM consultation_bookings WHERE order_id=p.id AND released_at IS NULL) AS booking_method`;
 const orderColumns = `${fulfillmentColumns},p.id,p.document_id,p.owner,
   p.consultation_timezone,p.meeting_url,p.fulfillment_revision,
+  (SELECT m.seq FROM order_messages m JOIN order_video_uploads u ON u.id=m.video_id AND u.order_id=m.order_id
+    WHERE m.order_id=p.id AND m.kind='video' AND m.video_id=p.video_upload_id
+    AND u.circle=1 AND u.published_at IS NOT NULL AND u.duration_ms>0 ORDER BY m.seq DESC LIMIT 1) AS video_message_seq,
   (SELECT max(i.number) FROM review_issues i WHERE i.order_id=p.id) AS issue_number`;
 const operatorOrders = "p.status IN ('CONFIRMED','PARTIAL_REFUNDED','REFUNDED') AND json_extract(p.package_snapshot,'$.signature')=1";
 
@@ -94,7 +97,7 @@ function videoWindow(row:Fulfillment,allowed:boolean){
 
 export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
   const result = fulfillment(row);
-  const review = summary(row,actor);
+  const review = summary(row,actor,result.access);
   const canAccess = result.paid && (!review || actor===row.owner || review.canReview===true);
   const canReview=canAccess&&result.access.review;
   const video=videoWindow(row,canAccess&&result.access.video);
@@ -107,6 +110,8 @@ export function presentOrder(row: OrderRow, actor?:string): ServiceOrder {
       bookingPending:['pending','cancelled'].includes(row.consultation_status)}:{})}:{}), documentId: row.document_id, ...(row.is_test ? {isTest:true} : {}), paymentStatus: row.status,
     ...(canReview && row.issue_number?{issueNumber:row.issue_number}:{}),
     signatureReady: Boolean(canReview && row.has_signature), videoFileReady: Boolean(canVideo && row.has_video_file),
+    ...(canVideo && review && review.status!=='waiting' && row.video_message_seq && video.videoExpiresAt!=null
+      ?{videoMessageSeq:row.video_message_seq}:{}),
     videoUrl: canVideo && !row.video_upload_id ? legacyVideoPath(row.id,row.video_url) : null,
     consultationAt: canMeet ? row.consultation_at : null, timezone: canMeet ? row.consultation_timezone : null,
     meetingUrl: canMeet && (!google||(google.sync==='synced'&&google.meet==='ready'&&row.booking_method==='meet'))

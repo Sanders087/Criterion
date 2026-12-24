@@ -198,9 +198,26 @@ export const orderReviews = sqliteTable('order_reviews', {
   versionNumber:integer('version_number'),
   documentRevision:integer('document_revision'),
   snapshot:text('snapshot'),
+  handoff:integer('handoff').notNull().default(1),
 },t=>[index('order_review_queue').on(t.state,t.dueAt),
   index('order_reviews_due').on(t.dueAt,t.orderId),
   check('order_review_state',sql`state IN ('waiting','submitted','working','issued')`)]);
+
+// Only explicitly submitted snapshots. An entry for the current handoff is an
+// open request for changes. Advancing order_reviews.handoff closes it atomically.
+export const reviewHandoffs=sqliteTable('review_handoffs',{
+  orderId:text('order_id').notNull().references(()=>orderReviews.orderId,{onDelete:'cascade'}),
+  handoff:integer('handoff').notNull(),
+  snapshot:text('snapshot').notNull(),
+  submittedAt:integer('submitted_at').notNull(),
+  requestId:text('request_id'),
+  changeId:text('change_id'),
+  reason:text('reason'),
+  draft:text('draft'),
+  draftRevision:integer('draft_revision'),
+},t=>[primaryKey({columns:[t.orderId,t.handoff]}),
+  uniqueIndex('review_handoff_request').on(t.orderId,t.requestId),
+  uniqueIndex('review_handoff_change').on(t.orderId,t.changeId)]);
 
 // Message sequence numbers are local to one order. Retried requests use the
 // participant side rather than a guest cookie, so login does not change the key.

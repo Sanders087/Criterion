@@ -64,7 +64,9 @@ function claim(id:string,manual:boolean){
   return db.writeTransaction(()=>{
     const job=activeJob(id);
     const now=Date.now();
-    if(!job||!eligible(job)||(job.lease_until??0)>now)return;
+    if(!job||(job.lease_until??0)>now)return;
+    const row=eligible(job);
+    if(!row)return;
     if(!manual&&job.attempts>=2&&job.next_at>now)return;
     const lease=crypto.randomUUID();
     // Request a new conference only after an explicit retry of a known failure.
@@ -79,7 +81,7 @@ function claim(id:string,manual:boolean){
     db.prepare(`UPDATE calendar_jobs SET action=?,state=?,meet_request=?,meet=?,sent=?,attempts=?,
       lease=?,lease_until=?,next_at=? WHERE event_id=?`).bind(job.action,job.state,job.meet_request,job.meet,
         job.sent,job.attempts,lease,now+minute,now+minute,job.event_id).run();
-    return {...job,lease};
+    return {...job,lease,meetingUrl:row.meetingUrl};
   });
 }
 
@@ -196,7 +198,13 @@ export async function reconcileBooking(id:string,manual=false){
   const job=claim(id,manual);
   if(!job)return;
   const result=await syncGoogleEvent(api,{eventId:job.event_id,action:job.action,start:job.start_at,target:job.target_at,
-    meetRequest:job.meet_request,sent:!!job.sent},()=>beforeWrite(job));
+    meetRequest:job.meet_request,sent:!!job.sent,previouslyVerified:url=>{
+      if(job.meet!=='ready'||(job.meetingUrl!==null&&job.meetingUrl!==url))return false;
+      // A no-show clears the displayed URL. The event-specific binding survives.
+      const digest=createHash('sha256').update(url).digest('hex');
+      return !!env.DB.prepare('SELECT 1 FROM calendar_rooms WHERE digest=? AND event_id=?')
+        .bind(digest,job.event_id).first();
+    }},()=>beforeWrite(job));
   const applied=env.DB.writeTransaction(()=>{
     const row=eligible(job);
     if(!row||!ownsLease(job))return false;

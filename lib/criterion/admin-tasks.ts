@@ -4,13 +4,14 @@ import {calendarEnabled} from './schedule-store';
 import {completedSql,needsReviewSql,needsVideoSql,needsConsultationSql} from './signature-status';
 import {pausedSql,serviceAccessSql} from './refund-access';
 import {unreadSql} from './chat-events';
+import {changesRequestedSql} from './review-handoffs';
 import {activeReviewer} from './admin-access';
 import { env } from '../runtime';
 import { HttpError } from './server';
 import { getServiceOrder, presentOrder } from './service-orders';
 import type { ServiceOrder } from './packages';
 
-export const taskSteps = ['version','submitted','working','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','refund_pending','done','refunded'] as const;
+export const taskSteps = ['version','submitted','working','rework','signature','video','offer','reschedule','waiting','scheduled','finish','no_show','manual_review','refund_pending','done','refunded'] as const;
 export type TaskStep = typeof taskSteps[number];
 export type TaskFilter = 'active' | 'all' | 'soon' | 'overdue' | 'awaiting_client' | TaskStep;
 export type TaskPackage = 'all' | 'video' | 'consultation';
@@ -58,7 +59,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
   const sortSql = sort==='activity' ? 'activity DESC' : `dueSoon DESC, CASE WHEN dueSoon THEN dueAt END,
     CASE WHEN step IN ('finish','reschedule','manual_review') THEN 0
       WHEN step IN ('submitted','working','signature','video','offer') THEN 1
-      WHEN step IN ('version','waiting','scheduled') THEN 2 ELSE 3 END`;
+      WHEN step IN ('version','rework','waiting','scheduled') THEN 2 ELSE 3 END`;
   const rows = env.DB.prepare(`WITH queue AS (
     SELECT p.id, p.is_test AS isTest, coalesce(d.title,'Удалённый договор') AS title, coalesce(a.email,c.email,'') AS email,
       json_extract(p.package_snapshot,'$.name') AS packageName,
@@ -73,6 +74,7 @@ export function taskQueue(filter: TaskFilter, search: string, page: number, pack
         WHEN ${completedSql} THEN 'done'
         WHEN p.consultation_status IN ('no_show','manual_review') AND ${serviceAccessSql('consultation')} THEN p.consultation_status
         WHEN r.state='waiting' THEN 'version'
+        WHEN r.state='working' AND ${changesRequestedSql} THEN 'rework'
         WHEN r.state IN ('submitted','working') AND ${serviceAccessSql('review')} THEN r.state
         WHEN ${needsReviewSql} THEN 'signature'
         WHEN ${needsVideoSql} THEN 'video'

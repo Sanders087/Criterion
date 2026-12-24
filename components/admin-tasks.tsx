@@ -13,6 +13,7 @@ const stepLabels: Record<TaskStep, string> = {
   version: 'Ожидает выбора версии',
   submitted: 'Передан на проверку',
   working: 'На проверке',
+  rework: 'Ждём правок клиента',
   signature: 'Выдать подписанный PDF',
   video: 'Выдать видео',
   offer: 'Предложить время',

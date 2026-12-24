@@ -19,6 +19,8 @@ next-env.d.ts
 
 # Test output
 /coverage/
+/tmp/pdfs/
+/output/pdf/
 
 # Package-manager logs
 npm-debug.log*

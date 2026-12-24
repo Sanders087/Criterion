@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from 'react';
 import {CheckCheck, ChevronLeft, ChevronRight, Copy, FilePenLine, Save, X} from 'lucide-react';
 import {ApiError, asClientError, requestJson} from '../lib/criterion/client-session';
 import type {Section} from '../lib/criterion/domain';
+import {sameReviewText} from '../lib/criterion/review-diff';
 import type {WorkingCopy as Draft} from '../lib/criterion/review-editor';
 import type {ReviewSnapshot} from '../lib/criterion/order-review';
 import {CriterionError} from './criterion-error';
@@ -215,7 +216,7 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:(issued:boolean)=>
     }}>
     <header className="re-head">
       <div><h2>Редактор договора</h2>
-        {data&&<p>Версия клиента №{data.original.number} · {data.draft.revision?'Ваша редакция №'+data.draft.revision:'Без сохранённых правок'}</p>}
+        {data&&<p>Версия клиента №{data.original.number} · {data.draft.revision&&!sameReviewText(data.draft,data.original)?'Ваша редакция №'+data.draft.revision:'Без сохранённых правок'}</p>}
       </div>
       <button type="button" className="icon-button" disabled={busy} aria-label="Закрыть редактор" onClick={exit}>
         <X size={21} aria-hidden="true"/>
@@ -300,12 +301,12 @@ function EditorDialog({endpoint,close}:{endpoint:string;close:(issued:boolean)=>
   </dialog>;
 }
 
-export function ReviewerEditor({endpoint,disabled,onIssued}:{endpoint:string;disabled:boolean;onIssued:()=>void}){
+export function ReviewerEditor({endpoint,disabled,onIssued,onClosed}:{endpoint:string;disabled:boolean;onIssued:()=>void;onClosed:()=>void}){
   const [open,setOpen]=useState(false);
   return <>
     <button type="button" className="button primary" disabled={disabled} onClick={()=>setOpen(true)}>
       <FilePenLine size={16} aria-hidden="true"/>Открыть редактор
     </button>
-    {open&&<EditorDialog endpoint={endpoint} close={issued=>{setOpen(false);if(issued)onIssued()}}/>}
+    {open&&<EditorDialog endpoint={endpoint} close={issued=>{setOpen(false);if(issued)onIssued();else onClosed()}}/>}
   </>;
 }

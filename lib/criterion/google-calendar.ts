@@ -31,6 +31,8 @@ export function googleConfig(source:Record<string,string|undefined>=process.env)
 export type GoogleEvent={
   id:string;start:number;end:number;etag:string;owned:boolean;
   meet:'none'|'pending'|'ready'|'failed';url:string|null;meetRequest:string|null;
+  // Not an approved link. Only a prior binding to this event can validate it.
+  unverifiedRoom?:string;
 };
 
 const instant=z.iso.datetime({offset:true}).transform(value=>Date.parse(value)).pipe(z.number().int());
@@ -71,13 +73,18 @@ function readEvent(id:string,body:unknown):GoogleEvent|null{
   const status=request?.status?.statusCode;
   const kind=data?.conferenceSolution?.key.type;
   if(request&&opaque.test(request.requestId))event.meetRequest=request.requestId;
-  const link=data?.entryPoints?.find(entry=>entry.entryPointType==='video')?.uri??row.hangoutLink;
+  const videos=data?.entryPoints?.filter(entry=>entry.entryPointType==='video')??[];
+  const link=videos[0]?.uri??row.hangoutLink;
+  const validLink=link&&meetUrl.test(link)&&videos.length<=1&&(!row.hangoutLink||link===row.hangoutLink);
   if(status==='pending')event.meet='pending';
-  else if((status==='success'||!status)&&(!kind||kind==='hangoutsMeet')&&link&&meetUrl.test(link)
-    &&(!row.hangoutLink||link===row.hangoutLink)&&event.meetRequest){
+  else if((status==='success'||!status)&&(!kind||kind==='hangoutsMeet')&&validLink&&event.meetRequest){
     event.url=link;
     event.meet='ready';
-  }else event.meet='failed';
+  }else{
+    event.meet='failed';
+    // Calendar can drop createRequest after a time-only PATCH.
+    if(!request&&kind==='hangoutsMeet'&&validLink)event.unverifiedRoom=link;
+  }
   return event;
 }
 

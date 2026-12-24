@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import {Download} from 'lucide-react';
+import {CheckCircle2,Download} from 'lucide-react';
 import {expiredVideoText,useVideoExpired,VideoExpiry} from './video-access';
 import {resultAccess} from './order-access';
 import type { ServiceOrder } from '../lib/criterion/packages';
@@ -10,6 +10,18 @@ export function OrderVideo({order}:{order:ServiceOrder}) {
   const expired=useVideoExpired(order.videoExpiresAt,order.videoExpired);
   if (!resultAccess(order).video) return null;
   if (expired) return <p role="status" data-video-expired="true">{expiredVideoText}. Видеоразбор был выдан.</p>;
+  if (order.videoFileReady && order.videoMessageSeq) {
+    return <div className="order-video-access">
+      <span className="order-video-delivered"><CheckCircle2 size={16} aria-hidden="true"/>Видео в чате</span>
+      <button type="button" className="text-button" onClick={()=>{
+        const chat=document.getElementById('order-chat');
+        chat?.focus({preventScroll:true});
+        chat?.scrollIntoView({block:'center'});
+        chat?.dispatchEvent(new Event('criterion:show-video'));
+      }}>Перейти к видео</button>
+      <small><VideoExpiry until={order.videoExpiresAt}/></small>
+    </div>;
+  }
   if (order.videoFileReady) {
     const src='/api/service-orders/'+encodeURIComponent(order.id)+'/video?v='+order.version;
     return <InlinePlayer key={src} src={src} until={order.videoExpiresAt}/>;

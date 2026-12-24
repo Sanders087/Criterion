@@ -58,7 +58,7 @@ function documentStage(doc:DocumentSummary) {
   }
   switch(review?.status){
     case 'submitted': return {stage:'review',label:'Передано Андрею'};
-    case 'working': return {stage:'review',label:'Андрей проверяет договор'};
+    case 'working': return {stage:'review',label:review.changesRequested?'Нужны ваши правки':'Андрей проверяет договор'};
     case 'issued': return {stage:'final',label:'Договор проверен'};
     default: return {stage:doc.stage,label:stageLabels[doc.stage]};
   }
@@ -149,7 +149,7 @@ export default function CustomerDocuments({documents,onCreate}:{documents:Docume
         const {stage,label}=documentStage(doc);
         const kind=KINDS.find(item=>item.id===doc.kind);
         const waiting=needsVersion(doc);
-        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)+(waiting?'#review':'')} data-handoff={waiting?'waiting':undefined} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId} aria-describedby={titleId+'-status'}
+        return <a key={doc.id} href={'/?document='+encodeURIComponent(doc.id)+(waiting||doc.order?.review?.changesRequested?'#review':'')} data-handoff={waiting?'waiting':undefined} referrerPolicy="same-origin" className="cdoc-row" aria-labelledby={titleId} aria-describedby={titleId+'-status'}
           onClick={()=>remember(doc.id)}>
           <div className="cdoc-name"><span className="cdoc-icon"><FileText size={19} aria-hidden="true"/></span><div>
             <strong id={titleId}>{doc.title}</strong>

@@ -212,7 +212,7 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   return()=>{stopped=true;clearInterval(timer);window.removeEventListener('pageshow',restoreCheckout);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh)};
  },[pollingId,testPayment]);
  function sync(next:Contract){setDoc(next);setFacts(next.facts);setContext(next.context);setSaved(true);setPreviewVersion(null);if(next.id!=='example'){
-   const review=location.hash==='#review'&&new URLSearchParams(location.search).get('document')===next.id&&next.order?.review?.status==='waiting';
+   const review=location.hash==='#review'&&new URLSearchParams(location.search).get('document')===next.id&&(next.order?.review?.status==='waiting'||next.order?.review?.changesRequested);
    history.replaceState(null,'','/?document='+encodeURIComponent(next.id)+(review?'#review':''));
   }
  }
@@ -279,7 +279,11 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
   if(demo){d=structuredClone(doc);if(name==='edit'){d.sections=extra.sections as Section[];d.issues=review(d);d.versions.push(snapshot(d,'Ручные правки'))}if(name==='review')d.issues=review(d);if(name==='finalize'){d.stage='final';d.versions.push(snapshot(d,'Итоговая версия'))}if(name==='reopen')d.stage='review';if(name==='restore'){const v=d.versions.find(v=>v.number===extra.version)!;d.sections=v.sections;d.issues=review(d);d.stage='review';d.versions.push(snapshot(d,'Восстановленная версия'))}if(name==='delete'){setDoc(null);setView('home');setConfirm(null);return}d.revision++;}
   else{d=await api(`/api/documents/${doc.id}`,actionOperation(name),'PATCH',{action:name,revision:doc.revision,...(['generate','save'].includes(name)?{facts,context}:{}),...extra});if(name==='delete'){location.replace('/documents');return}}
   sync(d);setMessage('');setConfirm(null);setEdit(false);
-  if(name==='revise')setToast('');
+  if(d.order?.review?.changesRequested&&d.versions.length>doc.versions.length){
+    setToast('Изменения сохранены. Проверьте и отправьте версию Андрею.');
+    requestAnimationFrame(()=>document.getElementById('review')?.scrollIntoView({block:'start'}));
+  }
+  else if(name==='revise')setToast('');
   else if(name==='resolveRevision')setToast(Array.isArray(extra.acceptedIds)&&extra.acceptedIds.length?'Выбранные правки сохранены':'Все правки отклонены. Договор остался без изменений.');
   else if(name!=='message')setToast(demo?'Изменения в примере действуют до закрытия страницы':'Изменения сохранены');
   await load();
@@ -362,24 +366,33 @@ export default function Workspace({initialView='home',guestEntry=false}:{initial
  }
  async function submitReview(number:number,requestId:string){
   const order=doc?.order;
-  if(!doc||!order?.paid||order.review?.status!=='waiting'||docDirty||pendingRevision||order.access?.pending)return;
+  if(!doc||!order?.paid||!order.review||docDirty||pendingRevision||order.access?.pending)return;
+  const previous=order.review;
+  const replacing=previous.status!=='waiting';
+  if(replacing&&previous.status!=='submitted'&&!previous.changesRequested)return;
   await run('Передаём договор Андрею',async()=>{
    try {
     const {review,bookingEnabled,bookingPending}=await api<{review:NonNullable<ServiceOrder['review']>;bookingEnabled?:boolean;bookingPending?:boolean}>(
      '/api/service-orders/'+encodeURIComponent(order.id)+'/review','save','POST',
-     {number,revision:doc.revision,requestId}
+     {number,revision:doc.revision,requestId,...(replacing?{expectedHandoff:previous.handoff}:{}),...(previous.changesRequested?{respondToChanges:true}:{})}
     );
-    if(!review||review.status==='waiting'||review.number!==number)
+    if(!review||review.status==='waiting'||review.number!==number||review.changesRequested)
      throw new ApiError(409,'Обновите статус заказа и проверьте отправленную версию.');
-    setDoc(current=>current?.order?.id===order.id&&current.order.version===order.version&&current.order.review?.status==='waiting'
+    setDoc(current=>current?.order?.id===order.id&&current.order.version===order.version&&current.order.review?.handoff===previous.handoff
      ?{...current,order:{...current.order,review,bookingEnabled,bookingPending}}:current);
+    if(replacing){
+      setToast('Версия '+number+' отправлена Андрею');
+      const fresh=await api<{order?:ServiceOrder}>('/api/documents/'+encodeURIComponent(doc.id)+'?access=1','open').catch(()=>undefined);
+      if(fresh?.order)receiveOrder(fresh.order);
+    }
    } catch(cause) {
     // Another tab may have sent a different version, changed the text or received a refund.
     if(cause instanceof ApiError&&[403,404,409].includes(cause.status)){
      const current=await api('/api/documents/'+encodeURIComponent(doc.id),'open').catch(()=>undefined);
      if(current){
       sync(current);
-      if(current.order?.id===order.id&&current.order.review?.number===number)return;
+      if(current.order?.id===order.id&&current.order.review?.number===number&&!current.order.review.changesRequested&&
+         (!replacing||(current.order.review.handoff??0)>(previous.handoff??0)))return;
      }
     }
     throw cause;

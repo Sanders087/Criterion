@@ -22,6 +22,7 @@ export type OrderSnapshot={id:PackageId;name:string;amount:number;signature:bool
 export type ReviewSummary = {
   status:'waiting'|'submitted'|'working'|'issued';
   number?:number; submittedAt?:number; dueAt:number; canReview?:boolean;
+  handoff?:number; changesRequested?:boolean; draftRevision?:number; canRequestChanges?:boolean;
 };
 export type ServiceAccess={contract:boolean;review:boolean;video:boolean;consultation:boolean;pending:boolean};
 type VideoAccess={videoExpiresAt?:number|null;videoExpired?:boolean};
@@ -40,4 +41,4 @@ export type ServiceOrderSummary = VideoAccess & {google?:CalendarStatus} & {
   snapshot:Pick<OrderSnapshot,'name'|'amount'>;
 };
 export type BookingMethod='meet'|'teams'|'telemost'|'whatsapp'|'telegram';
-export type ServiceOrder=VideoAccess & {google?:CalendarStatus} & {deadlines?:import('./deadlines').ServiceDeadline[];access?:ServiceAccess;bookingEnabled?:boolean;bookingMethod?:BookingMethod;bookingPending?:boolean;issueNumber?:number;review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};
+export type ServiceOrder=VideoAccess & {google?:CalendarStatus} & {deadlines?:import('./deadlines').ServiceDeadline[];access?:ServiceAccess;bookingEnabled?:boolean;bookingMethod?:BookingMethod;bookingPending?:boolean;issueNumber?:number;review?:ReviewSummary;id:string;documentId:string;isTest?:boolean;paymentStatus:string;paid:boolean;snapshot:OrderSnapshot;signatureReady:boolean;videoFileReady:boolean;videoMessageSeq?:number;videoUrl:string|null;consultationAt:string|null;timezone:string|null;meetingUrl:string|null;consultationStatus:string;complete:boolean;version:number};

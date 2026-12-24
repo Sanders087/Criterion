@@ -128,14 +128,21 @@ async function replace(order){
     who:actor,method:'PUT',headers:{'x-upload-id':uploadId,'x-chunk-index':String(offset/VIDEO_CHUNK_BYTES)},
     body:sample.subarray(offset,offset+VIDEO_CHUNK_BYTES),
   });
+  // Keep the upload distinct from publication even on a very fast test server.
+  db.prepare('UPDATE order_video_uploads SET created_at=created_at-60000 WHERE id=?').bind(uploadId).run();
   const publish=()=>request(order.video,{who:actor,method:'PATCH',body:{uploadId}});
   const before=Date.now(),published=await publish(),after=Date.now();
   assert.equal(published.version,version+1);
   assert.equal(published.videoFileReady,true);
   assert.ok(!published.videoExpired);
-  const receipt=db.prepare('SELECT published_at,expires_at FROM order_video_uploads WHERE id=?').bind(uploadId).first();
+  const receipt=db.prepare('SELECT created_at,published_at,expires_at FROM order_video_uploads WHERE id=?').bind(uploadId).first();
   const eventAt=db.prepare("SELECT max(created_at) AS at FROM order_service_events WHERE order_id=? AND action='video'").bind(order.id).first().at;
-  assert.ok(eventAt>=before&&eventAt<=after);
+  // The HTTP server and test runner are separate processes. Only this wall-clock
+  // comparison needs a tolerance on Windows. The persisted times must match exactly.
+  const skew=process.platform==='win32'?32:0;
+  assert.ok(eventAt>=before-skew&&eventAt<=after+skew);
+  assert.ok(receipt.published_at>receipt.created_at);
+  assert.equal(receipt.published_at,eventAt);
   assert.equal(receipt.expires_at,eventAt+accessPeriod);
   assert.equal(published.videoExpiresAt,receipt.expires_at);
   assert.equal((await publish()).videoExpiresAt,receipt.expires_at,'replaying publication cannot prolong access');

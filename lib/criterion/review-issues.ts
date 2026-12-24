@@ -43,7 +43,7 @@ export function correctIssue(id:string,actor:string,input:z.infer<typeof correct
     const previous=db.prepare('SELECT number,reason,reviewer_id FROM review_corrections WHERE order_id=? AND request_id=?')
       .bind(id,input.requestId).first<{number:number;reason:string;reviewer_id:string}>();
     if(previous&&previous.number===input.number&&previous.reason===input.reason&&previous.reviewer_id===actor)
-      return {review:summary(row,actor)};
+      return {review:summary(row,actor,row.access)};
     const last=db.prepare(`SELECT a.number,a.revision,a.body FROM review_approvals a JOIN review_issues i USING(order_id,number)
       WHERE a.order_id=? ORDER BY a.number DESC LIMIT 1`).bind(id).first<{number:number;revision:number;body:string}>();
     if(previous||row.review_state!=='issued'||!last||last.number!==input.number)
@@ -61,6 +61,7 @@ export function correctIssue(id:string,actor:string,input:z.infer<typeof correct
     db.prepare("INSERT INTO order_service_events(id,order_id,actor,action,created_at) VALUES(?,?,?,'correction',?)")
       .bind(crypto.randomUUID(),id,actor,now).run();
     chatEvent(id,'correction',now);
-    return {review:summary({...row,review_state:'working'},actor)};
+    const updated=reviewAccess(id,actor);
+    return {review:summary(updated,actor,updated.access)};
   });
 }

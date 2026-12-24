@@ -13,6 +13,7 @@
   min-height:40px;
   text-align:left;
 }
+.order-video-delivered {display:inline-flex;align-items:center;gap:6px;color:var(--green)}
 .order-video-access small {color:var(--dim);line-height:1.45}
 .video-expires {font-variant-numeric:tabular-nums}
 .order-chat .circle-player time.video-expires {white-space:normal}

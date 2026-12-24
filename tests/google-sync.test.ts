@@ -49,6 +49,22 @@ test('Stale permission, adjacent busy time, vanished events and manual changes b
     assert.equal(fixture2.calls.length,0);
   }
 });
+test('Missing createRequest preserves only a known room on a move or later check',async()=>{
+  const other='https://meet.google.com/zzz-zzzz-zzz';
+  const missing={...event,meet:'failed' as const,meetRequest:null,unverifiedRoom:meet};
+  const check={...task,action:'check' as const,previouslyVerified:(url:string)=>url===meet};
+  const run=(input:CalendarTask,ev:GoogleEvent=missing)=>syncGoogleEvent(fixture(ev).api,input,()=>false);
+  const ready={status:'confirmed',meet:'ready',url:meet};
+  const failed={status:'confirmed',meet:'failed',url:null};
+  assert.deepEqual(await run(check),ready);
+  assert.deepEqual(await run({...check,action:'move',target:start,start:start-4*duration}),ready);
+  assert.deepEqual(await run({...check,action:'create'}),failed);
+  assert.deepEqual(await run({...check,previouslyVerified:undefined}),failed);
+  assert.deepEqual(await run(check,{...missing,unverifiedRoom:other}),failed);
+  assert.deepEqual(await run(check,{...missing,meetRequest:'c'.repeat(32)}),failed);
+  assert.equal((await run(check,{...missing,owned:false})).status,'conflict');
+});
+
 test('Only a matching conference request on the same event exposes Meet. Other methods never do',async()=>{
   const {api,calls}=fixture({...event,meetRequest:'c'.repeat(32),meet:'ready',url:meet});
   const run=(input:CalendarTask)=>syncGoogleEvent(api,input,()=>true);

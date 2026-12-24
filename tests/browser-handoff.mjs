@@ -572,12 +572,108 @@ async function scenario(width,packageId){
   }
 }
 
+async function reworkScenario(){
+  const {id,doc,dueAt}=purchase('video');
+  const [client,operator]=await Promise.all([session(owner,390),session(reviewer,390)]);
+  const panel=review(client),card=review(operator);
+  const reason='Укажите срок передачи оборудования в рабочих днях.';
+  const improved='Партия товара будет доставлена в течение семи рабочих дней.';
+  const privateNote='Личная редакция Андрея до уточнения срока.';
+  try{
+    await client.goto(origin+'/documents');
+    await button(client,'Разберусь самостоятельно').click();
+    await client.locator('.cdoc-row[href*="'+doc.id+'"]').click();
+    await panel.getByLabel('Версия для проверки').selectOption('1');
+    await panel.getByRole('checkbox').check();
+    await transition(client,id,button(panel,'Отправить Андрею'),'POST');
+    await button(panel,'Заменить версию').click();
+    await panel.getByRole('checkbox').check();
+    const replace=await transition(client,id,button(panel,'Подтвердить замену'),'POST');
+    assert.equal(replace.expectedHandoff,1);
+    await panel.getByText('Версия 2 отправлена Андрею',{exact:true}).waitFor();
+    // Two more explicit replacements keep the same two saved documents but span multiple history pages.
+    for(const n of [1,2]){
+      await button(panel,'Заменить версию').click();
+      await panel.getByRole('checkbox').check();
+      const another=await transition(client,id,button(panel,'Подтвердить замену'),'POST');
+      assert.equal(another.number,n);
+      await panel.getByText('Версия '+n+' отправлена Андрею',{exact:true}).waitFor();
+    }
+    await operator.goto(origin+'/admin?tab=tasks&task='+id);
+    await card.getByRole('heading',{name:'Версия №2'}).waitFor();
+    assert.equal((await transition(operator,id,button(card,'Взять в работу'),'PATCH')).expectedHandoff,4);
+    const draft=await openEditor(operator);
+    await textField(draft).fill(privateNote);
+    await saveDraft(operator,id,200);
+    await button(draft,'Закрыть редактор').click();
+    await button(card,'Отправить на доработку').click();
+    const request=button(card,'Запросить правки');
+    assert.ok(await request.isDisabled());
+    await card.getByRole('textbox',{name:'Что нужно исправить?'}).fill(reason);
+    const sent=await transition(operator,id,request,'PATCH');
+    assert.equal(sent.revision,1);
+    await card.getByText('Ждём правок клиента',{exact:true}).waitFor();
+    assert.equal(await editControl(operator).count(),0);
+    await client.bringToFront();
+    await panel.locator('.version-reason').filter({hasText:reason}).waitFor();
+    await chat(client).getByText(reason,{exact:false}).waitFor();
+    assert.ok(!(await panel.innerText()).includes(privateNote));
+    assert.equal(await button(panel,'Заменить версию').count(),0);
+    assert.equal(await button(panel,'Отправить исправленную версию').count(),0);
+    await panel.getByRole('link',{name:'К тексту договора'}).click();
+    await button(client.locator('.document-toolbar'),'Редактировать').click();
+    await client.locator('#section-term textarea').fill(improved);
+    await client.locator('[data-guide="save-edits"]').click();
+    const corrected=button(panel,'Отправить исправленную версию');
+    await corrected.waitFor();
+    assert.ok(await corrected.isDisabled());
+    const changes=panel.getByRole('region',{name:'Изменения с версии 2 до 3'});
+    await changes.locator('.version-clauses ins').filter({hasText:'семи'}).waitFor();
+    await changes.locator('.version-clauses del').filter({hasText:'двух'}).waitFor();
+    assert.deepEqual(await changes.locator('.version-clauses p').allTextContents(),['Было'+latest,'Стало'+improved]);
+    await fits(client);
+    await panel.getByRole('checkbox').check();
+    const response=await transition(client,id,corrected,'POST');
+    assert.equal(response.expectedHandoff,4);
+    assert.equal(response.respondToChanges,true);
+    await panel.getByText('Андрей проверяет договор',{exact:true}).waitFor();
+    assert.equal(await corrected.count(),0);
+    await button(panel,'Открыть отправленную версию').click();
+    await panel.getByRole('article',{name:'Отправленная версия'}).getByText(improved).waitFor();
+    assert.equal(await panel.locator('summary').filter({hasText:'Мой сохранённый текст'}).count(),0);
+    await operator.bringToFront();
+    await card.getByRole('heading',{name:'Версия №3'}).waitFor();
+    const diff=card.getByRole('region',{name:'Изменения с версии 2 до 3'});
+    await diff.locator('.version-clauses ins').filter({hasText:'семи'}).waitFor();
+    await diff.locator('.version-clauses del').filter({hasText:'двух'}).waitFor();
+    assert.match(await card.locator('.version-history select option').first().innerText(),/МСК/);
+    await card.getByText('Мой сохранённый текст до доработки',{exact:true}).click();
+    await card.getByText(privateNote,{exact:true}).waitFor();
+    await button(card,'Показать более ранние отправки').click();
+    const history=card.getByLabel('Сравнить с предыдущей отправкой');
+    await history.locator('option[value="3"]').waitFor({state:'attached'});
+    assert.equal(await history.inputValue(),'3');
+    assert.equal(await button(card,'Показать более ранние отправки').count(),0);
+    await card.getByRole('region',{name:'Изменения с версии 1 до 3'}).waitFor();
+    await fits(operator);
+    const updated=await openEditor(operator);
+    assert.equal(await textField(updated).inputValue(),improved);
+    await button(updated,'Предпросмотр выдачи').click();
+    await updated.getByText('Версия клиента №3',{exact:true}).last().waitFor();
+    assert.equal(db.prepare('SELECT due_at FROM order_reviews WHERE order_id=?').bind(id).first().due_at,dueAt);
+    await fits(operator);
+  }finally{
+    await Promise.all([client.context().close(),operator.context().close()]);
+  }
+}
+
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE||undefined});
   account(owner);
   account(reviewer);
   await scenario(390,'video');
   await scenario(1280,'consultation');
+  await reworkScenario();
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
   console.log('Review handoff passed: mobile and desktop, version choice, chat, PDF delivery, editor, two-device conflict, unsigned preview, two explicit approvals, correction and immutable downloads through chat and order history.');

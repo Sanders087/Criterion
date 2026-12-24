@@ -20,7 +20,7 @@ export function calendarFake(){
   let version=0;
   const stamp=()=>'"revision-'+(++version)+'"';
   const google={
-    offline:false,pending:false,failMeet:false,lostWrite:false,conflict:false,
+    offline:false,pending:false,failMeet:false,lostWrite:false,conflict:false,reviseBeforePatch:false,
     busy:[],events:new Map(),requests:[],mail:[],url:'https://meet.google.com/abc-defg-hij',
     dispatch(req){
       google.requests.push(req);
@@ -73,6 +73,10 @@ export function calendarFake(){
         return json(result);
       }
       if(insert&&prior)return error(409);
+      if(method==='PATCH'&&google.reviseBeforePatch){
+        google.reviseBeforePatch=false;
+        prior.etag=stamp();
+      }
       if(!insert&&headers['if-match']!==prior.etag)return error(412);
       if(url.searchParams.get('sendUpdates')!=='none')return error(400);
       if(method==='DELETE')google.events.delete(id);

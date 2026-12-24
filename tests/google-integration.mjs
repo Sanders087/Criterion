@@ -184,23 +184,54 @@ try{
   // A lost move must not update the customer or send mail until verified.
   const letters=()=>google.mail.filter(m=>m.to.includes(owner+'@example.test'));
   const move=command('reschedule',target);
+  // Calendar may update the ETag between reading an event and moving it.
+  // A 412 must preserve the original booking and withhold notifications.
+  google.reviseBeforePatch=true;
+  assert.equal((await patch(actor,move,202)).google.sync,'pending');
+  assert.equal(current().start_at,base);
+  assert.equal(Date.parse(google.events.get(eventId).start.dateTime),base);
+  assert.equal(cards('rescheduled'),0);
+  assert.equal(letters().length,0);
+  assert.equal(writes('PATCH').length,1);
   google.lostWrite=true;
   assert.equal((await patch(actor,move,202)).google.sync,'pending');
   assert.equal(current().start_at,base);
   assert.equal(Date.parse(google.events.get(eventId).start.dateTime),target.start);
   assert.equal(cards('rescheduled'),0);
   assert.equal(letters().length,0);
+  // After a time-only PATCH Google can keep the room but omit createRequest.
+  const movedEvent=google.events.get(eventId);
+  const withRequest=structuredClone(movedEvent);
+  delete movedEvent.conferenceData.createRequest;
   const moved=await sync();
   assert.equal(moved.booking.start,target.start);
   assert.equal(moved.order.meetingUrl,google.url);
+  assert.equal((await request(booking)).google.meetingUrl,google.url);
+  assert.equal((await sync()).google.meetingUrl,google.url);
   assert.equal(current().event_id,eventId);
-  assert.equal(writes('PATCH').length,1);
+  const attempts=writes('PATCH');
+  assert.equal(attempts.length,2);
+  assert.notEqual(attempts[0].headers['if-match'],attempts[1].headers['if-match']);
+  assert.equal(google.events.size,1);
   assert.equal(cards('rescheduled'),1);
   await waitForMail(move.requestId);
   assert.equal(letters().length,1);
   for(const at of [base,target.start])assert.ok(letters()[0].text.includes(appointmentLabel(at,zone)));
   assert.match(letters()[0].text,/Europe\/Moscow/);
   assert.doesNotMatch(letters()[0].text,/PRIVATE_CALENDAR|meet\.google\.com/);
+
+  // A different room without its creation request cannot inherit that trust.
+  const substituted='https://meet.google.com/uvw-klmn-opq';
+  movedEvent.hangoutLink=substituted;
+  movedEvent.conferenceData.entryPoints.find(p=>p.entryPointType==='video').uri=substituted;
+  const mismatch=await sync();
+  assert.ok(!mismatch.google.meetingUrl);
+  assert.equal(mismatch.order.meetingUrl,null);
+  const customer=await request(booking);
+  assert.ok(!customer.google.meetingUrl);
+  assert.ok(!JSON.stringify([mismatch,customer,await request(order)]).includes(substituted));
+  google.events.set(eventId,withRequest);
+  assert.equal((await sync()).google.meetingUrl,google.url);
 
   google.lostWrite=true;
   const cancel=command('cancel');
