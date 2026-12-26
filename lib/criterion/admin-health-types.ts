@@ -10,5 +10,6 @@ export const systemNames = {
 } as const;
 
 export type SystemTest = keyof typeof systemNames;
-export type CheckStep = { label: string; status: 'passed' | 'failed' | 'skipped'; detail: string };
+export type CheckStep = { label: string; status: 'passed' | 'failed' | 'skipped' | 'scheduled'; detail: string;
+  calendarPreview?: { startAt: number; deleteAt: number } };
 export type CheckReport = { target: SystemTest; checkedAt: string; steps: CheckStep[]; reviewerReady?:boolean };

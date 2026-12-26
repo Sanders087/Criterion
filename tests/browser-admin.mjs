@@ -594,16 +594,23 @@ try {
   const insertions=()=>google.requests.filter(r=>r.method==='POST'&&new URL(r.url).pathname.endsWith('/events')).length;
   await page.setViewportSize({width:360,height:800});
   await picker.selectOption({label:'Google Calendar и Meet'});
+  const notice=page.locator('.health-calendar-note');
+  await notice.getByText(/5 минут/).waitFor();
   await fits(page);
   assert.equal(insertions(),0,'Selecting the system must not create an appointment');
   await run.click();
   for(const name of ['Авторизация Google','Занятость календаря','Создание тестовой встречи','Ссылка Google Meet',
-    'Перенос встречи','Удаление тестовой встречи']){
+    'Перенос встречи']){
     const row=outcome.getByRole('row').filter({has:page.getByRole('rowheader',{name,exact:true})});
     await row.getByRole('cell',{name:'Пройдено',exact:true}).waitFor();
   }
+  await outcome.getByRole('row',{name:/Удаление тестовой встречи/}).getByText('Запланировано').waitFor();
+  await notice.getByText(/Встреча в Бангкоке.*В Москве/).waitFor();
+  await notice.getByText(/Удаление запланировано.*МСК/).waitFor();
+  const times=await notice.innerText();
+  assert.doesNotMatch(times,/meet\.google\.com|@example\.test/);
   assert.equal(insertions(),1);
-  assert.equal(google.events.size,0);
+  assert.equal(google.events.size,1);
   assert.doesNotMatch(await outcome.innerText(),/FAKE_CALENDAR|meet\.google\.com|@example\.test/);
   await fits(page);
   await picker.selectOption({label:'Весь цикл'});
@@ -613,8 +620,10 @@ try {
     const row=outcome.getByRole('row').filter({has:page.getByRole('rowheader',{name,exact:true})});
     await row.getByRole('cell',{name:'Пройдено',exact:true}).waitFor();
   }
-  assert.equal(insertions(),2);
-  assert.equal(google.events.size,0);
+  await outcome.getByText(/Пока доступна предыдущая тестовая встреча/).waitFor();
+  assert.equal(await notice.innerText(),times);
+  assert.equal(insertions(),1);
+  assert.equal(google.events.size,1);
   await page.setViewportSize({width:390,height:820});
   await fits(page);
   await tab(page,'Журнал действий');

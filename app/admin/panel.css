@@ -54,6 +54,7 @@
 .health-results tbody td:last-child {color:var(--muted);line-height:1.55}
 .health-outcome {display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
 .health-outcome[data-status=passed] {color:#8fdbbd}
+.health-outcome[data-status=scheduled] {color:var(--accent-light)}
 .health-outcome[data-status=failed] {color:#ffb6a5}
 @media(max-width:680px){
   .health-check .admin-toolbar label {flex:1 1 190px}

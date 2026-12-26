@@ -5,13 +5,16 @@ import {env} from '../runtime';
 import {systemNames, type CheckStep} from './admin-health-types';
 import {calendarHash,googleMode} from './calendar-client';
 import {googleConfig,googleProbeCalendar,type GoogleEvent} from './google-calendar';
-import {conflicts,duration,horizon,type Interval} from './schedule-rules';
+import {conflicts,duration,horizon,minute,type Interval} from './schedule-rules';
 
 type Calendar=ReturnType<typeof googleProbeCalendar>['api'];
 type Probe={calendar_hash:string;event_id:string;start_at:number;target_at:number;lease:string;lease_until:number};
 const labels=['Авторизация Google','Занятость календаря','Создание тестовой встречи',
   'Ссылка Google Meet','Перенос встречи','Удаление тестовой встречи'];
 const leaseMs=120_000;
+// Active workers use UUIDs. An empty lease allows manual retry after an error.
+// This distinct lease protects a successful preview from an early manual retry.
+const previewLease='preview',previewMs=5*minute;
 const identifier=()=>randomBytes(16).toString('hex');
 
 function candidate(busy:Interval[]){
@@ -31,7 +34,10 @@ function claimPrevious(hash:string,manual:boolean){
     const row=db.prepare('SELECT * FROM calendar_probes WHERE id=1').first<Probe>();
     if(!row)return;
     if(row.calendar_hash!==hash)return 'changed';
-    if(row.lease_until>Date.now() && (!manual||row.lease))return 'running';
+    if(row.lease_until>Date.now()){
+      if(row.lease===previewLease)return {preview:row};
+      if(!manual||row.lease)return 'running';
+    }
     const lease=randomUUID();
     db.prepare('UPDATE calendar_probes SET lease=?,lease_until=? WHERE id=1')
       .bind(lease,Date.now()+leaseMs).run();
@@ -88,15 +94,39 @@ async function cleanup(api:Calendar,row:Probe,uncertain=false){
   return absent;
 }
 
-// Called from the existing calendar timer. A restart can interrupt an HTTP
-// probe after Google accepted an insert. Recovery never creates a meeting.
+// Wake at the exact deadline. SQLite remains authoritative across processes,
+// restarts and the regular recovery sweep, even if a timer fires too early.
+let wakeup:ReturnType<typeof setTimeout>|undefined;
+function wakeAt(deadline:number){
+  clearTimeout(wakeup);
+  wakeup=setTimeout(()=>void recoverCalendarProbe().catch(()=>{}),Math.max(0,deadline-Date.now())).unref();
+}
+
+function keepPreview(row:Probe){
+  const now=Date.now(),deadline=now+previewMs;
+  const saved=env.DB.prepare(`UPDATE calendar_probes SET lease=?,lease_until=?
+    WHERE id=1 AND event_id=? AND lease=? AND lease_until>?`)
+    .bind(previewLease,deadline,row.event_id,row.lease,now).run();
+  if(!saved.meta.changes)return;
+  wakeAt(deadline);
+  return deadline;
+}
+
+// Called on startup and by the existing calendar timer. Recovery only cleans
+// marked test meetings and never creates a new event.
 export async function recoverCalendarProbe(){
   if(isProbeDatabase()||!googleMode())return;
   const hash=calendarHash(),config=googleConfig();
-  if(!config||!hash||!env.DB.prepare('SELECT 1 FROM calendar_probes WHERE id=1 AND lease_until<=?')
-    .bind(Date.now()).first())return;
+  if(!config||!hash)return;
+  const pending=env.DB.prepare('SELECT lease,lease_until FROM calendar_probes WHERE id=1 AND calendar_hash=?')
+    .bind(hash).first<Pick<Probe,'lease'|'lease_until'>>();
+  if(!pending)return;
+  if(pending.lease_until>Date.now()){
+    if(pending.lease===previewLease)wakeAt(pending.lease_until);
+    return;
+  }
   const old=claimPrevious(hash,false);
-  if(old&&typeof old==='object')await cleanup(googleProbeCalendar(config).api,old);
+  if(old&&typeof old==='object'&&'event_id' in old)await cleanup(googleProbeCalendar(config).api,old);
 }
 
 async function move(api:Calendar,row:Probe,initial:GoogleEvent){
@@ -119,6 +149,10 @@ export async function runGoogleProbe():Promise<CheckStep[]>{
   const mark=(index:number,status:CheckStep['status'],detail:string)=>{steps[index]={label:labels[index],status,detail};};
   const pass=(index:number,detail:string)=>mark(index,'passed',detail);
   const fail=(index:number,detail:string)=>mark(index,'failed',detail);
+  const scheduled=(startAt:number,deleteAt:number)=>{
+    steps[5]={label:labels[5],status:'scheduled',calendarPreview:{startAt,deleteAt},
+      detail:'Сервис автоматически удалит встречу через 5 минут после проверки. Вкладку можно закрыть.'};
+  };
   const config=googleConfig(),hash=calendarHash();
   if(!config||!hash){
     fail(0,'Проверьте параметры OAuth и идентификатор календаря в переменных запуска.');
@@ -142,6 +176,13 @@ export async function runGoogleProbe():Promise<CheckStep[]>{
     }
     if(previous==='changed'){
       fail(2,'Осталась незавершённая проверка в другом календаре. Восстановите прежнее подключение для очистки.');
+      return steps;
+    }
+    if(previous&&'preview' in previous){
+      mark(2,'skipped','Пока доступна предыдущая тестовая встреча, новая не создаётся.');
+      mark(3,'skipped','Откройте ссылку Meet в предыдущей встрече.');
+      mark(4,'skipped','Повторный запуск не меняет время встречи и срок удаления.');
+      scheduled(previous.preview.target_at,previous.preview.lease_until);
       return steps;
     }
     if(previous&&!await cleanup(api,previous)){
@@ -184,7 +225,16 @@ export async function runGoogleProbe():Promise<CheckStep[]>{
     if(room&&!(moved.meetRequest===requestId&&moved.url===room ||
         moved.meetRequest===null&&moved.unverifiedRoom===room)){
       fail(4,'Время изменилось, но Google не подтвердил сохранение ссылки Meet.');
-    }else pass(4,room?'Время изменилось, ссылка Meet сохранилась.':'Google подтвердил новое время встречи.');
+    }else{
+      pass(4,room?'Время изменилось, ссылка Meet сохранилась.':'Google подтвердил новое время встречи.');
+      if(room){
+        const deadline=keepPreview(row);
+        if(deadline){
+          scheduled(row.target_at,deadline);
+          row=undefined; // The recovery worker owns cleanup from here on.
+        }
+      }
+    }
   }catch{ /* Only the predefined stage messages may enter reports. */ }
   finally{
     if(row&&rejected)finish(row,true);

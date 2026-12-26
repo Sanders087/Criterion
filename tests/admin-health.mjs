@@ -8,7 +8,7 @@ const endpoint = origin + '/api/admin/health/test';
 const modelUrl = 'https://api.openai.com/v1/models/gpt-4.1';
 const mailUrl = 'https://api.resend.com/domains?limit=1';
 const gatewayUrl = 'https://srv678677.hstgr.cloud/criterion-tbank/';
-const tokens = {admin:'a', admin2:'b', support:'c', operator:'d', customer:'e'};
+const tokens = {admin:'a', admin2:'b', support:'c', operator:'d', customer:'e', admin3:'f'};
 const privateText = 'SYNTHETIC-PRIVATE-RESPONSE';
 const modelKey = 'synthetic-model-key';
 const mailKey = 'synthetic-mail-key';
@@ -67,7 +67,7 @@ const fetchMock = {dispatch(message) {
   }
 }};
 
-const staff = {CRITERION_ADMIN_IDS:'admin,admin2',CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator'};
+const staff = {CRITERION_ADMIN_IDS:'admin,admin2,admin3',CRITERION_SUPPORT_IDS:'support',CRITERION_ORDER_OPERATORS:'operator'};
 const app = await createTestApp({fetchMock,bindings:{...staff,
   OPENAI_API_KEY:modelKey, RESEND_API_KEY:mailKey, EMAIL_FROM:'mail@example.test',
   PII_ANALYZER_URL:'http://127.0.0.1:8100/analyze',PII_ANALYZER_TOKEN:piiToken,
@@ -163,7 +163,7 @@ try {
 } finally { await direct.dispose(); }
 const labels=['Авторизация Google','Занятость календаря','Создание тестовой встречи','Ссылка Google Meet',
   'Перенос встречи','Удаление тестовой встречи'];
-const success=labels.map(()=>'passed');
+const success=['passed','passed','passed','passed','passed','scheduled'];
 const denied=['failed','skipped','skipped','skipped','skipped','skipped'];
 const incomplete=await createTestApp({fetchMock,bindings:{...staff,CRITERION_CALENDAR_MODE:'google'}});
 try {
@@ -176,9 +176,10 @@ try {
 // The diagnostic must work without a reviewer, a purchase, or a customer record.
 const google=calendarFake();
 let rejectPath, holdInsert, dropProbeMarker=false, loseDelete=false;
-const traffic=[];
+const traffic=[],deleteTimes=[];
 const transport={async dispatch(message){
   const {method,url,body}=message;
+  if(method==='DELETE')deleteTimes.push(Date.now());
   const path=new URL(url).pathname;
   traffic.push(message);
   if(rejectPath?.(method,path))return reply(403,privateText);
@@ -198,6 +199,7 @@ try {
   seed(calendar,Object.keys(tokens));
   const db=calendar.database();
   const pending=()=>db.prepare('SELECT * FROM calendar_probes').all().results;
+  const file=db.prepare('PRAGMA database_list').first().file;
   const writes=()=>traffic.filter(r=>r.method!=='GET'&&new URL(r.url).pathname.includes('/events'));
   const privateData=/FAKE_CALENDAR|SYNTHETIC_PROVIDER_ERROR|SYNTHETIC-PRIVATE-RESPONSE|meet\.google\.com|@example\.test|criterion-fixture\.apps|criterionProbe|criterionEvent/;
   async function check(actor='admin',target='googleCalendar'){
@@ -207,7 +209,33 @@ try {
     const rows=target==='all'?steps.slice(6,-4):steps;
     assert.deepEqual(rows.map(s=>s.label),labels);
     assert.ok(rows.every(s=>s.detail?.trim()));
+    if(rows[5].status==='scheduled'){
+      const [row]=pending();
+      assert.deepEqual(rows[5].calendarPreview,{startAt:row.target_at,deleteAt:row.lease_until});
+      assert.equal(Date.parse(google.events.get(row.event_id).start.dateTime),row.target_at);
+      assert.doesNotMatch(JSON.stringify(row),privateData);
+    }
     return rows.map(s=>s.status);
+  }
+  // Bring the deadline forward in the isolated database. A new process must
+  // honor it even when the clock hasn't yet reached the next periodic sweep.
+  async function recoverPreview({delay=0,failed=false,protectedEvent=false}={}){
+    const deadline=Date.now()+delay;
+    assert.equal(db.prepare("UPDATE calendar_probes SET lease_until=? WHERE lease='preview'").bind(deadline).run().meta.changes,1);
+    const before=deleteTimes.length;
+    const worker=await createTestApp({bindings:{...bindingsGoogle,DATABASE_PATH:file},fetchMock:transport});
+    try{
+      const until=Date.now()+delay+5000;
+      while(pending()[0]?.lease&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,25));
+      if(protectedEvent)assert.equal(deleteTimes.length,before,'never delete a repurposed meeting');
+      else{
+        assert.ok(deleteTimes.length>before);
+        assert.ok(deleteTimes[before]>=deadline,'no early deletion on startup');
+      }
+      if(failed||protectedEvent)assert.equal(pending()[0].lease,'');
+      else assert.deepEqual(pending(),[]);
+      assert.doesNotMatch(worker.logs(),privateData);
+    }finally{await worker.dispose();}
   }
   const selection={target:'googleCalendar'};
   for(const [actor,status] of [['guest',401],['customer',403],['operator',403],['support',403]])
@@ -216,7 +244,17 @@ try {
   assert.equal((await request(calendar,{...selection,eventId:'a'.repeat(32)})).status,400);
   assert.equal(traffic.length,0);
 
+  const started=Date.now();
   assert.deepEqual(await check(),success);
+  const [preview]=pending();
+  assert.ok(preview.lease_until>=started+300000&&preview.lease_until<=Date.now()+300000);
+  assert.deepEqual(writes().map(r=>r.method),['POST','PATCH']);
+  assert.equal(google.events.size,1);
+  assert.equal(google.events.get(preview.event_id).hangoutLink,google.url);
+  assert.deepEqual(await check('admin3','all'),['passed','passed','skipped','skipped','skipped','scheduled']);
+  assert.deepEqual(pending(),[preview],'repeat must not remove or extend the preview');
+  assert.deepEqual(writes().map(r=>r.method),['POST','PATCH']);
+  await recoverPreview({delay:3200});
   const [insert,move,remove]=writes();
   assert.deepEqual(writes().map(r=>r.method),['POST','PATCH','DELETE']);
   const event=JSON.parse(insert.body);
@@ -245,6 +283,7 @@ try {
   assert.deepEqual(await check('admin','all'),success);
   assert.equal(traffic.filter(r=>r.url==='https://oauth2.googleapis.com/token').length,1,'each run checks a fresh grant');
   assert.notEqual(JSON.parse(writes()[0].body).id,event.id);
+  await recoverPreview();
   assert.equal(google.events.size,0);
 
   traffic.length=0;
@@ -271,6 +310,7 @@ try {
   google.lostWrite=true;
   assert.deepEqual(await check(),success);
   assert.equal(writes().filter(r=>r.method==='POST').length,1);
+  await recoverPreview();
   assert.equal(google.events.size,0);
 
   // The first conditional PATCH loses a race. The retry must use the current ETag,
@@ -279,6 +319,7 @@ try {
   google.reviseBeforePatch=true;
   loseDelete=true;
   assert.deepEqual(await check(),success);
+  await recoverPreview();
   loseDelete=false;
   const retried=writes();
   assert.deepEqual(retried.map(r=>r.method),['POST','PATCH','PATCH','DELETE']);
@@ -299,11 +340,13 @@ try {
   }finally{holdInsert.resume.resolve();holdInsert=undefined;}
   assert.deepEqual(await first,success);
   assert.equal(writes().filter(r=>r.method==='POST').length,1);
+  await recoverPreview();
   assert.equal(google.events.size,0);
 
   // An unconfirmed deletion must survive the request, blocking more inserts until reconciliation.
   rejectPath=method=>method==='DELETE';
-  assert.equal((await check('admin2'))[5],'failed');
+  assert.deepEqual(await check('admin2'),success);
+  await recoverPreview({failed:true});
   const [left]=pending();
   assert.doesNotMatch(JSON.stringify(left),privateData);
   assert.equal(left.lease,'');
@@ -316,18 +359,16 @@ try {
   assert.deepEqual(await check('admin2'),success);
   const removed=writes().findIndex(r=>r.method==='DELETE'&&new URL(r.url).pathname.endsWith('/'+left.event_id));
   assert.ok(removed>=0&&removed<writes().findIndex(r=>r.method==='POST'));
+  await recoverPreview();
   assert.equal(google.events.size,0);
   assert.deepEqual(pending(),[]);
 
   // Simulate process loss with an expired lease. A new process opening the same DB
   // must reconcile the previous probe on startup without another administrator click.
-  rejectPath=method=>method==='DELETE';
-  assert.equal((await check('admin2'))[5],'failed');
+  assert.deepEqual(await check('admin2'),success);
   assert.equal(google.events.size,1);
-  rejectPath=undefined;
   traffic.length=0;
   db.prepare("UPDATE calendar_probes SET lease='interrupted',lease_until=0").run();
-  const file=db.prepare('PRAGMA database_list').first().file;
   const restarted=await createTestApp({bindings:{...bindingsGoogle,DATABASE_PATH:file},fetchMock:transport});
   try{
     const deadline=Date.now()+5000;
@@ -337,6 +378,18 @@ try {
     assert.deepEqual(writes().map(r=>r.method),['DELETE']);
     assert.doesNotMatch(restarted.logs(),privateData);
   }finally{await restarted.dispose();}
+
+  // Someone added an attendee while inspecting the preview. The recovery
+  // worker must re-read the current event instead of trusting the old ETag.
+  assert.deepEqual(await check('admin3'),success);
+  const [protectedMeeting]=google.events.values();
+  protectedMeeting.attendees=[{id:'synthetic-guest'}];
+  await recoverPreview({protectedEvent:true});
+  assert.equal(google.events.size,1);
+  delete protectedMeeting.attendees;
+  assert.deepEqual(await check('admin3'),success);
+  assert.ok(!google.events.has(protectedMeeting.id));
+  await recoverPreview();
 
   // A matching ID alone cannot authorize modifying or deleting an event without the probe marker.
   traffic.length=0;
