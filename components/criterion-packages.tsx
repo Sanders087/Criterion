@@ -23,7 +23,7 @@ export function PackageCards({availability,selected,onSelect,disabled=false,test
 export function PackagesOverview({availability,onStart}:{availability?:PackageAvailability;onStart:()=>void}){
  return <section className="packages-overview" aria-labelledby="packages-title"><span className="eyebrow">ОДНА ЮРИДИЧЕСКАЯ ОСНОВА · ТРИ ФОРМАТА</span><h2 id="packages-title">Договор и нужная вам поддержка</h2><p className="package-author"><a href="https://andreyvitko.com/" target="_blank" rel="noopener noreferrer">Андрей Витько</a> · автор юридической методологии</p><p className="package-intro">{PACKAGE_INTRO}</p><PackageCards availability={availability}/><p>Стоимость за один договор. Разовая оплата, без подписки и автоматического продления.</p><button className="button primary" onClick={onStart}>Начать подготовку договора</button><p className="muted">Сначала интервью. Выбрать пакет можно после подтверждения условий.</p></section>;
 }
-export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCheck,onTest}:{doc:Contract;guest?:boolean;mailEnabled?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel')=>void}){
+export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false,comparing,onCompare,busy,ready,testMode=false,email='',availability,onSelect,onPay,onCancel,onCheck,onTest}:{doc:Contract;guest?:boolean;mailEnabled?:boolean;checking?:boolean;comparing:boolean;onCompare:(value:boolean)=>void;busy:boolean;ready:boolean;testMode?:boolean;email?:string;availability?:PackageAvailability;onSelect:(id:PackageId)=>Promise<boolean>;onPay:(email:string,id:PackageId,existingOrderId?:string)=>void;onCancel:(changePackage:boolean)=>void;onCheck:()=>void;onTest:(action:'confirm'|'cancel',chooseAgain?:boolean)=>void}){
  const [receiptEmail,setReceiptEmail]=useState<string|null>(null);
  const deliveryHintId=useId(), addressId=useId();
  const addressField=useVisibleField<HTMLInputElement>();
@@ -36,6 +36,10 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
  const differentPayment=Boolean(active&&active.packageId!==selected?.id);
  const snapshot=active&&!differentPayment&&doc.order?.snapshot.id===active.packageId ? doc.order.snapshot : undefined;
  const test=doc.billing?.testOrder;
+ function cancel(changePackage:boolean){
+   if(active?.deliveryEmail)setReceiptEmail(active.deliveryEmail);
+   onCancel(changePackage);
+ }
  if(doc.billing?.state==='refund_pending'||doc.order?.access?.pending)
    return <section className="order-panel"><h2>Проверяем частичный возврат</h2><p>Платные результаты временно недоступны. Оплачивать договор повторно не нужно.</p></section>;
  if(test){
@@ -52,7 +56,7 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
          <div className="test-order-actions"><button type="button" className="button primary" disabled={busy} onClick={()=>onTest('confirm')}>Подтвердить тестовую оплату</button>
            <button type="button" className="button secondary" disabled={busy} onClick={()=>onTest('cancel')}>Отменить тестовую оплату</button></div>
        </>:<p role="status">Тестовая оплата отменена. Для новой проверки выберите пакет ещё раз.</p>}
-       <button type="button" className="text-button" disabled={busy} onClick={()=>onCompare(true)}>{test.status==='NEW'?'Сменить пакет':'Выбрать пакет'}</button>
+       <button type="button" className="text-button" disabled={busy} onClick={()=>test.status==='NEW'?onTest('cancel',true):onCompare(true)}>{test.status==='NEW'?'Сменить пакет':'Выбрать пакет'}</button>
      </div>}
    </section>;
  }
@@ -62,7 +66,13 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
   <DraftPreview key={doc.id} doc={doc}/>
   <details className="collected-terms"><summary>Ваши условия договора</summary><dl>{fields(doc.kind).filter(f=>doc.facts[f.key]).map(f=><div key={f.key}><dt>{f.label}</dt><dd>{doc.facts[f.key]}</dd></div>)}</dl>{doc.context&&<p>{doc.context}</p>}<p>Неуказанные сведения останутся отмечены для уточнения в договоре.</p></details>
   {!selected&&<label data-guide="confirm-conditions" className="terms-confirm"><input type="checkbox" checked={confirmed} onChange={e=>onCompare(e.target.checked)}/>Я прочитал черновик и готов выбрать пакет.</label>}
-  {(!selected||comparing)?<><h2>Как вы хотите получить договор?</h2><p>Во все пакеты входит договор на основе шаблонов из более чем десятилетней юридической практики Андрея Витько.</p><PackageCards availability={availability} selected={doc.selectedPackage} disabled={busy||!confirmed} onSelect={async id=>{if(await onSelect(id))onCompare(false)}}/></>:<div data-guide="order-confirmation" className="order-confirmation"><span className="eyebrow">ПРОВЕРЬТЕ ЗАКАЗ</span><h2>{snapshot?.name||selected.name}</h2><ul>{(snapshot?.contents||packageContents(selected)).map(t=><li key={t}>{t}</li>)}</ul><p>Копирование текста, ручные правки и скачивание Word / TXT. Две ИИ-операции после оплаты.</p><div className="order-terms">{(snapshot?.terms||availability?.[selected.id].terms||[]).map(t=><p key={t}>{t}</p>)}</div><p className="package-price">Итого: {rubles(snapshot?.amount||selected.amount)}</p><p>Разовая оплата за один договор. Без подписки и автоматического продления.</p><button className="text-button" disabled={busy} onClick={()=>onCompare(true)}>Сменить пакет</button>
+  {(!selected||comparing&&!active)?<><h2>Как вы хотите получить договор?</h2><p>Во все пакеты входит договор на основе шаблонов из более чем десятилетней юридической практики Андрея Витько.</p><PackageCards availability={availability} selected={doc.selectedPackage} disabled={busy||!confirmed} onSelect={async id=>{if(await onSelect(id))onCompare(false)}}/></>:<div data-guide="order-confirmation" className="order-confirmation"><span className="eyebrow">ПРОВЕРЬТЕ ЗАКАЗ</span><h2>{snapshot?.name||selected.name}</h2><ul>{(snapshot?.contents||packageContents(selected)).map(t=><li key={t}>{t}</li>)}</ul><p>Копирование текста, ручные правки и скачивание Word / TXT. Две ИИ-операции после оплаты.</p><div className="order-terms">{(snapshot?.terms||availability?.[selected.id].terms||[]).map(t=><p key={t}>{t}</p>)}</div><p className="package-price">Итого: {rubles(snapshot?.amount||selected.amount)}</p><p>Разовая оплата за один договор. Без подписки и автоматического продления.</p>
+   {(!active||active.canCancel)&&<div className="payment-actions">
+    <button type="button" className="text-button" disabled={busy||(!active&&verifying)}
+      onClick={()=>active?cancel(true):onCompare(true)}>Сменить пакет</button>
+    {active&&<button type="button" className="text-button" disabled={busy} onClick={()=>cancel(false)}>Отменить оплату</button>}
+   </div>}
+   {active?.canCancel&&<p className="muted">При смене пакета мы отменим текущую ссылку на оплату. Сначала закройте страницу банка. Если уже подтвердили платёж, нажмите «Проверить оплату».</p>}
    {!snapshot&&availability&&!availability[selected.id].available&&<p role="status">Продажа этого пакета приостановлена. Нажмите «Сменить пакет», чтобы выбрать доступный вариант.</p>}
    {testMode&&<p role="status">Тестовый режим Т-Банка. Только тестовая карта.</p>}
    {!differentPayment&&!verifying&&<form onSubmit={e=>{e.preventDefault();if(!addressLimit.tooLong)onPay(address.trim(),selected.id,snapshot?doc.order?.id:undefined)}}>
@@ -87,13 +97,10 @@ export function PackageCheckout({doc,guest=false,mailEnabled=true,checking=false
     <button className="button primary full" disabled={busy||!ready||addressLimit.tooLong||(!snapshot&&!availability?.[selected.id].available)}>Оплатить {rubles(snapshot?.amount||selected.amount)}</button>
    </form>}
   </div>}
-  {active&&(differentPayment||comparing)?<div className="order-terms">
-    <h3>Открытый платёж за пакет «{active.name}»</h3>
-    <p role="status">{differentPayment&&selected ? `Ваш выбор сохранён. Оплатить пакет «${selected.name}» можно после закрытия прежнего платежа.` : 'Вы можете выбрать другой пакет. Его можно будет оплатить после закрытия этого платежа.'}</p>
-    {active.url?<><p>Если на странице банка доступна отмена, воспользуйтесь ей или дождитесь окончания срока ссылки. Затем нажмите «Проверить оплату».</p>
-      <a className="text-button" href={active.url} target="_blank" rel="noopener noreferrer">Открыть в банке платёж за «{active.name}»</a></>
-      :<p>Банк ещё не подтвердил состояние платежа. Нажмите «Проверить оплату».</p>}
-  </div>:verifying&&<p role="status">{uncertainPayment}</p>}
+  {active?.cancelPending?<p role="status">Ждём подтверждения отмены от банка. Повторно платить не нужно. Нажмите «Проверить оплату» через несколько секунд.</p>
+   :verifying?<p role="status">{uncertainPayment}</p>
+   :active&&!active.canCancel?<p role="status">Банк обрабатывает платёж за пакет «{active.name}». Проверьте оплату, прежде чем менять пакет.</p>
+   :active&&differentPayment&&<p role="status">У вас открыта оплата пакета «{active.name}». Нажмите «Отменить оплату», чтобы оплатить выбранный пакет.</p>}
   {(!guest||selected)&&!ready&&<p className="muted" role="status">Оплата пока недоступна. Черновик сохранён — вернитесь к нему позже.</p>}
   {(!guest||active||verifying)&&<><button data-guide="check-payment" className="button secondary" disabled={busy} onClick={onCheck}>Проверить оплату</button><p className="muted">Правки и скачивание откроются после подтверждения оплаты банком. Возврат на сайт сам по себе не означает успешную оплату.</p></>}
  </section>;

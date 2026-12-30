@@ -160,7 +160,7 @@ async function checkPaymentConfirmation(page) {
 async function testVideoPurchase(admin,customer,fixture) {
   const bankRequests=[];
   customer.on('request',req=>{
-    if(['/api/payments/checkout','/api/payments/status'].includes(new URL(req.url()).pathname))bankRequests.push(req.url());
+    if(['/api/payments/checkout','/api/payments/status','/api/payments/cancel'].includes(new URL(req.url()).pathname))bankRequests.push(req.url());
   });
   await tab(admin,'Заказы');
   await admin.getByText('Создать тестовый заказ',{exact:true}).click();
@@ -189,8 +189,21 @@ async function testVideoPurchase(admin,customer,fixture) {
   const choosePack=async name=>checkout.getByRole('article').filter({has:customer.getByRole('heading',{name,exact:true})})
     .getByRole('button',{name:'Выбрать пакет',exact:true}).click();
   await choosePack('Договор');
-  await checkout.getByRole('button',{name:'Сменить пакет'}).click();
+  const switchButton=checkout.getByRole('button',{name:'Сменить пакет',exact:true});
+  await switchButton.waitFor();
+  const active=app.database().prepare('SELECT id FROM payment_orders WHERE active_document=? AND is_test=1').bind(documentId).first();
+  assert.ok(active);
+  const [cancelled]=await Promise.all([
+    customer.waitForResponse(r=>new URL(r.url()).pathname==='/api/payments/test/'+active.id&&r.request().method()==='POST'),
+    switchButton.click(),
+  ]);
+  assert.equal(cancelled.status(),200);
+  assert.equal(cancelled.request().postDataJSON().action,'cancel');
+  await checkout.locator('[data-guide="packages"]').waitFor();
+  const previous=app.database().prepare('SELECT status,active_document FROM payment_orders WHERE id=?').bind(active.id).first();
+  assert.deepEqual({...previous},{status:'CANCELED',active_document:null});
   await choosePack(packageName);
+  await checkout.getByRole('button',{name:'Подтвердить тестовую оплату'}).waitFor();
   await customer.reload();
   await checkout.getByRole('heading',{name:packageName}).waitFor();
   await checkout.getByRole('button',{name:'Подтвердить тестовую оплату'}).click();

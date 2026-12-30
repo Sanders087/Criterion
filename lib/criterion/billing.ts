@@ -6,7 +6,8 @@ export const INCLUDED_AI_OPERATIONS = 2;
 export type Billing = {
   state:string; locked:boolean; price:number; aiRemaining:number|null; checkRequired?:boolean;
   deliveryHeld?:boolean;
-  activePayment?: {orderId?:string;deliveryEmail?:string;packageId:PackageId; name:string; url:string|null};
+  activePayment?: {orderId?:string;deliveryEmail?:string;packageId:PackageId; name:string; url:string|null;
+    canCancel?:boolean;cancelPending?:boolean};
   testOrder?: {id:string; status:string; packageId:PackageId};
 };
 export type BillingRow = {body:string; revision:number; billingState:string; aiOperationsUsed:number;selectedPackage?:string|null};

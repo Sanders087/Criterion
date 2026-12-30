@@ -4,7 +4,7 @@ import { SITE_MS } from '../payment-network.mjs';
 import { adminRoles, recordAdminAction } from './admin-access';
 import { HttpError, runtime } from './server';
 import { applyBankState,rejectedCommandToVerify } from './payments';
-import { bankAmount, bankConfig, bankId, bankRequest, successfulBankResponse, withPaymentOrder } from './tbank';
+import { bankAmount, bankConfig, bankId, bankRequest, definitiveCancelRejection, successfulBankResponse, withPaymentOrder } from './tbank';
 
 export const bankCommandInput = z.object({
   action:z.enum(['close_or_refund','refund']),
@@ -121,11 +121,7 @@ export async function manageBankOrder(id:string,actor:string,input:CommandInput)
       const reply=await bankRequest(runtime(),'Cancel',{PaymentId:order.paymentId,Amount:order.amount,ExternalRequestId:input.requestId},deadline);
       // Only documented definitive rejections (invalid parameters/status or insufficient merchant funds).
       // An unknown code or ambiguous identity stays pending, even when GetState still shows CONFIRMED.
-      if(reply.Success===false && ['1','2','4','8','203','217','1238','3002'].includes(String(reply.ErrorCode)) &&
-          (reply.PaymentId===undefined || bankId(reply.PaymentId)===order.paymentId) &&
-          (reply.OrderId===undefined || reply.OrderId===id) &&
-          (reply.TerminalKey===undefined || reply.TerminalKey===order.terminalKey) &&
-          (reply.ExternalRequestId===undefined || reply.ExternalRequestId===input.requestId)) {
+      if(order.paymentId&&definitiveCancelRejection(reply,id,order.paymentId,order.terminalKey,input.requestId)) {
         env.DB.prepare("UPDATE admin_bank_commands SET rejection_reported=1 WHERE request_id=? AND outcome='pending'").bind(input.requestId).run();
       }
     } catch {

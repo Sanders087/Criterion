@@ -173,5 +173,14 @@ export function initParameters(env:TBankEnv,orderId:string,documentId:string,ema
 export const BANK_RANK:Record<string,number>={NEW:1,FORM_SHOWED:2,PREAUTHORIZING:3,AUTHORIZING:4,'3DS_CHECKING':5,'3DS_CHECKED':6,AUTHORIZED:10,CONFIRMING:11,CONFIRMED:20,AUTH_FAIL:7,REJECTED:25,CANCELED:25,DEADLINE_EXPIRED:25,REVERSED:25,PARTIAL_REFUNDED:30,REFUNDED:40};
 export const FAILED_BANK_STATUSES=['REJECTED','CANCELED','DEADLINE_EXPIRED','REVERSED'];
 export function successfulBankResponse(data:BankData){return data.Success===true&&String(data.ErrorCode)==='0'}
+// Ambiguous transport or identity failures are not proof that Cancel failed.
+// Callers must also verify current state with a separate GetState.
+export function definitiveCancelRejection(reply:BankData,orderId:string,paymentId:string,terminalKey:string,requestId:string){
+  return reply.Success===false && ['1','2','4','8','203','217','1238','3002'].includes(String(reply.ErrorCode)) &&
+    (reply.PaymentId===undefined || bankId(reply.PaymentId)===paymentId) &&
+    (reply.OrderId===undefined || reply.OrderId===orderId) &&
+    (reply.TerminalKey===undefined || reply.TerminalKey===terminalKey) &&
+    (reply.ExternalRequestId===undefined || reply.ExternalRequestId===requestId);
+}
 export function bankId(value:unknown){return (typeof value==='string'&&/^\d{1,20}$/.test(value))||(typeof value==='number'&&Number.isSafeInteger(value)&&value>0)?String(value):null}
 export function bankAmount(value:unknown){const number=typeof value==='string'&&/^\d{1,15}$/.test(value)?Number(value):value;return typeof number==='number'&&Number.isSafeInteger(number)&&number>=0?number:null}

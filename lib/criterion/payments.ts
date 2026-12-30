@@ -21,14 +21,16 @@ import {attachOrder,quotedPackage} from './service-orders';
 import {selectTestPackage} from './test-orders';
 import {runtime,HttpError} from './server';
 import {digest} from './auth';
+import {checkLimit} from './rate-limit';
 import {normalizeError} from './app-error';
-import {withPaymentOrder,bankConfig,checkoutConfig,bankRequest,initParameters,paymentUrl,PaymentError,bankId,bankAmount,BANK_RANK,FAILED_BANK_STATUSES,successfulBankResponse,type BankData} from './tbank';
+import {withPaymentOrder,bankConfig,checkoutConfig,bankRequest,initParameters,paymentUrl,PaymentError,bankId,bankAmount,BANK_RANK,FAILED_BANK_STATUSES,successfulBankResponse,definitiveCancelRejection,type BankData} from './tbank';
 
 type Order={id:string;operation_id:string;document_id:string;owner:string;active_document:string|null;amount:number;terminal_key:string;payment_id:string|null;payment_url:string|null;status:string;status_rank:number;created_at:number;checked_at:number;first_missing_at:number;cancel_requested_at:number;package_id:PackageId};
 const orderColumns = `id,operation_id,document_id,owner,active_document,amount,terminal_key,payment_id,payment_url,
   status,status_rank,created_at,checked_at,first_missing_at,cancel_requested_at,
   json_extract(package_snapshot,'$.id') AS package_id`;
 const database=()=>env.DB!;
+const beforeCharge=(status:unknown)=>status==='NEW'||status==='FORM_SHOWED';
 export async function ownedDocument(id:string,owner:string){
   const [row]=await getDb().select().from(documents).where(and(eq(documents.id,id),eq(documents.owner,owner)));
   if(!row)throw new HttpError(404,'Документ не найден.');return row;
@@ -52,15 +54,19 @@ export async function presentPaymentDocument(row:DocumentRow, owner:string) {
   }
   if (!document.billing?.locked) return document;
   const active = database().prepare(`SELECT id AS orderId,json_extract(package_snapshot,'$.id') AS packageId,
-    json_extract(package_snapshot,'$.name') AS name,payment_url AS url
-    FROM payment_orders WHERE active_document=? AND owner=? AND status_rank<20`)
-    .bind(row.id,owner).first<{orderId:string;packageId:PackageId;name:string;url:string|null}>();
+    json_extract(package_snapshot,'$.name') AS name,payment_url AS url,status,payment_id,
+    (cancel_requested_at<>0 OR EXISTS (SELECT 1 FROM admin_bank_commands c
+      WHERE c.order_id=p.id AND c.outcome='pending')) AS cancelling
+    FROM payment_orders p WHERE active_document=? AND owner=? AND is_test=0 AND status_rank<20`)
+    .bind(row.id,owner).first<{orderId:string;packageId:PackageId;name:string;url:string|null;
+      status:string;payment_id:string|null;cancelling:number}>();
   if (active) {
-    const url = paymentUrl(active.url);
+    const url = !active.cancelling&&beforeCharge(active.status) ? paymentUrl(active.url) : null;
     const deliveryEmail=owner.startsWith('guest:')?database().prepare(`SELECT c.email FROM payment_orders p
       JOIN checkout_emails c ON c.order_id=p.id WHERE p.active_document=? AND p.owner=?`)
       .bind(row.id,owner).first<{email:string}>()?.email:undefined;
-    document.billing.activePayment = {orderId:active.orderId,packageId:active.packageId,name:active.name,url,deliveryEmail};
+    document.billing.activePayment = {orderId:active.orderId,packageId:active.packageId,name:active.name,url,deliveryEmail,
+      canCancel:Boolean(url&&bankId(active.payment_id)&&beforeCharge(active.status)),cancelPending:!!active.cancelling};
     if (!url) document.billing.checkRequired = true;
   }
   return document;
@@ -214,6 +220,16 @@ export async function applyBankState(data:BankData, source:'bank_response'|'noti
   });
 }
 
+async function refreshBankState(order:Order,paymentId:string,deadline:number){
+  const rejectedCommand=rejectedCommandToVerify(order.id);
+  const result=await bankRequest(runtime(),'GetState',{PaymentId:paymentId},deadline);
+  if(!successfulBankResponse(result))throw new PaymentError(502,'Не удалось проверить оплату в банке. Повторите проверку позже.',{code:'BANK_REQUEST_REJECTED',stage:'bank_request'});
+  // Validate the exact ID requested as well as the immutable order/amount.
+  if(result.OrderId!==order.id||bankId(result.PaymentId)!==paymentId)throw new PaymentError(502,'Ответ банка не соответствует платежу.');
+  await applyBankState(result,'bank_response',rejectedCommand);
+  return result;
+}
+
 async function reconcile(order:Order, deadline:number, now:number, allowCancel:boolean){
   const request = (method:'GetState'|'Cancel'|'CheckOrder', params:BankData) =>
     bankRequest(runtime(),method,params,deadline);
@@ -263,13 +279,8 @@ async function reconcile(order:Order, deadline:number, now:number, allowCancel:b
     paymentId=bankId((result.Payments[0] as BankData)?.PaymentId);
     if(!paymentId)throw checkRequired(502);
   }
-  const rejectedCommand=rejectedCommandToVerify(order.id);
-  const result=await request('GetState',{PaymentId:paymentId});
-  if(!successfulBankResponse(result))throw new PaymentError(502,'Не удалось проверить оплату в банке. Повторите проверку позже.',{code:'BANK_REQUEST_REJECTED',stage:'bank_request'});
-  // Validate the exact ID requested as well as the immutable order/amount.
-  if(result.OrderId!==order.id||bankId(result.PaymentId)!==paymentId)throw new PaymentError(502,'Ответ банка не соответствует платежу.');
-  await applyBankState(result,'bank_response',rejectedCommand);
-  if (!allowCancel) return;
+  const state=await refreshBankState(order,paymentId,deadline);
+  if (!allowCancel || state.Status!=='NEW') return;
   // If Init's response was lost, the customer never received a payment link.
   // Only an untouched NEW payment may be cancelled automatically. A new order
   // is allowed only after GetState confirms that the old payment is closed.
@@ -349,9 +360,10 @@ export async function checkout(documentId:string,owner:string,email:string,packa
         if ((offerKey || packageId!=='contract') && offerKeyFor(sold,sold.terms)!==offerKey)
           throw new PaymentError(409,'Условия открытого заказа отличаются. Обновите страницу и проверьте заказ ещё раз.');
       }
-      const url=paymentUrl(order.payment_url);
-      if(!url)throw checkRequired(409);
-      return {document:await presentPaymentDocument(current,owner),paymentUrl:url};
+      const document=await presentPaymentDocument(current,owner);
+      const active=document.billing?.activePayment;
+      if(!active?.url||active.orderId!==order.id)throw checkRequired(409);
+      return {document,paymentUrl:active.url};
     });
   }
   if(revision!==undefined&&revision!==row.revision)throw new PaymentError(409,'Договор изменился. Обновите страницу и проверьте текст перед оплатой.');
@@ -430,8 +442,10 @@ async function createPayment(id:string,operationId:string,documentId:string,owne
   if (current.selectedPackage!==packageId) throw new PaymentError(409,'Выбор пакета изменился. Проверьте заказ ещё раз.');
   if (!linked) throw checkRequired(409);
   const document=await presentPaymentDocument(current,owner);
-  const url=paymentUrl(result.PaymentURL);
-  if(url) void recordServerGoal('checkout_started',clientId);
+  const active=document.billing?.activePayment;
+  const url=active?.orderId===id ? active.url : null;
+  if(!url)throw checkRequired(409);
+  void recordServerGoal('checkout_started',clientId);
   return {document,paymentUrl:url};
 }
 export async function paymentStatus(documentId:string,owner:string){
@@ -444,6 +458,72 @@ export async function paymentStatus(documentId:string,owner:string){
     if(order.status!=='INIT_FAILED')await checkOrder(order,deadline);
     const current=await ownedDocument(documentId,owner),updated=await orderById(order.id);
     return {document:await presentPaymentDocument(current,owner),status:updated?.status||'NOT_STARTED'};
+  });
+}
+
+// A stale tab must never cancel a replacement payment. The client supplies only
+// the IDs it saw, never the bank payment ID, the amount or an admin action.
+export async function cancelPayment(documentId:string,owner:string,orderId:string){
+  const doc=await ownedDocument(documentId,owner);
+  const order=await orderById(orderId);
+  if(doc.isTest||!order||order.document_id!==documentId||order.owner!==owner)
+    throw new PaymentError(404,'Платёж не найден.');
+  const currentOrder=async()=>{
+    const latest=await latestOrder(documentId,owner);
+    if(latest?.id!==orderId)throw new PaymentError(409,'Заказ изменился. Проверьте текущую оплату.');
+    return latest;
+  };
+  const result=async()=>{
+    const current=await ownedDocument(documentId,owner);
+    const document=await presentPaymentDocument(current,owner);
+    return {document,status:(await currentOrder()).status};
+  };
+  await currentOrder();
+  if(!order.active_document||doc.billingState!=='unpaid'||order.status_rank>=20)return result();
+  const paymentId=bankId(order.payment_id);
+  if(!paymentId||!paymentUrl(order.payment_url))throw checkRequired(409);
+  if(order.terminal_key!==bankConfig(runtime()).terminalKey)
+    throw new PaymentError(409,'Для проверки платежа нужен исходный терминал. Обратитесь в поддержку.');
+  await checkLimit('payment-cancel:'+owner,'payment_order',20,60_000,Date.now(),true);
+  return withPaymentOrder(order.operation_id,async()=>{
+    const deadline=performance.now()+SITE_MS;
+    // Cancel also handles refunds at the bank. Always read fresh state, even
+    // just after a regular poll. Never send it for an authorization or charge.
+    const before=await refreshBankState(order,paymentId,deadline);
+    if(order.cancel_requested_at)return result();
+    if(typeof before.Status!=='string'||!Object.hasOwn(BANK_RANK,before.Status))throw checkRequired(502);
+    if(!beforeCharge(before.Status))return result();
+    // Leave time for the signed request before persisting a dispatch intent.
+    if(deadline-performance.now()<1000)throw checkRequired(502);
+    const now=Date.now();
+    const requestId=crypto.randomUUID().replaceAll('-','').slice(0,30);
+    const reserved=database().prepare(`UPDATE payment_orders SET cancel_requested_at=?,
+      reconcile_attempts=0,reconcile_next_at=0 WHERE id=? AND document_id=? AND active_document=?
+      AND owner=? AND is_test=0 AND payment_id=? AND terminal_key=? AND amount=? AND status=?
+      AND payment_url IS NOT NULL AND cancel_requested_at=0
+      AND EXISTS (SELECT 1 FROM documents d WHERE d.id=payment_orders.document_id
+        AND d.owner=payment_orders.owner AND d.billing_state='unpaid' AND d.is_test=0)
+      AND NOT EXISTS (SELECT 1 FROM admin_bank_commands c WHERE c.order_id=payment_orders.id AND c.outcome='pending')`)
+      .bind(now,orderId,documentId,documentId,owner,paymentId,order.terminal_key,order.amount,before.Status).run();
+    if(!reserved.meta.changes)return result();
+    let refused=false;
+    try{
+      const reply=await bankRequest(runtime(),'Cancel',{PaymentId:paymentId,ExternalRequestId:requestId},deadline);
+      refused=definitiveCancelRejection(reply,orderId,paymentId,order.terminal_key,requestId);
+    }catch{ /* A lost response must not trigger another Cancel. */ }
+    // Only verified state or a signed notification releases active_document.
+    try{await refreshBankState(order,paymentId,deadline);}
+    catch{ if(!refused)return result(); }
+    if(refused){
+      // Release only this rejected command, even if the second read timed out.
+      // The original payment still blocks deletion and a new checkout. Any
+      // manual retry must start with another successful, fresh GetState.
+      const released=database().prepare(`UPDATE payment_orders SET cancel_requested_at=0
+        WHERE id=? AND active_document=? AND cancel_requested_at=? AND status IN ('NEW','FORM_SHOWED')`)
+        .bind(orderId,documentId,now).run();
+      if(released.meta.changes)throw new PaymentError(409,'Банк не отменил платёж. Закройте форму оплаты и повторите попытку или обратитесь в поддержку.');
+    }
+    return result();
   });
 }
 

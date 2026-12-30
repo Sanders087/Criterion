@@ -263,6 +263,29 @@ async function journey(browser,plan){
     await checkLayout(customer,'address');
     await customer.setViewportSize({width,height});
     await checkLayout(customer,'checkout');
+    const changeAfterBank=packageId==='contract';
+    const attempts=changeAfterBank?2:1;
+    if(changeAfterBank){
+      // Start on video, go back from the bank, then buy just the contract.
+      // A guest has no profile email to restore after a full page reload.
+      await button(customer,'Сменить пакет').tap();
+      await choose(1);
+      await pay.tap();
+      await customer.waitForURL(bank+'/**');
+      const oldId=new URL(customer.url()).pathname.slice(1);
+      assert.equal(provider.inits.get(oldId).Amount,99900);
+      await customer.goBack();
+      await button(customer,'Отменить оплату').waitFor();
+      await checkLayout(customer,'open-payment');
+      await button(customer,'Сменить пакет').tap();
+      await choose(i);
+      assert.equal(provider.bank.get(oldId).Status,'CANCELED');
+      assert.equal(provider.bank.size,1);
+      assert.equal(await address.inputValue(),email);
+      assert.match(await pay.innerText(),/199\s*₽/);
+      assert.ok(await pay.isEnabled());
+      await checkLayout(customer,'changed-package');
+    }
     if(packageId==='video'){
       faults.add('rejected');
       await pay.tap();
@@ -283,7 +306,7 @@ async function journey(browser,plan){
     }
     await customer.waitForURL(bank+'/**');
     const orderId=new URL(customer.url()).pathname.slice(1);
-    assert.equal(provider.bank.size,1);
+    assert.equal(provider.bank.size,attempts);
     const init=provider.inits.get(orderId);
     assert.equal(init.Amount,amount);
     assert.equal(init.Receipt.Email,email);
@@ -292,7 +315,7 @@ async function journey(browser,plan){
     await provider.confirm(app,orderId);
     await provider.notify(app,orderId,'NEW');
     await provider.confirm(app,orderId);
-    assert.deepEqual({...db.prepare("SELECT status,json_extract(package_snapshot,'$.id') package_id FROM payment_orders WHERE document_id=?").bind(documentId).first()},
+    assert.deepEqual({...db.prepare("SELECT status,json_extract(package_snapshot,'$.id') package_id FROM payment_orders WHERE document_id=? AND id=?").bind(documentId,orderId).first()},
       {status:'CONFIRMED',package_id:packageId});
     const receipt=await eventually(()=>provider.mail.find(m=>m.key==='criterion-word-'+orderId),'Word delivery');
     assert.deepEqual(receipt.to,[email]);
@@ -347,7 +370,8 @@ async function journey(browser,plan){
       await fulfill({customer,operator,app,origin,documentId,orderId,packageId,mail:provider.mail,google:provider.google,checkLayout});
     }
     assert.equal(provider.mail.filter(m=>m.key==='criterion-word-'+orderId).length,1);
-    assert.equal(db.prepare('SELECT count(*) n FROM payment_orders WHERE document_id=?').bind(documentId).first().n,1);
+    assert.equal(db.prepare('SELECT count(*) n FROM payment_orders WHERE document_id=?').bind(documentId).first().n,attempts);
+    assert.equal(db.prepare("SELECT count(*) n FROM payment_orders WHERE document_id=? AND status='CONFIRMED'").bind(documentId).first().n,1);
     assert.equal(faults.size,0);
     assert.deepEqual(unexpected,[]);
     console.log(packageId+' passed at '+width+'px');

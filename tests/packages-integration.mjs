@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import {demoContract} from '../lib/criterion/domain.ts';
 import {PACKAGES} from '../lib/criterion/packages.ts';
 const mock=createFetchMock(),payments=new Map(),bankCalls=[];let count=0,checks=0;
+let beforeStateReply,cancelReply,failNextRead=false;
+const cancelIds=[];
 const terminal='fixtureDEMO',password='fixture-only';
 const token=d=>createHash('sha256').update(Object.entries({...d,Password:password}).filter(([k,v])=>k!=='Token'&&v!==null&&['string','number','boolean'].includes(typeof v)).sort(([a],[b])=>a.localeCompare(b,'en')).map(([,v])=>String(v)).join('')).digest('hex');
 for(const method of ['Init','GetState','Cancel'])mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/'+method,method:'POST'}).reply(200,async req=>{
@@ -15,18 +17,28 @@ for(const method of ['Init','GetState','Cancel'])mock.get('https://securepay.tin
   const p=PACKAGES.find(p=>p.amount===data.Amount);assert.ok(p);assert.equal(data.Receipt.Items[0].Amount,p.amount);assert.equal(data.Receipt.Items[0].Name,p.name);
   const payment={TerminalKey:terminal,Success:true,ErrorCode:'0',Amount:p.amount,OrderId:data.OrderId,PaymentId:String(++count),Status:'NEW',PaymentURL:'https://securepay.tinkoff.ru/new/'+data.OrderId};payments.set(payment.PaymentId,payment);return JSON.stringify(payment);
  }
- const p=payments.get(data.PaymentId);assert.ok(p);if(method==='Cancel'){assert.ok(['NEW','FORM_SHOWED'].includes(p.Status));p.Status='CANCELED';}return JSON.stringify(p);
+ const p=payments.get(data.PaymentId);assert.ok(p);
+ if(method==='GetState'&&failNextRead){failNextRead=false;return '{';}
+ if(method==='Cancel'){
+  cancelIds.push(data.ExternalRequestId);
+  assert.ok(['NEW','FORM_SHOWED'].includes(p.Status));
+  if(cancelReply)return cancelReply(p);
+  p.Status='CANCELED';
+ }
+ const reply=JSON.stringify(p);
+ if(method==='GetState'&&beforeStateReply)await beforeStateReply(p);
+ return reply;
 }).persist();
 const bindings={CRITERION_REVIEW_MARK_BASE64:readFileSync('tests/fixtures/review-test.png').toString('base64'),
     TBANK_ENABLED:'true',TBANK_TERMINAL_KEY:terminal,TBANK_PASSWORD:password,TBANK_PUBLIC_URL:'https://criterion.test',TBANK_RECEIPT_MODE:'bank',TBANK_TAXATION:'usn_income',TBANK_TAX:'none',TBANK_PAYMENT_METHOD:'full_payment',TBANK_PAYMENT_OBJECT:'service',CRITERION_SERVICES_ENABLED:'true',CRITERION_REVIEWER_ID:'operator',CRITERION_ORDER_OPERATORS:'operator',CRITERION_SIGNATURE_TERMS:'Тестовое условие подписи.',CRITERION_VIDEO_TERMS:'Тестовое условие видео.',CRITERION_CONSULTATION_TERMS:'Тестовое условие записи, Europe/Moscow.'};
 const app=await createTestApp({bindings,fetchMock:mock});
 const db=app.database();
-const sessions={client:'a',other:'b',operator:'c'};
+const sessions={client:'a',other:'b',operator:'c',buyer:'d'};
 const headers=user=>({cookie:'__Host-criterion_session='+sessions[user].repeat(64),Origin:'https://criterion.test'});
 async function req(path,method='GET',body,status=200,user='client'){
  const r=await app.dispatchFetch('https://criterion.test'+path,{method,headers:{...headers(user),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));checks++;return data;
 }
-function seed(){const doc=demoContract();doc.id=randomUUID();doc.revision=0;doc.stage='review';delete doc.billing;db.prepare("INSERT INTO documents(id,owner,title,kind,stage,body,revision,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,0,?,?,'unpaid')").bind(doc.id,'client',doc.title,doc.kind,doc.stage,JSON.stringify(doc),doc.createdAt,doc.updatedAt).run();return doc;}
+function seed(owner='client'){const doc=demoContract();doc.id=randomUUID();doc.revision=0;doc.stage='review';delete doc.billing;db.prepare("INSERT INTO documents(id,owner,title,kind,stage,body,revision,created_at,updated_at,billing_state) VALUES(?,?,?,?,?,?,0,?,?,'unpaid')").bind(doc.id,owner,doc.title,doc.kind,doc.stage,JSON.stringify(doc),doc.createdAt,doc.updatedAt).run();return doc;}
 async function quote(id){return (await req('/api/workspace')).packages[id].offerKey;}
 async function choose(doc,id,status=200,user='client'){return req('/api/payments/package','POST',{documentId:doc.id,packageId:id,acknowledge:true,offerKey:await quote(id)},status,user);}
 async function checkout(doc,id,status=200){return req('/api/payments/checkout','POST',{documentId:doc.id,packageId:id,offerKey:await quote(id)},status);}
@@ -68,6 +80,134 @@ async function legacySignature(){
  const result=await signature(legacy);
  assert.equal(result.signatureReady,true);
  await signature(legacy,'operator',409);
+}
+
+async function customerCancellation(){
+ const endpoint='/api/payments/cancel';
+ const cancel=(body,status=200,user='buyer')=>req(endpoint,'POST',body,status,user);
+ const starts=()=>bankCalls.filter(method=>method==='Init').length;
+ const cancels=()=>bankCalls.filter(method=>method==='Cancel').length;
+ async function start(doc,packageId='contract'){
+  await choose(doc,packageId,200,'buyer');
+  const {document,paymentUrl}=await req('/api/payments/checkout','POST',
+   {documentId:doc.id,packageId,offerKey:await quote(packageId)},200,'buyer');
+  const orderId=document.billing.activePayment.orderId;
+  const bank=payments.get(String(count));
+  assert.equal(bank.OrderId,orderId);
+  assert.equal(paymentUrl,bank.PaymentURL);
+  return {bank,input:{documentId:doc.id,orderId}};
+ }
+ const doc=seed('buyer');
+ const first=await start(doc,'video');
+ first.bank.Status='FORM_SHOWED';
+ await notify(first.bank);
+ const before=bankCalls.length;
+ await cancel(first.input,404,'other');
+ await cancel({...first.input,documentId:seed('buyer').id},404);
+ await cancel({...first.input,orderId:randomUUID()},404);
+ await cancel({...first.input,amount:1},400);
+ const crossOrigin=await app.dispatchFetch('https://criterion.test'+endpoint,{method:'POST',
+  headers:{...headers('buyer'),Origin:'https://other.example.test','Content-Type':'application/json'},
+  body:JSON.stringify(first.input)});
+ assert.equal(crossOrigin.status,403);checks++;
+ assert.equal(bankCalls.length,before,'denied requests must not reach the bank');
+
+ const closed=await cancel(first.input);
+ assert.equal(closed.status,'CANCELED');
+ assert.equal(closed.document.billing.state,'unpaid');
+ assert.ok(!closed.document.billing.activePayment);
+ assert.deepEqual(bankCalls.slice(before),['GetState','Cancel','GetState']);
+ const afterClose=cancels();
+ await cancel(first.input);
+ assert.equal(cancels(),afterClose,'a replay must not dispatch Cancel again');
+ const next=await start(doc,'consultation');
+ assert.notEqual(next.input.orderId,first.input.orderId);
+ assert.equal(next.bank.Amount,399900);
+ await cancel(first.input,409);
+ assert.equal(cancels(),afterClose,'an old tab must not cancel the replacement');
+ assert.equal(next.bank.Status,'NEW');
+
+ // A signed notification can overtake the NEW reply already in flight.
+ beforeStateReply=async p=>{
+  beforeStateReply=undefined;
+  p.Status='CONFIRMED';
+  await notify(p);
+ };
+ const paid=await cancel(next.input);
+ assert.equal(paid.document.billing.state,'paid');
+ assert.equal(paid.document.order.snapshot.id,'consultation');
+ assert.equal(cancels(),afterClose,'the transaction must re-check eligibility before Cancel');
+
+ const pendingDoc=seed('buyer');
+ const pending=await start(pendingDoc);
+ const initCount=starts();
+ // Lost reply, bank still reports NEW. Do not reopen the old link or start a second payment.
+ cancelReply=()=>'{';
+ const uncertain=await cancel(pending.input);
+ cancelReply=undefined;
+ assert.equal(uncertain.document.billing.activePayment.orderId,pending.input.orderId);
+ assert.ok(!uncertain.document.billing.activePayment.url);
+ assert.equal(cancels(),afterClose+1);
+ await cancel(pending.input);
+ assert.equal(cancels(),afterClose+1);
+ await choose(pendingDoc,'video',200,'buyer');
+ await req('/api/payments/checkout','POST',{documentId:pendingDoc.id,packageId:'video',offerKey:await quote('video')},409,'buyer');
+ assert.equal(starts(),initCount);
+ pending.bank.Status='CANCELED';
+ await notify(pending.bank);
+ const reopened=await req('/api/documents/'+pendingDoc.id,'GET',undefined,200,'buyer');
+ assert.ok(!reopened.billing.activePayment);
+ const retry=await start(pendingDoc,'video');
+ assert.notEqual(retry.input.orderId,pending.input.orderId);
+ assert.equal(starts(),initCount+1);
+
+ // A fresh bank read may show an in-flight charge, then a confirmed payment.
+ retry.bank.Status='AUTHORIZED';
+ const processing=await cancel(retry.input);
+ assert.equal(processing.document.billing.activePayment.orderId,retry.input.orderId);
+ retry.bank.Status='CONFIRMED';
+ const confirmed=await cancel(retry.input);
+ assert.equal(confirmed.document.billing.state,'paid');
+ assert.equal(cancels(),afterClose+1);
+
+ // Two clicks must send one bank command. A reserved document is deletable
+ // only after a verified terminal response.
+ const draft=seed('buyer');
+ const last=await start(draft);
+ const remove=status=>req('/api/documents/'+draft.id,'PATCH',{action:'delete',revision:draft.revision},status,'buyer');
+ await remove(409);
+ const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+ cancelReply=async p=>{
+  entered.resolve();
+  await resume.promise;
+  p.Status='CANCELED';
+  return JSON.stringify(p);
+ };
+ const inFlight=cancel(last.input);
+ try{
+  await Promise.race([entered.promise,inFlight.then(()=>assert.fail('Cancel was not dispatched'))]);
+  await cancel(last.input);
+  assert.equal(cancels(),afterClose+2);
+ }finally{resume.resolve();cancelReply=undefined;}
+ assert.equal((await inFlight).status,'CANCELED');
+ assert.equal((await remove(200)).deleted,true);
+ assert.equal(cancels(),afterClose+2);
+
+ // A definitive refusal must not unlock a new order or permanently block the
+ // existing one, including when the follow-up read fails.
+ const refused=await start(seed('buyer'));
+ cancelReply=p=>JSON.stringify({Success:false,ErrorCode:'4',PaymentId:p.PaymentId});
+ await cancel(refused.input,409);
+ cancelReply=p=>{failNextRead=true;return JSON.stringify({Success:false,ErrorCode:'4',PaymentId:p.PaymentId});};
+ await cancel(refused.input,409);
+ cancelReply=undefined;
+ const open=await req('/api/documents/'+refused.input.documentId,'GET',undefined,200,'buyer');
+ assert.equal(open.billing.activePayment.canCancel,true);
+ assert.equal(open.billing.activePayment.orderId,refused.input.orderId);
+ assert.equal(open.billing.activePayment.url,refused.bank.PaymentURL);
+ assert.equal((await cancel(refused.input)).status,'CANCELED');
+ assert.ok(cancelIds.slice(-3).every(id=>id&&id.length<=30));
+ assert.equal(new Set(cancelIds.slice(-3)).size,3);
 }
 try{
  const anonymous=await app.dispatchFetch('https://criterion.test/api/service-orders');
@@ -187,6 +327,7 @@ try{
  assert.notEqual(replacement.document.order.id,attempt.document.order.id);
  await legacySignature();
  assert.equal(replacement.document.order.snapshot.id,'video');
+ await customerCancellation();
  console.log(`Package integration checks passed: ${checks}. All three packages, fulfillment, isolation, selection, cancellation, refunds; no live calls.`);
 }finally{await app.dispose();}
 // Without approved operating terms, additional sales fail closed on the server.

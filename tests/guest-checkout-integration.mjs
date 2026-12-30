@@ -16,7 +16,7 @@ function sign(data){
 mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Init',method:'POST'}).reply(200,req=>{
   const data=JSON.parse(req.body);
   assert.equal(data.Token,sign(data));
-  assert.equal(data.Amount,[19900,99900,399900,99900,99900,99900,99900,99900][bank.size]);
+  assert.equal(data.Amount,[19900,99900,399900,99900,99900,99900,99900,19900,99900][bank.size]);
   assert.equal(data.TerminalKey,terminal);
   const payment={OrderId:data.OrderId,PaymentId:String(1000+bank.size),TerminalKey:terminal,Success:true,
     ErrorCode:'0',Status:'NEW',Amount:data.Amount,PaymentURL:'https://securepay.tinkoff.ru/'+data.OrderId};
@@ -28,6 +28,13 @@ mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/GetState',method:'
   assert.equal(data.Token,sign(data));
   statusChecks++;
   return JSON.stringify(bank.get(data.PaymentId));
+}).persist();
+mock.get('https://securepay.tinkoff.ru').intercept({path:'/v2/Cancel',method:'POST'}).reply(200,req=>{
+  const data=JSON.parse(req.body),payment=bank.get(data.PaymentId);
+  assert.equal(data.Token,sign(data));
+  assert.equal(payment.Status,'NEW');
+  payment.Status='CANCELED';
+  throw new DOMException('Cancel reply lost after commit','TimeoutError');
 }).persist();
 mock.get('https://api.resend.com').intercept({path:'/emails',method:'POST'}).reply(200,req=>{
   const id=randomUUID();
@@ -406,10 +413,25 @@ try{
     };
     const letters=()=>mail.filter(m=>m.key==='criterion-word-'+sale.id);
     if(outcome==='closed'){
+      const cancel={documentId:pending.documentId,orderId:sale.id};
+      await request('/api/payments/cancel',second.cookie,cancel,[401,403,404]);
+      assert.equal(bank.get(sale.payment_id).Status,'NEW');
+      const closed=await (await request('/api/payments/cancel',pending.cookie,cancel)).json();
+      assert.equal(closed.status,'CANCELED');
+      assert.ok(!closed.document.billing.activePayment);
+      assert.equal(closed.document.billing.state,'unpaid');
       await signed('CANCELED');
       assert.equal(reserved().attachment,null);
       assert.equal(reserved().verification,'cancelled');
       assert.equal(delivery(sale.id),null);
+      const replacement={documentId:pending.documentId,packageId:'contract'};
+      await request('/api/payments/package',pending.cookie,{...replacement,acknowledge:true});
+      const fresh=await (await request('/api/payments/checkout',pending.cookie,{...replacement,receiptEmail:email})).json();
+      assert.notEqual(fresh.document.billing.activePayment.orderId,sale.id);
+      assert.equal(fresh.document.billing.activePayment.deliveryEmail,email);
+      assert.equal(fresh.document.order.snapshot.amount,19900);
+      assert.ok(fresh.paymentUrl);
+      await request('/api/payments/cancel',pending.cookie,cancel,409);
       continue;
     }
     if(outcome==='corrupt'){

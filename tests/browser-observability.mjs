@@ -74,6 +74,17 @@ try {
       assert.ok(payment,'expected a known test payment');
       return {status:200,body:JSON.stringify(payment)};
     }
+    if (message.url === bankOrigin+'/v2/Cancel' && message.method === 'POST' && issueBankLinks) {
+      bankMethods.push('Cancel');
+      const {PaymentId,TerminalKey,Amount}=JSON.parse(message.body);
+      const payment=bankPayments.get(PaymentId);
+      assert.ok(payment && ['NEW','FORM_SHOWED'].includes(payment.Status));
+      assert.equal(TerminalKey,payment.TerminalKey);
+      if(Amount!==undefined)assert.equal(Amount,payment.Amount);
+      payment.Status='CANCELED';
+      return {status:200,body:JSON.stringify({Success:true,ErrorCode:'0',OrderId:payment.OrderId,
+        PaymentId,TerminalKey,Status:payment.Status,OriginalAmount:payment.Amount,NewAmount:0})};
+    }
     unexpectedEgress.push(new URL(message.url).origin);
     throw new Error('Unexpected external request in isolated browser test.');
   }}});
@@ -324,38 +335,60 @@ try {
   assert.equal(bankPayments.size,1);
   const [old]=bankPayments.values();
   assert.equal(old.Amount,99900);
+  async function cancelFromPanel(name,payment) {
+    assert.equal(payment.Status,'FORM_SHOWED');
+    const [response]=await Promise.all([
+      page.waitForResponse(r=>r.url()===app.origin+'/api/payments/cancel'&&r.request().method()==='POST'),
+      switchPanel.getByRole('button',{name,exact:true}).click(),
+    ]);
+    assert.equal(response.status(),200);
+    const command=response.request().postDataJSON();
+    assert.equal(command.documentId,switching.id);
+    assert.equal(command.orderId,payment.OrderId);
+    assert.equal(payment.Status,'CANCELED');
+    const row=app.database().prepare('SELECT status,active_document FROM payment_orders WHERE id=?').bind(payment.OrderId).first();
+    assert.deepEqual({...row},{status:'CANCELED',active_document:null});
+  }
   await page.goBack();
-  await switchPanel.getByRole('button',{name:'Сменить пакет'}).click();
+  await cancelFromPanel('Сменить пакет',old);
+  assert.equal(bankPayments.size,1,'changing package alone cannot issue a new payment');
+  await switchPanel.locator('[data-guide="packages"]').waitFor();
   await checkHint(switchPanel.locator('[data-guide="packages"]'));
   await selectOffer('Договор');
-  const oldLink=page.getByRole('link',{name:'Открыть в банке платёж за «Договор с видеоразбором»',exact:true});
-  await oldLink.waitFor();
+  const replacement=switchPanel.getByRole('button',{name:/^Оплатить\s+199\s*₽/});
+  await replacement.waitFor();
+  assert.ok(await replacement.isEnabled());
   await page.reload();
-  await oldLink.waitFor();
-  await switchPanel.getByRole('heading',{name:'Договор',exact:true}).waitFor();
-  assert.equal(await oldLink.getAttribute('href'),old.PaymentURL);
-  assert.equal(await pay.count(),0,'a payable earlier order blocks a second checkout');
-  await checkHint(check);
-  const [bankTab]=await Promise.all([page.waitForEvent('popup'),oldLink.click()]);
-  await bankTab.getByRole('heading',{name:'Тестовая форма банка'}).waitFor();
-  assert.deepEqual(formVisits,[old.OrderId,old.OrderId]);
+  await replacement.waitFor();
+  assert.equal(await switchPanel.locator('a[href="'+old.PaymentURL+'"]').count(),0);
   assert.equal(bankPayments.size,1);
-  await bankTab.close();
-  old.Status='CANCELED';
-  const {OrderId,TerminalKey,Amount,PaymentId,Status,Success,ErrorCode}=old;
-  const canceled={OrderId,TerminalKey,Amount,PaymentId,Status,Success,ErrorCode};
-  const closed=await app.dispatchFetch(app.origin+'/api/payments/tbank/notification',{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...canceled,Token:signNotification(canceled)}),
-  });
-  assert.equal(closed.status,200);assert.equal(await closed.text(),'OK');
-  await check.click();
-  await pay.click();
+  await replacement.click();
   await bankHeading.waitFor();
   const payments=[...bankPayments.values()];
   assert.equal(payments.length,2);
   assert.equal(payments[1].Amount,19900);
   assert.notEqual(payments[1].OrderId,old.OrderId);
-  assert.deepEqual(formVisits,[old.OrderId,old.OrderId,payments[1].OrderId]);
+  assert.deepEqual(formVisits,[old.OrderId,payments[1].OrderId]);
+
+  // Explicit cancellation also releases the draft for deletion without a third checkout.
+  await page.setViewportSize({width:390,height:850});
+  await page.goBack();
+  await switchPanel.getByRole('button',{name:'Отменить оплату',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Удалить документ',exact:true}).click();
+  const blockedDelete=page.getByRole('dialog',{name:'Удаление черновика'});
+  await blockedDelete.getByRole('button',{name:'Отменить оплату',exact:true}).waitFor();
+  assert.equal(await blockedDelete.getByRole('button',{name:'Удалить',exact:true}).count(),0);
+  await blockedDelete.getByRole('button',{name:'Вернуться'}).click();
+  assert.equal(bankMethods.filter(method=>method==='Cancel').length,1);
+  await cancelFromPanel('Отменить оплату',payments[1]);
+  await switchPanel.getByRole('button',{name:'Отменить оплату',exact:true}).waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Удалить документ',exact:true}).click();
+  await page.getByRole('dialog',{name:'Удалить документ'}).getByRole('button',{name:'Удалить',exact:true}).click();
+  await page.waitForURL(app.origin+'/documents');
+  assert.equal(app.database().prepare('SELECT count(*) AS n FROM documents WHERE id=?').bind(switching.id).first().n,0);
+  assert.equal(bankMethods.filter(method=>method==='Cancel').length,2);
+  assert.equal(bankPayments.size,2);
+  await page.setViewportSize({width:1440,height:900});
 
   // The error boundary is reached by an unexpected render shape in the test browser only.
   await page.route('**/api/workspace', route=>route.fulfill({json:{user:{name:'Test',email},ai:false,
@@ -434,7 +467,7 @@ try {
     assert.equal(await embedded.getByRole('link',{name:secret,exact:true}).count(),2);
   } finally { await embedded.close(); }
   assert.deepEqual(unexpectedEgress,[]);
-  console.log('Browser checks passed for onboarding at desktop and mobile widths, package selection after returning from the bank, payment recovery and status hints, plain errors and diagnostic correlation, authentication and React error recovery. All data and providers were synthetic.');
+  console.log('Browser checks passed for onboarding at desktop and mobile widths, package change after bank return, cancellation and draft deletion, payment recovery and status hints, plain errors and diagnostic correlation, authentication and React error recovery. All data and providers were synthetic.');
 } finally {
   try { await browser.close(); } finally { await app?.dispose(); }
 }
